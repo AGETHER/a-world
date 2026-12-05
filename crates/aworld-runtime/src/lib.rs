@@ -5,9 +5,11 @@
 //! retrieval) and the A-LINK client. It renders no UI.
 
 pub mod config;
+pub mod store;
 pub mod telemetry;
 
 pub use config::{Budgets, ConfigError, RuntimeConfig};
+pub use store::{Store, StoreError};
 
 #[cfg(test)]
 mod tests {

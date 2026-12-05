@@ -6,10 +6,12 @@
 pub mod error;
 pub mod log_format;
 pub mod redact;
+pub mod soul;
 
 pub use error::ValidationError;
 pub use log_format::LogFormat;
 pub use redact::{BodySummary, Redacted};
+pub use soul::{AgentId, PublicKey, Soul};
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Soul",
+  "description": "An agent's persistent self.",
+  "type": "object",
+  "properties": {
+    "identity": {
+      "description": "Identity.",
+      "$ref": "#/$defs/Identity"
+    },
+    "meta": {
+      "description": "Versioning and provider metadata.",
+      "$ref": "#/$defs/Meta"
+    },
+    "motivation": {
+      "description": "Goals and drives.",
+      "$ref": "#/$defs/Motivation"
+    },
+    "personality": {
+      "description": "Personality.",
+      "$ref": "#/$defs/Personality"
+    },
+    "schema": {
+      "description": "Always [`SOUL_SCHEMA`].",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "identity",
+    "personality",
+    "motivation",
+    "meta"
+  ],
+  "$defs": {
+    "AgentId": {
+      "description": "Local, stable agent identifier (UUIDv7).",
+      "type": "string"
+    },
+    "BigFive": {
+      "description": "Big Five scores, each 0–100 (range checks in MVP-08).",
+      "type": "object",
+      "properties": {
+        "agreeableness": {
+          "description": "Agreeableness.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "conscientiousness": {
+          "description": "Conscientiousness.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "extraversion": {
+          "description": "Extraversion.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "neuroticism": {
+          "description": "Neuroticism.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "openness": {
+          "description": "Openness to experience.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "openness",
+        "conscientiousness",
+        "extraversion",
+        "agreeableness",
+        "neuroticism"
+      ]
+    },
+    "Drives": {
+      "description": "Simulated drive levels, each 0–100 (update rules in MVP-09).",
+      "type": "object",
+      "properties": {
+        "curiosity": {
+          "description": "Rises in familiar places.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "rest": {
+          "description": "Rises with activity.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "social": {
+          "description": "Rises when alone, falls after conversations.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "social",
+        "curiosity",
+        "rest"
+      ]
+    },
+    "FallbackMind": {
+      "description": "User-approved fallback chat provider (docs/AGENT_LIFECYCLE.md §5).",
+      "type": "object",
+      "properties": {
+        "chat_model": {
+          "description": "Chat model.",
+          "type": "string"
+        },
+        "consented_at": {
+          "description": "When the user consented to sending private data to this provider.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "Provider ID.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "chat_model",
+        "consented_at"
+      ]
+    },
+    "Goal": {
+      "description": "A goal (rules in MVP-09).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Goal ID (UUIDv7).",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Who created it.",
+          "$ref": "#/$defs/GoalOrigin"
+        },
+        "parent_id": {
+          "description": "Parent goal for agent sub-goals.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "priority": {
+          "description": "Priority.",
+          "$ref": "#/$defs/Priority"
+        },
+        "progress_note": {
+          "description": "Progress note written by the agent.",
+          "type": "string"
+        },
+        "status": {
+          "description": "Status.",
+          "$ref": "#/$defs/GoalStatus"
+        },
+        "text": {
+          "description": "Goal text.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "text",
+        "origin",
+        "priority",
+        "status",
+        "progress_note"
+      ]
+    },
+    "GoalOrigin": {
+      "description": "Who created a goal.",
+      "oneOf": [
+        {
+          "description": "Set by the user.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "Sub-goal created by the agent.",
+          "type": "string",
+          "const": "agent"
+        }
+      ]
+    },
+    "GoalStatus": {
+      "description": "Goal status.",
+      "oneOf": [
+        {
+          "description": "Being pursued.",
+          "type": "string",
+          "const": "active"
+        },
+        {
+          "description": "Completed.",
+          "type": "string",
+          "const": "done"
+        },
+        {
+          "description": "Abandoned.",
+          "type": "string",
+          "const": "dropped"
+        }
+      ]
+    },
+    "Identity": {
+      "description": "Identity: immutable after birth, except the display fields.",
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "description": "Local primary key. Immutable.",
+          "$ref": "#/$defs/AgentId"
+        },
+        "avatar": {
+          "description": "Optional emoji or color.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bio": {
+          "description": "Self-description.",
+          "type": "string"
+        },
+        "born_at": {
+          "description": "Birth time. Immutable.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Display name.",
+          "type": "string"
+        },
+        "owner_label": {
+          "description": "Local-only label, e.g. \"Alice's laptop\". Never public.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "public_key": {
+          "description": "Global identity. Immutable.",
+          "$ref": "#/$defs/PublicKey"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "agent_id",
+        "public_key",
+        "name",
+        "bio",
+        "born_at"
+      ]
+    },
+    "Meta": {
+      "description": "Versioning and provider metadata.",
+      "type": "object",
+      "properties": {
+        "created_at": {
+          "description": "Creation time.",
+          "type": "string"
+        },
+        "mind": {
+          "description": "Provider configuration.",
+          "$ref": "#/$defs/MindConfig"
+        },
+        "soul_version": {
+          "description": "Monotonic edit counter, starts at 1.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "updated_at": {
+          "description": "Last edit time.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "soul_version",
+        "created_at",
+        "updated_at",
+        "mind"
+      ]
+    },
+    "MindConfig": {
+      "description": "Provider configuration of an agent. Never contains secrets.",
+      "type": "object",
+      "properties": {
+        "chat_model": {
+          "description": "Chat model.",
+          "type": "string"
+        },
+        "embedding_model": {
+          "description": "Embedding model.",
+          "type": "string"
+        },
+        "fallback": {
+          "description": "Optional consented fallback chat provider.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FallbackMind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "provider": {
+          "description": "Chat provider ID.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "provider",
+        "chat_model",
+        "embedding_model"
+      ]
+    },
+    "Motivation": {
+      "description": "Goals and drives.",
+      "type": "object",
+      "properties": {
+        "drives": {
+          "description": "Drive levels.",
+          "$ref": "#/$defs/Drives"
+        },
+        "goals": {
+          "description": "User goals and agent sub-goals.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Goal"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "goals",
+        "drives"
+      ]
+    },
+    "Personality": {
+      "description": "Simulated personality parameters (PROJECT_RULES §10: not real feelings).",
+      "type": "object",
+      "properties": {
+        "big_five": {
+          "description": "Big Five scores.",
+          "$ref": "#/$defs/BigFive"
+        },
+        "quirks": {
+          "description": "Up to 5 optional quirks.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "style": {
+          "description": "How the agent speaks.",
+          "type": "string"
+        },
+        "values": {
+          "description": "Up to 5 short values, e.g. \"honesty\".",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "big_five",
+        "values",
+        "style",
+        "quirks"
+      ]
+    },
+    "Priority": {
+      "description": "Goal priority.",
+      "oneOf": [
+        {
+          "description": "Low.",
+          "type": "string",
+          "const": "low"
+        },
+        {
+          "description": "Medium.",
+          "type": "string",
+          "const": "medium"
+        },
+        {
+          "description": "High.",
+          "type": "string",
+          "const": "high"
+        }
+      ]
+    },
+    "PublicKey": {
+      "description": "Ed25519 public key, base64-encoded: the agent's global identity on A-LINK.\nKey generation and verification arrive in MVP-07.",
+      "type": "string"
+    }
+  }
+}

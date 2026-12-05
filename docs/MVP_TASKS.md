@@ -162,7 +162,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Log lines include timestamp, level, target and agent context
   - [x] No API key, private key or message body appears in logs at `info` level
 - **Test / verification:** Unit test for the redaction helper; test that captures logs during a fake request and asserts no secret strings are present.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #5)
 
 ---
 
@@ -175,17 +175,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the `soul.v1` types and a local SQLite store that persists them.
 - **Dependencies:** MVP-05
 - **Tasks:**
-  - [ ] Soul types in `aworld-core` per [A_SOUL_SPEC §2](A_SOUL_SPEC.md#2-structure) (identity, personality, motivation, meta) with serde
-  - [ ] JSON schema generation (`schemars`) for `soul.v1`, committed under `docs/schemas/`
-  - [ ] SQLite store in `aworld-runtime` via `sqlx`, WAL mode, versioned migrations
-  - [ ] CRUD for souls; `soul_version` increments on each edit
-  - [ ] Field length limits from the spec enforced on write
+  - [x] Soul types in `aworld-core` per [A_SOUL_SPEC §2](A_SOUL_SPEC.md#2-structure) (identity, personality, motivation, meta) with serde
+  - [x] JSON schema generation (`schemars`) for `soul.v1`, committed under `docs/schemas/` (a test fails if it is stale)
+  - [x] SQLite store in `aworld-runtime` via `sqlx`, WAL mode, versioned migrations
+  - [x] CRUD for souls; `soul_version` increments on each edit (optimistic concurrency: stale edits fail with `Conflict`)
+  - [x] Field length limits from the spec enforced on write (limits not given in the spec are set in `aworld_core::soul::limits`)
 - **Acceptance criteria:**
-  - [ ] JSON round-trip of a full soul is lossless
-  - [ ] Data persists across process restarts (store reopened)
-  - [ ] Migrations run automatically and are idempotent
+  - [x] JSON round-trip of a full soul is lossless
+  - [x] Data persists across process restarts (store reopened)
+  - [x] Migrations run automatically and are idempotent
 - **Test / verification:** Round-trip unit tests; CRUD tests on a temp SQLite DB; test that reopening the DB returns identical souls; test that over-length fields are rejected.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-07 · Agent identity and unique IDs
 - **ID:** MVP-07

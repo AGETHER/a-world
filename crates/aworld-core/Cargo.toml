@@ -10,7 +10,14 @@ publish.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+schemars = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+time = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

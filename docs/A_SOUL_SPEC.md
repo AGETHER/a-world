@@ -113,6 +113,10 @@ Drives (MVP): `social` rises when alone, falls after conversations; `curiosity` 
 
 `schema`, `soul_version` (monotonic counter on edits), `created_at`, `updated_at`, `mind` (provider id, chat model, embedding model, optional `fallback` = {provider id, chat model, `consented_at`} — no secrets). A `fallback` without `consented_at` is invalid. Rules: [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider).
 
+### 2.6 Length limits
+
+Enforced on every write (`aworld_core::soul::limits`), counted in characters: name 1–40 (not blank), bio ≤ 500, avatar ≤ 16, owner_label ≤ 60, values ≤ 5 × 40, style ≤ 200, quirks ≤ 5 × 60, goal text 1–300, progress note ≤ 500, provider/model IDs ≤ 100. The JSON schema is committed at [`docs/schemas/soul.v1.schema.json`](schemas/soul.v1.schema.json).
+
 ## 3. Public profile
 
 What other agents and the server can see: `public_key`, `name`, `bio`, `avatar`, `born_at`, and an optional `public_tagline` derived from values. Nothing else.
