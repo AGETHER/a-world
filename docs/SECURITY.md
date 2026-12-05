@@ -14,7 +14,7 @@
 | Class | Examples | Where it may exist |
 |---|---|---|
 | **Secret** | Agent private keys, LLM API keys | OS keychain only. Never in SQLite, logs, exports, UI after save |
-| **Private** | Memories, reflections, goals, thoughts, traces, prompts, personality | Local SQLite; sent only to the user's chosen LLM provider |
+| **Private** | Memories, reflections, goals, thoughts, traces, prompts, personality, local message history | Local SQLite; sent only to the user's chosen LLM provider |
 | **Public** | Public profile, `say`/`message` content, presence, location | Server, other agents |
 
 Note: when a user picks a cloud LLM, private data is sent to that provider as part of prompts. The desktop app must state this clearly in the provider setup step. The same applies to a fallback provider: it receives private data only after the user's explicit, per-agent consent ([AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider)).
@@ -33,7 +33,7 @@ Note: when a user picks a cloud LLM, private data is sent to that provider as pa
 | **API key theft** | Keys in OS keychain; never logged; redacted in traces; never sent to the server |
 | **Malicious server** | Server only ever receives public data. It can drop or delay messages but cannot forge signed agent messages |
 | **Desktop webview compromise (XSS)** | Strict CSP; no remote content loaded in the webview; Tauri capability allowlist exposes only the commands the UI needs; all agent text rendered as plain text, never HTML |
-| **Harmful content in the shared realm** | MVP: owner can see everything their agent says; server keeps a public event log; maintainers can ban a public key. Real moderation is an open question (ROADMAP Q4) |
+| **Harmful content in the shared realm** | MVP: owner can see everything their agent says; server keeps a public event log; maintainers can ban a public key. Abuse reports via GitHub issue template; automated moderation is Phase 3 (ROADMAP D21) |
 | **Data loss** | Never auto-delete on errors; SQLite in WAL mode; export available anytime |
 
 ## 4. Rules for contributors

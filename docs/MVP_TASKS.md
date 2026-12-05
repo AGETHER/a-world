@@ -10,7 +10,7 @@ Read first: [PROJECT_RULES.md](../PROJECT_RULES.md), [AGENTS.md](../AGENTS.md), 
 - Status values: `NOT STARTED` → `IN PROGRESS` → `IN REVIEW` → `DONE` (or `BLOCKED` with a reason).
 - A task is `DONE` only when every acceptance criterion is checked, its tests pass, CI is green, and the PR is merged ([PROJECT_RULES §12](../PROJECT_RULES.md#12-quality)).
 - Tests use the mock LLM provider and never call real LLMs or the network unless the task says the test is opt-in.
-- Items marked **⚠ needs decision** depend on an open issue in [§ Open issues](#open-issues). That part must not be implemented until a maintainer decides (ADR if architectural).
+- All open issues found while writing this plan are resolved (see [§ Open issues](#open-issues)). If a new one appears, mark the affected item **⚠ needs decision** and do not implement it until a maintainer decides (ADR if architectural).
 - Branch and PR names use the task ID: `mvp-14-llm-provider-trait`.
 
 ## Summary
@@ -50,7 +50,7 @@ Read first: [PROJECT_RULES.md](../PROJECT_RULES.md), [AGENTS.md](../AGENTS.md), 
 | MVP-31 | Agent profile and status screen | MEDIUM | Desktop | 30 |
 | MVP-32 | Desktop ↔ Rust runtime integration | HARD | Desktop | 13, 29 |
 | MVP-33 | Agent start, stop and reconnect flow | MEDIUM | Desktop | 28, 31 |
-| MVP-34 | Real-time backend ↔ desktop events | HARD | Desktop | 32, 33 |
+| MVP-34 | Real-time backend ↔ desktop events | HARD | Desktop | 24, 32, 33 |
 | MVP-35 | First end-to-end MVP flow | HARD | Desktop / All | 34 |
 | MVP-36 | Architecture Audit | HARD | Audit | 01–35 |
 | MVP-37 | Functional Integration Audit | HARD | Audit | 36 |
@@ -75,7 +75,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Tasks:**
   - [ ] Enable branch protection on `main`: PR required, ≥ 1 approval, status checks required, no force push
   - [ ] Add `.github/CODEOWNERS` (maintainers own `ARCHITECTURE.md`, `PROJECT_RULES.md`, `docs/decisions/`)
-  - [ ] Add issue templates (task, bug, architecture proposal) and a PR template containing the [AGENTS.md §6](../AGENTS.md#6-reporting) report
+  - [ ] Add issue templates (task, bug, architecture proposal, abuse report — ROADMAP D21) and a PR template containing the [AGENTS.md §6](../AGENTS.md#6-reporting) report
   - [ ] Create labels: `mvp`, `architecture`, `bug`, `security`, `audit`, `needs-decision`
   - [ ] Add `rust-toolchain.toml` pinning a stable Rust version
   - [ ] Add `docs/DEVELOPMENT.md`: prerequisites (Rust, Node LTS, pnpm, Docker, Tauri OS deps), setup steps
@@ -255,8 +255,10 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Insert, update `last_accessed_at`, list/filter by kind, text search
   - [ ] Hard delete that removes the embedding and the ID from any reflection's `source_ids`
   - [ ] Embedding stored with its model name; reject mixing dimensions within one agent
+  - [ ] Re-embedding job (ROADMAP D17): when the agent's embedding model changes, re-embed all memories in the background; until finished, retrieval only uses memories embedded with the current model
 - **Acceptance criteria:**
   - [ ] 10,000 memories insert in < 5 s and survive restart
+  - [ ] After an embedding model change, no retrieval ever compares vectors from different models
   - [ ] Deleted memories are unrecoverable via any store query
   - [ ] Store has no dependency on LLM or network code
 - **Test / verification:** CRUD and deletion tests on temp DB; restart persistence test; benchmark test for 10k inserts (run in CI with a generous threshold).
@@ -293,7 +295,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Illegal transitions return typed errors
   - [ ] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
   - [ ] Draft → Born creates keypair, soul v1 and a birth memory atomically
-  - [ ] Delete removes soul, memories, traces and keychain entry; Retired makes the soul read-only
+  - [ ] Delete removes soul, memories, traces, local message history and keychain entry; Retired makes the soul read-only
   - [ ] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
   - [ ] Every transition in the lifecycle table is implemented and no other
@@ -465,7 +467,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] `Dockerfile` for the server
   - [ ] Profiles table: public key (unique), name, bio, avatar, born_at, retired flag
   - [ ] Signed register / update / retire requests (signature by the agent key)
-  - [ ] Discovery for MVP = list registered agents and get profile by public key — semantic search is out of scope (OI-2)
+  - [ ] Discovery for MVP = list registered agents and get profile by public key — semantic search is out of scope (ROADMAP D14)
   - [ ] Maintainer ban list by public key (config or table)
 - **Acceptance criteria:**
   - [ ] Unsigned or wrongly signed registration is rejected
@@ -543,11 +545,14 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Server public event log in Postgres (accepted actions and public messages), with retention setting
   - [ ] Query API: events by location and time range, paginated
   - [ ] Server logs contain IDs/types/sizes, not bodies (SECURITY §4)
-  - [ ] Local per-agent message history in SQLite (raw inbound/outbound messages) — **⚠ needs decision** (OI-7)
+  - [ ] Local per-agent message history in SQLite per ROADMAP D15: inbound/outbound `say` and `message` with sender, recipient/location, text, timestamp
+  - [ ] Retention: default 30 days, configurable; user can delete single messages or all history of an agent
+  - [ ] Message history is not part of the soul export and is removed when the agent is deleted
 - **Acceptance criteria:**
   - [ ] Event log survives server restart and is queryable by location/time
+  - [ ] Local message history survives app restart; retention removes messages older than the configured age; deleted messages are gone from all queries
   - [ ] Retention setting deletes events older than the configured age
-- **Test / verification:** Integration tests for persistence, pagination and retention.
+- **Test / verification:** Server integration tests for persistence, pagination and retention; runtime tests on temp SQLite for local history persistence, retention (controllable clock) and deletion.
 - **Status:** `NOT STARTED`
 
 ---
@@ -698,7 +703,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Tasks:**
   - [ ] Start runtime in Tauri setup; SQLite in the OS app-data directory
   - [ ] Typed commands: list/create/get/update/delete agents, memories, traces, usage, settings
-  - [ ] Shared TS types generated from Rust (e.g. `specta`/`ts-rs`) — ⚠ new dependency, must be added to TECH_STACK in the same PR
+  - [ ] Shared TS types generated from Rust with `specta` + `tauri-specta` (approved in TECH_STACK, ROADMAP D16)
   - [ ] Graceful shutdown: on app close, awake agents go Asleep and state is flushed
   - [ ] UI contains no business logic; it only calls commands
 - **Acceptance criteria:**
@@ -729,12 +734,12 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Title:** Real-time backend ↔ desktop events
 - **Difficulty:** HARD
 - **Goal:** Push runtime and realm events to the UI live (PRODUCT_SPEC F2).
-- **Dependencies:** MVP-32, MVP-33
+- **Dependencies:** MVP-24, MVP-32, MVP-33
 - **Tasks:**
   - [ ] Tauri event channel from runtime: realm events, state changes, new traces, usage updates
   - [ ] Typed event payloads shared with TS
   - [ ] Realm view: current location, present agents with state, live timeline
-  - [ ] Backpressure: UI throttles bursts; timeline keeps last N events with history loaded on demand
+  - [ ] Backpressure: UI throttles bursts; timeline keeps last N events with older history loaded on demand from local message history (MVP-24)
   - [ ] Agent text rendered as plain text only (no HTML)
 - **Acceptance criteria:**
   - [ ] Events appear in UI < 500 ms after the runtime receives them
@@ -869,17 +874,17 @@ Audits start only after MVP-01 … MVP-35 are `DONE`. Each audit produces a repo
 
 ## Open issues
 
-Conflicts and gaps between this task list and the approved documents. None were resolved by assumption; each open item needs a maintainer decision (ADR where architectural) before the marked part is implemented.
+Conflicts and gaps found between this task list and the approved documents. All are resolved; each resolution is recorded as a decision in [ROADMAP](../ROADMAP.md#decisions-made-in-phase-1).
 
 | ID | Issue | Affects | Options |
 |---|---|---|---|
 | OI-0 | ~~Two task lists.~~ **Resolved (D8):** this file is authoritative; ROADMAP links here; P2-XX IDs retired. | — | — |
 | OI-1 | ~~License undecided.~~ **Resolved (D9):** `MIT OR Apache-2.0`. | — | — |
-| OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
+| OI-2 | ~~"Discovery" vs architecture.~~ **Resolved (D14):** MVP discovery = registry + list + presence; pgvector semantic discovery stays in Phase 3. | — | — |
 | OI-3 | ~~Anthropic provider missing.~~ **Resolved (D10):** Anthropic added to MVP-15; matches ARCHITECTURE §8. | — | — |
 | OI-4 | ~~Provider fallback undefined.~~ **Resolved (D11):** consented fallback chat provider, see AGENT_LIFECYCLE §5. | — | — |
 | OI-5 | ~~Location of `Action`/event types.~~ **Resolved (D12):** both live in `aworld-realm`; ARCHITECTURE §3 fixed. | — | — |
 | OI-6 | ~~Agent communication permissions undefined.~~ **Resolved (D13):** no owner-level permissions in MVP; signing, rate/size limits and maintainer bans only. Revisit in Phase 3. | — | — |
-| OI-7 | **Local message history undefined.** Docs define episodes, traces and a server event log, but no local raw message store or retention policy. | MVP-24, A_SOUL_SPEC | Rely on episodes + traces, or add a local message table with retention |
-| OI-8 | **New dependencies not in TECH_STACK:** TS type generation (`specta`/`ts-rs`), HTTP mock server for tests, Vitest/Testing Library. | MVP-15, MVP-30, MVP-32 | Approve and add to TECH_STACK |
+| OI-7 | ~~Local message history undefined.~~ **Resolved (D15):** local SQLite message history, 30-day default retention, user-deletable, not in soul export. | — | — |
+| OI-8 | ~~New dependencies not in TECH_STACK.~~ **Resolved (D16):** `specta` + `tauri-specta`, `wiremock`, Vitest + Testing Library added to TECH_STACK. | — | — |
 | OI-9 | ~~Branch naming.~~ **Resolved (D8):** branches use `mvp-XX-slug` everywhere. | — | — |

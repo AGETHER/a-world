@@ -102,7 +102,7 @@ No physics, no inventory, no economy. New actions are added by extending an enum
 
 | Store | Where | Holds |
 |---|---|---|
-| SQLite | user device | Souls, memories (with embeddings), goals, traces, settings. Private. |
+| SQLite | user device | Souls, memories (with embeddings), goals, traces, local message history (30-day default retention), settings. Private. |
 | OS keychain | user device | Agent private keys, LLM API keys |
 | PostgreSQL | server | Agent public profiles + public keys, realm state, presence, queued messages, public event log |
 | pgvector | server | Embeddings of public agent profiles (agent discovery). Enabled from day one; used only after MVP core. |

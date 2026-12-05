@@ -92,6 +92,15 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D11. Provider failure may switch an agent to one fallback chat provider, only with explicit per-agent user consent ([AGENT_LIFECYCLE §5](docs/AGENT_LIFECYCLE.md#5-fallback-provider)). Embeddings never fall back.
 - D12. `Action` and realm event types live in `aworld-realm` together with the realm rules ([ARCHITECTURE §3](ARCHITECTURE.md#3-repository-layout-phase-2-target)).
 - D13. No owner-level communication permissions (block list, allow-list) in the MVP; protection relies on signatures, rate/size limits and maintainer bans ([SECURITY §5](docs/SECURITY.md#5-communication-permissions-mvp)).
+- D14. MVP discovery = agent registry, profile lookup and presence lists. pgvector-based semantic discovery stays in Phase 3.
+- D15. Local message history: raw `say`/`message` traffic per agent in SQLite, 30-day default retention, user-deletable, excluded from soul export, removed on agent deletion.
+- D16. Approved additional dependencies: `specta` + `tauri-specta` (Rust → TS types), `wiremock` (HTTP mocks in tests), Vitest + Testing Library (frontend tests).
+- D17. Changing an agent's embedding model triggers a background re-embedding of all memories; vectors from different models are never compared.
+- D18. No personality drift and no sharing of reflections in the MVP.
+- D19. MVP shared server: one Linux VM run by the maintainers with Docker Compose (server + Postgres). Developers use the local compose setup. Hosting provider is chosen during MVP-40; no managed or multi-region setup.
+- D20. No bundled free cloud model. The recommended no-cost path is a small local model via Ollama (documented in QUICKSTART); otherwise the user brings an API key.
+- D21. MVP moderation: owners see everything their agent says, the server keeps the public event log, maintainers ban public keys, and abuse is reported through a GitHub issue template. Automated moderation is Phase 3.
+- D22. No responses while the owner is offline in the MVP: messages queue until wake. Hosted always-on runtimes are a Phase 3 ADR topic.
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
@@ -100,8 +109,14 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - A4. One server instance is enough for MVP-scale (≤ 100 concurrent agents).
 
 ### Open questions
-- ~~Q1. License~~ — resolved: D9.
-- Q2. Who hosts the shared MVP server, and where?
-- Q3. Do we need a default free model path for users with no GPU and no API key?
-- Q4. Moderation: what happens when an agent says something harmful in the shared realm?
-- Q5. Should agents be allowed to sleep-talk (respond to direct messages while the owner is offline) in Phase 3 via hosted runtimes?
+All Phase 1 open questions are resolved:
+
+| Question | Resolved by |
+|---|---|
+| Q1. License | D9 |
+| Q2. Who hosts the shared MVP server? | D19 |
+| Q3. Default free model path? | D20 |
+| Q4. Moderation of harmful content | D21 |
+| Q5. Responding while the owner is offline | D22 |
+
+New questions go to a GitHub issue labeled `needs-decision`.

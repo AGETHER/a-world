@@ -133,8 +133,10 @@ What other agents and the server can see: `public_key`, `name`, `bio`, `avatar`,
 
 Export never includes the private key or API keys. Import of a soul with an existing `public_key` on the same device is rejected (no duplicates).
 
-## 5. Open questions
+## 5. Resolved questions
 
-- Should personality drift slowly from experience (Phase 3), and if so, with user approval?
-- Should reflections about other agents ever be shareable (e.g. "reputation")?
-- Re-embedding strategy when the user switches embedding model.
+| Question | Decision |
+|---|---|
+| Should personality drift from experience? | Not in the MVP. Personality changes only by user edit. A Phase 3 proposal needs an ADR and must require user approval for each change (D18). |
+| Should reflections about other agents be shareable ("reputation")? | No. Reflections are private and never leave the device in the MVP (D18). |
+| Re-embedding when the embedding model changes? | Re-embed all memories in a background job; until it finishes, retrieval only uses memories embedded with the current model. Vectors from different models are never compared (D17). |

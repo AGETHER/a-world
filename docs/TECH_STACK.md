@@ -38,7 +38,8 @@ Chosen for maturity; pin versions in `Cargo.toml`. Additions need review.
 | Errors | `thiserror` (libs), `anyhow` (bins) |
 | Logging / tracing | `tracing`, `tracing-subscriber` |
 | Config | `figment` or `config` + env |
-| Tests | built-in + `insta` (snapshots), `proptest` (realm rules) |
+| Tests | built-in + `insta` (snapshots), `proptest` (realm rules), `wiremock` (HTTP mock server for provider tests) |
+| Rust → TS types | `specta` + `tauri-specta` (typed Tauri commands and events) |
 
 ## Frontend libraries
 
@@ -49,6 +50,7 @@ Chosen for maturity; pin versions in `Cargo.toml`. Additions need review.
 | Styling | Tailwind CSS |
 | Components | Minimal; headless primitives (e.g. Radix) only where needed |
 | Lint / format | ESLint + Prettier, `tsc --noEmit` |
+| Tests | Vitest + `@testing-library/react` |
 
 ## LLM providers (via `aworld-mind`)
 
