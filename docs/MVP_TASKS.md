@@ -82,10 +82,10 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Add license files — done before Phase 2: `LICENSE-MIT` + `LICENSE-APACHE` (ROADMAP D9)
 - **Acceptance criteria:**
   - [x] A direct push to `main` is rejected by GitHub
-  - [ ] Opening a new PR pre-fills the report template
-  - [ ] `rustc --version` in the repo matches the pinned toolchain
+  - [x] Opening a new PR pre-fills the report template
+  - [x] `rustc --version` in the repo matches the pinned toolchain
 - **Test / verification:** Attempt a direct push to `main` from a test branch (expect rejection); a second team member follows `docs/DEVELOPMENT.md` on a clean machine and confirms setup works.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #1; clean-machine walkthrough by a second member still pending)
 
 ### MVP-02 · Monorepo and initial project structure
 - **ID:** MVP-02
@@ -94,18 +94,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Create the top-level layout from [ARCHITECTURE §3](../ARCHITECTURE.md#3-repository-layout-phase-2-target) and the shared dev tooling.
 - **Dependencies:** MVP-01
 - **Tasks:**
-  - [ ] Create `crates/`, `apps/desktop/` directories (with placeholder READMEs)
-  - [ ] Add `pnpm-workspace.yaml` including `apps/*`
-  - [ ] Add `.editorconfig`
-  - [ ] Add `docker-compose.yml` with PostgreSQL 16 + pgvector image for local server development
-  - [ ] Add `.env.example` listing every environment variable used (initially DB URL)
-  - [ ] Update `docs/DEVELOPMENT.md` with `docker compose up -d`
+  - [x] Create `crates/`, `apps/desktop/` directories (with placeholder READMEs)
+  - [x] Add `pnpm-workspace.yaml` including `apps/*` (+ minimal private root `package.json` pinning pnpm and Node ≥ 22)
+  - [x] Add `.editorconfig`
+  - [x] Add `docker-compose.yml` with PostgreSQL 16 + pgvector image for local server development
+  - [x] Add `.env.example` listing every environment variable used (initially DB URL)
+  - [x] Update `docs/DEVELOPMENT.md` with `docker compose up -d`
 - **Acceptance criteria:**
   - [ ] Layout matches ARCHITECTURE §3 exactly; no extra top-level directories
   - [ ] `docker compose up -d` starts Postgres and `CREATE EXTENSION vector;` succeeds
   - [ ] No secrets committed; `.env` is ignored
 - **Test / verification:** Run `docker compose up -d` and `psql -c 'CREATE EXTENSION IF NOT EXISTS vector;'` on a clean machine.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-03 · Rust workspace and base crates
 - **ID:** MVP-03
