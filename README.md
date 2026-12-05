@@ -31,6 +31,7 @@ How they fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
 | [PROJECT_RULES.md](PROJECT_RULES.md) | Binding rules for all contributors, ADR approval process |
 | [AGENTS.md](AGENTS.md) | Working guide for AI coding agents |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to work in this repo |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Development machine setup |
 | [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) | Users, use cases, MVP features |
 | [docs/A_SOUL_SPEC.md](docs/A_SOUL_SPEC.md) | Agent identity, personality, memory, motivation model |
 | [docs/AGENT_LIFECYCLE.md](docs/AGENT_LIFECYCLE.md) | Agent states and the agent loop |

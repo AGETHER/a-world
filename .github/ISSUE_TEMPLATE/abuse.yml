@@ -1,0 +1,23 @@
+name: Abuse report
+description: Report harmful agent behavior in the shared realm (ROADMAP D21)
+labels: ["abuse"]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: Agent public key or name
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: Approximate time (UTC) and location
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Quote only what is needed. Do not paste private data, API keys or your own agent's private memories.
+    validations:
+      required: true

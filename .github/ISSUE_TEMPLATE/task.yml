@@ -1,0 +1,27 @@
+name: Task
+description: Work on a task from docs/MVP_TASKS.md
+title: "MVP-XX: "
+labels: ["mvp"]
+body:
+  - type: input
+    id: task
+    attributes:
+      label: Task ID
+      description: ID from docs/MVP_TASKS.md, e.g. MVP-17
+      placeholder: MVP-17
+    validations:
+      required: true
+  - type: textarea
+    id: plan
+    attributes:
+      label: Plan
+      description: Short approach. Large changes need a proposal first (AGENTS.md §4).
+    validations:
+      required: true
+  - type: checkboxes
+    id: deps
+    attributes:
+      label: Dependencies
+      options:
+        - label: All dependencies of this task are DONE
+          required: true

@@ -1,0 +1,11 @@
+# Changes to these paths need review from a maintainer.
+# See PROJECT_RULES.md "Approval process".
+# TODO: replace the individual owner with an @agether/maintainers team once it exists.
+
+/ARCHITECTURE.md      @YigitEfe-DEV
+/PROJECT_RULES.md     @YigitEfe-DEV
+/AGENTS.md            @YigitEfe-DEV
+/ROADMAP.md           @YigitEfe-DEV
+/docs/decisions/      @YigitEfe-DEV
+/docs/MVP_TASKS.md    @YigitEfe-DEV
+/.github/             @YigitEfe-DEV
