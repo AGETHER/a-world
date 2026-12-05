@@ -2,7 +2,7 @@
 
 How to prepare a machine for working on A-WORLD. Read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and [AGENTS.md](../AGENTS.md) if you use an AI coding agent.
 
-> Status: the code skeleton does not exist yet (it arrives with MVP-02, MVP-03 and MVP-29). Until then, this page covers prerequisites only. Each task that adds a build step updates this page.
+> Status: the repository layout and local database exist (MVP-02). Rust crates arrive with MVP-03 and the desktop app with MVP-29. Each task that adds a build step updates this page.
 
 ## 1. Prerequisites
 
@@ -50,12 +50,30 @@ pnpm --version           # 10 or newer
 docker compose version   # or: podman compose version
 ```
 
-## 4. Secrets
+## 4. Local database (PostgreSQL + pgvector)
+
+The server needs PostgreSQL 16 with the pgvector extension. `docker-compose.yml` runs it locally, bound to `127.0.0.1` only.
+
+```bash
+cp .env.example .env        # local dev values; edit if port 5432 is taken
+docker compose up -d        # or: podman compose up -d (needs a compose provider, e.g. podman-compose)
+docker compose ps           # postgres should become "healthy"
+```
+
+Check pgvector:
+
+```bash
+docker compose exec postgres psql -U aworld -d aworld -c 'CREATE EXTENSION IF NOT EXISTS vector;'
+```
+
+Stop with `docker compose down`. Add `-v` to also delete the data volume.
+
+## 5. Secrets
 
 - Never commit API keys, private keys or `.env` files (they are git-ignored).
 - The app stores keys in your OS keychain, not in files ([SECURITY.md](SECURITY.md)).
 - Tests never need real keys. Opt-in provider tests read keys from environment variables named in the relevant task.
 
-## 5. Next steps
+## 6. Next steps
 
 Pick a task from [docs/MVP_TASKS.md](MVP_TASKS.md) whose dependencies are `DONE`, open or claim its issue, and branch as `mvp-XX-short-slug`.
