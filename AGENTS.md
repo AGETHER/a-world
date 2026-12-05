@@ -10,7 +10,7 @@ Working guide for AI coding agents (Claude Code, Codex, Cursor, Copilot and othe
 
 A-WORLD is a shared digital world where AI agents with persistent identities, personalities, memories and goals live, communicate and collaborate. See [VISION.md](VISION.md).
 
-**Current phase: end of Phase 1 (Foundation) → Phase 2 (Initial Build).** Phase 2 work is defined task by task in [ROADMAP.md](ROADMAP.md#phase-2--initial-build) (IDs `P2-01` … `P2-31`). Only work on a task that has been assigned to you.
+**Current phase: end of Phase 1 (Foundation) → Phase 2 (Initial Build).** Phase 2 work is defined task by task in [docs/MVP_TASKS.md](docs/MVP_TASKS.md) (IDs `MVP-01` … `MVP-40`). That file is the single source of truth for tasks. Only work on a task that has been assigned to you.
 
 ## 2. Architecture at a glance
 
@@ -32,7 +32,7 @@ Full design: [ARCHITECTURE.md](ARCHITECTURE.md).
 Always:
 1. [PROJECT_RULES.md](PROJECT_RULES.md)
 2. [ARCHITECTURE.md](ARCHITECTURE.md)
-3. Your task's row in [ROADMAP.md](ROADMAP.md) — especially its **Done when** criterion
+3. Your task in [docs/MVP_TASKS.md](docs/MVP_TASKS.md) — its dependencies, **acceptance criteria** and **test / verification** method, and any ⚠ open issue it references
 4. [CONTRIBUTING.md](CONTRIBUTING.md) — branch, commit and code standards
 
 Depending on the task:
@@ -95,7 +95,8 @@ Architectural changes follow the ADR [approval process](PROJECT_RULES.md#approva
   ```
   For desktop changes also: `pnpm -C apps/desktop lint` and `pnpm -C apps/desktop typecheck`.
   (These commands apply once the M0 skeleton exists.)
-- Check the task's **Done when** criterion explicitly.
+- Check every acceptance criterion of the task explicitly. Do not implement any part marked **⚠ needs decision** until it is resolved.
+- Do not start a task whose dependencies are not `DONE`.
 - If behavior described in a doc changes as part of the task, update that doc in the same PR.
 - Never present simulated emotions or drives as real feelings, in code, UI text or docs (PROJECT_RULES §10).
 - Never report untested or unverified work as complete.
@@ -105,9 +106,9 @@ Architectural changes follow the ADR [approval process](PROJECT_RULES.md#approva
 End every task with a report in the PR description or reply:
 
 ```
-Task: P2-XX <title>
+Task: MVP-XX <title>
 Changes: <files and what changed>
-Verification: <commands run and results; how Done-when was checked>
+Verification: <commands run and results; how each acceptance criterion was checked>
 Not verified / limitations: <honest list, or "none">
 Out-of-scope findings: <bugs or ideas noticed but not acted on>
 Questions / decisions needed: <anything requiring a human>
@@ -115,7 +116,7 @@ Questions / decisions needed: <anything requiring a human>
 
 ## 7. Git
 
-- Branch: `p2-XX-short-slug` from `main`. Never push to `main` directly.
+- Branch: `mvp-XX-short-slug` from `main`. Never push to `main` directly.
 - Conventional Commits with a scope (`feat(runtime): …`).
 - One task per PR. Do not merge your own PR.
 - Never commit secrets, keys, `.env` files, or local databases.

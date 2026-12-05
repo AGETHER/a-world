@@ -1,6 +1,6 @@
 # MVP Tasks
 
-The task list for building the A-WORLD MVP (Phase 2). 40 tasks: **MVP-01 … MVP-35** are development tasks, **MVP-36 … MVP-40** are mandatory audits that run after all development tasks are done.
+The authoritative task list for building the A-WORLD MVP (Phase 2) — see ROADMAP decision D8. 40 tasks: **MVP-01 … MVP-35** are development tasks, **MVP-36 … MVP-40** are mandatory audits that run after all development tasks are done.
 
 Read first: [PROJECT_RULES.md](../PROJECT_RULES.md), [AGENTS.md](../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [ROADMAP.md](../ROADMAP.md).
 
@@ -853,57 +853,19 @@ Audits start only after MVP-01 … MVP-35 are `DONE`. Each audit produces a repo
 
 ---
 
-## Mapping to ROADMAP Phase 2 tasks
-
-| ROADMAP | MVP task(s) |
-|---|---|
-| P2-01 | MVP-03 |
-| P2-02 | MVP-29 |
-| P2-03 | MVP-03, MVP-29 |
-| P2-04 | MVP-01 (OI-1) |
-| P2-05 | MVP-06 |
-| P2-06 | MVP-06, MVP-10 |
-| P2-07 | MVP-07 |
-| P2-08 | MVP-13 |
-| P2-09 | MVP-14, MVP-15, MVP-16 |
-| P2-10 | — (OI-3) |
-| P2-11 | MVP-17 |
-| P2-12 | MVP-14 |
-| P2-13 | MVP-25, MVP-26 |
-| P2-14 | MVP-17 |
-| P2-15 | MVP-11, MVP-17 |
-| P2-16 | MVP-18 |
-| P2-17 | MVP-28 |
-| P2-18 | MVP-30 |
-| P2-19 | MVP-34 |
-| P2-20 | MVP-31 |
-| P2-21 | MVP-31 |
-| P2-22 | MVP-30, MVP-33 |
-| P2-23 | MVP-20 |
-| P2-24 | MVP-21 |
-| P2-25 | MVP-27 |
-| P2-26 | MVP-22 |
-| P2-27 | MVP-23 |
-| P2-28 | MVP-22, MVP-33 |
-| P2-29 | MVP-35 |
-| P2-30 | MVP-35 |
-| P2-31 | MVP-20 (Docker), MVP-29 (bundles), MVP-40 (verification) |
-
----
-
 ## Open issues
 
-Conflicts and gaps between the requested task list and the approved documents. None of these were resolved by assumption; each needs a maintainer decision (ADR where architectural) before the marked part is implemented.
+Conflicts and gaps between this task list and the approved documents. None were resolved by assumption; each open item needs a maintainer decision (ADR where architectural) before the marked part is implemented.
 
 | ID | Issue | Affects | Options |
 |---|---|---|---|
-| OI-0 | **Two task lists.** ROADMAP Phase 2 (P2-01…31) and this file (MVP-01…40) both define Phase 2 work. AGENTS.md points to ROADMAP. | AGENTS.md, ROADMAP.md, CONTRIBUTING.md | Make this file authoritative and replace the ROADMAP table with a link, or keep ROADMAP as summary only |
+| OI-0 | ~~Two task lists.~~ **Resolved (D8):** this file is authoritative; ROADMAP links here; P2-XX IDs retired. | — | — |
 | OI-1 | **License undecided** (ROADMAP Q1). | MVP-01, MVP-40 | MIT/Apache-2.0 or AGPL |
 | OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
-| OI-3 | **Anthropic provider missing.** ARCHITECTURE §8 and ROADMAP P2-10 require two providers at MVP; the requested list has one ("first AI provider"). | MVP-15, ARCHITECTURE §8 | Add Anthropic to MVP-15, or update ARCHITECTURE to one provider at MVP |
+| OI-3 | **Anthropic provider missing.** ARCHITECTURE §8 and the former ROADMAP task list require two providers at MVP (OpenAI-compatible + Anthropic); the requested list has one ("first AI provider"). | MVP-15, ARCHITECTURE §8 | Add Anthropic to MVP-15, or update ARCHITECTURE to one provider at MVP |
 | OI-4 | **Provider fallback undefined.** AGENT_LIFECYCLE defines backoff → pause, not switching providers. Switching to another provider would send private data to a provider the user may not have chosen for that agent. | MVP-19, SECURITY | No provider switching (current docs), or user-configured secondary provider with explicit consent |
 | OI-5 | **Location of `Action`/event types.** ARCHITECTURE §3 says realm events live in `aworld-core`; §5 says the action enum lives in `aworld-realm`. | MVP-17, MVP-25 | Pick one crate and fix ARCHITECTURE |
 | OI-6 | **Agent communication permissions undefined.** Docs define signing, rate limits and bans, but no owner-level permissions (block an agent, DM allow-list). | MVP-23, SECURITY | No permissions in MVP, block list only, or allow-list |
 | OI-7 | **Local message history undefined.** Docs define episodes, traces and a server event log, but no local raw message store or retention policy. | MVP-24, A_SOUL_SPEC | Rely on episodes + traces, or add a local message table with retention |
 | OI-8 | **New dependencies not in TECH_STACK:** TS type generation (`specta`/`ts-rs`), HTTP mock server for tests, Vitest/Testing Library. | MVP-15, MVP-30, MVP-32 | Approve and add to TECH_STACK |
-| OI-9 | **Branch naming.** CONTRIBUTING/AGENTS use `p2-XX-slug`; this file uses `mvp-XX-slug`. | CONTRIBUTING, AGENTS | Follows the OI-0 decision |
+| OI-9 | ~~Branch naming.~~ **Resolved (D8):** branches use `mvp-XX-slug` everywhere. | — | — |

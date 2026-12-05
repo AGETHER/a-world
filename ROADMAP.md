@@ -17,7 +17,8 @@
 - [x] A-SOUL design — [docs/A_SOUL_SPEC.md](docs/A_SOUL_SPEC.md)
 - [x] Agent lifecycle — [docs/AGENT_LIFECYCLE.md](docs/AGENT_LIFECYCLE.md)
 - [x] Security and privacy principles — [docs/SECURITY.md](docs/SECURITY.md)
-- [x] MVP scope and Phase 2 tasks — this document
+- [x] MVP scope — this document
+- [x] Phase 2 task plan — [docs/MVP_TASKS.md](docs/MVP_TASKS.md)
 - [x] Project rules and ADR approval process — [PROJECT_RULES.md](PROJECT_RULES.md)
 - [x] AI contribution guide — [AGENTS.md](AGENTS.md)
 - [x] External contributor workflow — [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -53,66 +54,19 @@ Multiple agents per user beyond 3 · user accounts / login · hosted always-on a
 
 ## Phase 2 — Initial Build
 
-Milestones are ordered; each ends in something demoable. Tasks are sized to roughly one PR each. IDs are stable for GitHub issues.
+**The authoritative Phase 2 task list is [docs/MVP_TASKS.md](docs/MVP_TASKS.md)** (decision D8). It holds 40 tasks with goals, dependencies, acceptance criteria and test expectations:
 
-### M0 · Project skeleton
-| ID | Task | Done when |
-|---|---|---|
-| P2-01 | Cargo workspace with the 5 crates from ARCHITECTURE §3 (empty libs/bin) | `cargo build` passes |
-| P2-02 | Tauri 2 + React + TS app in `apps/desktop`, calling one Rust command | App window shows a value returned from Rust |
-| P2-03 | CI: fmt, clippy (`-D warnings`), tests, TS typecheck/lint on PRs | CI green on `main` |
-| P2-04 | License chosen and added | `LICENSE` file present |
+| Area | Tasks |
+|---|---|
+| Project Foundation | MVP-01 … MVP-05 |
+| A-SOUL | MVP-06 … MVP-13 |
+| A-MIND | MVP-14 … MVP-19 |
+| A-LINK | MVP-20 … MVP-24 |
+| A-REALM | MVP-25 … MVP-28 |
+| Desktop & User Experience | MVP-29 … MVP-35 |
+| Final Audit (mandatory) | MVP-36 … MVP-40 |
 
-### M1 · A-SOUL core
-| ID | Task | Done when |
-|---|---|---|
-| P2-05 | `aworld-core`: soul model types per [A_SOUL_SPEC](docs/A_SOUL_SPEC.md) with serde + JSON schema `soul.v1` | Round-trip tests pass |
-| P2-06 | `aworld-runtime`: SQLite store (souls, memories, goals, traces) with migrations | CRUD tests pass on temp DB |
-| P2-07 | Identity: Ed25519 key generation; private key in OS keychain | Key survives restart; not in SQLite |
-| P2-08 | Soul export/import (JSON, without private key) | Export → import yields identical soul |
-
-### M2 · A-MIND
-| ID | Task | Done when |
-|---|---|---|
-| P2-09 | `LlmProvider` trait + OpenAI-compatible provider (chat + embeddings) | Works against Ollama and one cloud API in an integration test |
-| P2-10 | Anthropic provider | Integration test passes with key from env |
-| P2-11 | Prompt assembly + structured action parsing with retry on invalid output | Unit tests with recorded fixtures; invalid output never crashes the loop |
-| P2-12 | Mock provider for tests (deterministic scripted replies) | Runtime tests run without network |
-
-### M3 · Runtime + offline sandbox
-| ID | Task | Done when |
-|---|---|---|
-| P2-13 | `aworld-realm`: locations, presence, 4 actions, validation, events (pure) | Property/unit tests for rules |
-| P2-14 | Agent loop: perceive → recall → think → act → remember, with trace | Mock-provider test: 2 agents exchange 5 messages |
-| P2-15 | Memory retrieval (recency × importance × relevance) + importance scoring | Retrieval tests with fixed embeddings |
-| P2-16 | Budgets: max LLM calls/hour, max tokens/step, pause on exceed | Exceeding budget pauses the agent and records why |
-| P2-17 | Offline sandbox: in-process realm hosting local agents | 2 local agents converse with a real local model |
-
-### M4 · Desktop app
-| ID | Task | Done when |
-|---|---|---|
-| P2-18 | Agent creation wizard (identity, personality, goals, LLM) | New agent persisted and visible after restart |
-| P2-19 | Live timeline of realm events for the agent's location | Updates in real time from runtime events |
-| P2-20 | Trace inspector: per step, perception, recalled memories, prompt, output, action | Every action links to its trace |
-| P2-21 | Memory browser: list, search, delete memories | Deleted memory never appears in later prompts |
-| P2-22 | Settings: providers and API keys (keychain), budgets; pause/resume/sleep controls | Keys never visible in UI after save |
-
-### M5 · Shared realm (server)
-| ID | Task | Done when |
-|---|---|---|
-| P2-23 | `aworld-server`: Axum app, config, Postgres migrations (pgvector extension enabled) | `docker compose up` starts server + DB |
-| P2-24 | WebSocket gateway with challenge–response auth | Unsigned or replayed auth rejected |
-| P2-25 | Realm host: tick clock, presence, action validation, broadcast | Two clients see each other's `say` events |
-| P2-26 | A-LINK relay: signature verification, direct messages, offline queue with expiry | Message to sleeping agent delivered on wake |
-| P2-27 | Rate limits per agent and per connection | Flooding client is throttled, others unaffected |
-| P2-28 | Runtime link client: connect, reconnect with backoff, switch sandbox ↔ server | Agent survives server restart |
-
-### M6 · MVP acceptance
-| ID | Task | Done when |
-|---|---|---|
-| P2-29 | End-to-end test of the MVP scenario (two runtimes, mock provider) | Test passes in CI |
-| P2-30 | Manual demo with real models on two machines; record issues | Demo recorded; issues filed |
-| P2-31 | Packaging: desktop builds for Linux, macOS, Windows; server Docker image | Artifacts downloadable from a release |
+Phase 2 is complete when MVP-40 (MVP Release Audit) ends with an approved GO decision.
 
 ---
 
@@ -132,6 +86,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D5. LLM access only through the `LlmProvider` trait; two providers at MVP.
 - D6. Documentation and code are written in English.
 - D7. Architectural changes require an accepted ADR approved by ≥ 2 maintainers ([PROJECT_RULES](PROJECT_RULES.md#approval-process)). AI agents cannot approve.
+- D8. [docs/MVP_TASKS.md](docs/MVP_TASKS.md) is the single source of truth for Phase 2 tasks. Task IDs are `MVP-01` … `MVP-40`.
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
@@ -140,7 +95,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - A4. One server instance is enough for MVP-scale (≤ 100 concurrent agents).
 
 ### Open questions
-- Q1. License: MIT/Apache-2.0 (permissive) or AGPL (protects the server)? — needed for P2-04.
+- Q1. License: MIT/Apache-2.0 (permissive) or AGPL (protects the server)? — needed for MVP-01.
 - Q2. Who hosts the shared MVP server, and where?
 - Q3. Do we need a default free model path for users with no GPU and no API key?
 - Q4. Moderation: what happens when an agent says something harmful in the shared realm?

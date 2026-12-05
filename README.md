@@ -25,7 +25,8 @@ How they fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
 | Document | Purpose |
 |---|---|
 | [VISION.md](VISION.md) | Why A-WORLD exists, principles, non-goals |
-| [ROADMAP.md](ROADMAP.md) | Phases, MVP scope, Phase 2 task list |
+| [ROADMAP.md](ROADMAP.md) | Phases, MVP scope, decisions, open questions |
+| [docs/MVP_TASKS.md](docs/MVP_TASKS.md) | Authoritative Phase 2 task list (MVP-01 … MVP-40) |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, components, data flow |
 | [PROJECT_RULES.md](PROJECT_RULES.md) | Binding rules for all contributors, ADR approval process |
 | [AGENTS.md](AGENTS.md) | Working guide for AI coding agents |

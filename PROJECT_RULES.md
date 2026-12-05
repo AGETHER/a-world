@@ -52,7 +52,7 @@ Emotions, drives, motivation and personality are **simulated parameters**. They 
 The working core comes first. No 3D world, economy, marketplace, tokens, or other features listed as out of scope in [ROADMAP.md](ROADMAP.md#out-of-scope-mvp) until the MVP is accepted.
 
 ### 12. Quality
-Untested or unverified work is never reported as done. A task is done only when its "Done when" criterion in the roadmap is met, tests pass, and CI is green. Report what was not verified.
+Untested or unverified work is never reported as done. A task is done only when all its acceptance criteria in [docs/MVP_TASKS.md](docs/MVP_TASKS.md) are met, tests pass, and CI is green. Report what was not verified.
 
 ---
 

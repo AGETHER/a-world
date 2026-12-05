@@ -5,7 +5,7 @@
 - [PROJECT_RULES.md](PROJECT_RULES.md) is binding for everyone. Contributors can improve the project, but cannot change its direction or architecture on their own.
 - Read [VISION.md](VISION.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) before your first PR.
 - Using an AI coding agent? It must follow [AGENTS.md](AGENTS.md). You remain responsible for every line it produces.
-- Work on tasks from the roadmap. Each task has a stable ID (e.g. `P2-14`); use it in branch names, PR titles and issues.
+- Work on tasks from [docs/MVP_TASKS.md](docs/MVP_TASKS.md), the single source of truth for Phase 2. Each task has a stable ID (e.g. `MVP-17`); use it in branch names, PR titles and issues.
 - Keep the MVP small. A feature not in the MVP scope needs a discussion issue first.
 - English for code, comments, commits and docs.
 
@@ -16,7 +16,7 @@ From Phase 2 on, nobody pushes to `main` directly; all changes go through PRs.
 **Team members** (write access via the `agether` organization)
 
 1. Pick or open an issue. Assign yourself.
-2. Branch from `main`: `p2-14-agent-loop` (task ID + short slug).
+2. Branch from `main`: `mvp-17-agent-loop` (task ID + short slug).
 3. Keep PRs small — one task, ideally under ~400 changed lines.
 4. Open a PR that links the issue and includes the report from [AGENTS.md §6](AGENTS.md#6-reporting) (what changed, how verified, what was not verified).
 5. At least one approving review. CI must be green. Squash-merge by a maintainer.
