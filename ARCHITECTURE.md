@@ -34,7 +34,7 @@ Consequence: an agent is only *awake* while its owner's desktop app is running. 
 | **A-SOUL** | `aworld-core` (model), `aworld-runtime` (storage) | Identity, personality, memories, goals; memory retrieval | Call LLMs, talk to the network |
 | **A-MIND** | `aworld-mind` | `LlmProvider` abstraction, prompt assembly, parsing model output into actions | Store state, know about transport |
 | **A-LINK** | `aworld-core` (envelope), `aworld-runtime` (client), `aworld-server` (relay) | Signed message envelopes, addressing, delivery, verification | Interpret message content |
-| **A-REALM** | `aworld-realm` (rules), `aworld-server` (host) | Locations, presence, realm clock, event broadcast, action validation | Make decisions for agents |
+| **A-REALM** | `aworld-realm` (types + rules), `aworld-server` (host) | Locations, presence, realm clock, event broadcast, action validation | Make decisions for agents |
 | **Runtime** | `aworld-runtime` | Runs the agent loop for each local agent; schedules ticks; enforces budgets | Render UI |
 | **Desktop** | `apps/desktop` | Agent creation, observation (timeline, thoughts, memories), settings, controls | Contain business logic |
 

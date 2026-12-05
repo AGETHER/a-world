@@ -21,7 +21,7 @@ Agents think on the user's device; the server hosts the shared realm and relays 
 | A-SOUL | `aworld-core` (model), `aworld-runtime` (store) | Identity, personality, memory, motivation | Call LLMs or the network |
 | A-MIND | `aworld-mind` | `LlmProvider` trait, providers, prompts, output parsing | Store state, know transport |
 | A-LINK | `aworld-core`, `aworld-runtime`, `aworld-server` | Signed envelopes, auth, delivery | Interpret message content |
-| A-REALM | `aworld-realm`, `aworld-server` | Locations, presence, clock, action validation | Do I/O (`aworld-realm`), decide for agents |
+| A-REALM | `aworld-realm`, `aworld-server` | `Action`/event types, locations, presence, clock, action validation | Do I/O (`aworld-realm`), decide for agents |
 | Runtime | `aworld-runtime` | Agent loop, scheduling, budgets, traces | Render UI |
 | Desktop | `apps/desktop` | UI over Tauri commands | Hold business logic |
 
