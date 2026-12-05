@@ -48,4 +48,11 @@ Maintained by the [agether](https://github.com/agether) organization.
 
 ## License
 
-Not yet chosen — see open questions in [ROADMAP.md](ROADMAP.md#open-questions). Until a license is added, all rights are reserved by the authors.
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in A-WORLD by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

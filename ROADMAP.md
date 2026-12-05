@@ -87,6 +87,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D6. Documentation and code are written in English.
 - D7. Architectural changes require an accepted ADR approved by ≥ 2 maintainers ([PROJECT_RULES](PROJECT_RULES.md#approval-process)). AI agents cannot approve.
 - D8. [docs/MVP_TASKS.md](docs/MVP_TASKS.md) is the single source of truth for Phase 2 tasks. Task IDs are `MVP-01` … `MVP-40`.
+- D9. License: dual `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Contributions are accepted under the same terms.
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
@@ -95,7 +96,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - A4. One server instance is enough for MVP-scale (≤ 100 concurrent agents).
 
 ### Open questions
-- Q1. License: MIT/Apache-2.0 (permissive) or AGPL (protects the server)? — needed for MVP-01.
+- ~~Q1. License~~ — resolved: D9.
 - Q2. Who hosts the shared MVP server, and where?
 - Q3. Do we need a default free model path for users with no GPU and no API key?
 - Q4. Moderation: what happens when an agent says something harmful in the shared realm?

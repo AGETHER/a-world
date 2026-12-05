@@ -79,7 +79,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Create labels: `mvp`, `architecture`, `bug`, `security`, `audit`, `needs-decision`
   - [ ] Add `rust-toolchain.toml` pinning a stable Rust version
   - [ ] Add `docs/DEVELOPMENT.md`: prerequisites (Rust, Node LTS, pnpm, Docker, Tauri OS deps), setup steps
-  - [ ] Add `LICENSE` — **⚠ needs decision** (OI-1)
+  - [x] Add license files — done before Phase 2: `LICENSE-MIT` + `LICENSE-APACHE` (ROADMAP D9)
 - **Acceptance criteria:**
   - [ ] A direct push to `main` is rejected by GitHub
   - [ ] Opening a new PR pre-fills the report template
@@ -114,7 +114,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Create the Cargo workspace with exactly the five crates defined in the architecture, plus CI.
 - **Dependencies:** MVP-02
 - **Tasks:**
-  - [ ] Root `Cargo.toml` workspace with shared `[workspace.dependencies]` and lints
+  - [ ] Root `Cargo.toml` workspace with shared `[workspace.dependencies]`, lints and `license = "MIT OR Apache-2.0"`
   - [ ] Create lib crates `aworld-core`, `aworld-mind`, `aworld-realm`, `aworld-runtime` and bin crate `aworld-server`
   - [ ] Set allowed dependency directions: `core` ← `realm` ← `mind` ← `runtime`; `server` depends on `core` + `realm` only
   - [ ] Each crate has a crate-level doc comment stating its responsibility (copied from ARCHITECTURE §2)
@@ -843,7 +843,7 @@ Audits start only after MVP-01 … MVP-35 are `DONE`. Each audit produces a repo
   - [ ] Install desktop bundles on clean Linux, macOS and Windows machines; run QUICKSTART end to end
   - [ ] Deploy server from Docker image on a clean host using only the docs
   - [ ] Review all docs for accuracy (README, QUICKSTART, DEVELOPMENT, ARCHITECTURE, specs)
-  - [ ] Confirm `LICENSE` present and all audit findings resolved or accepted
+  - [ ] Confirm `LICENSE-MIT` and `LICENSE-APACHE` present, every crate and `package.json` declares `MIT OR Apache-2.0`, dependency licenses are compatible, and all audit findings resolved or accepted
   - [ ] Write release decision: GO / NO-GO with evidence and known limitations
 - **Acceptance criteria:**
   - [ ] Report `docs/audits/MVP-40-release.md` with GO/NO-GO decision and evidence links
@@ -860,7 +860,7 @@ Conflicts and gaps between this task list and the approved documents. None were 
 | ID | Issue | Affects | Options |
 |---|---|---|---|
 | OI-0 | ~~Two task lists.~~ **Resolved (D8):** this file is authoritative; ROADMAP links here; P2-XX IDs retired. | — | — |
-| OI-1 | **License undecided** (ROADMAP Q1). | MVP-01, MVP-40 | MIT/Apache-2.0 or AGPL |
+| OI-1 | ~~License undecided.~~ **Resolved (D9):** `MIT OR Apache-2.0`. | — | — |
 | OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
 | OI-3 | **Anthropic provider missing.** ARCHITECTURE §8 and the former ROADMAP task list require two providers at MVP (OpenAI-compatible + Anthropic); the requested list has one ("first AI provider"). | MVP-15, ARCHITECTURE §8 | Add Anthropic to MVP-15, or update ARCHITECTURE to one provider at MVP |
 | OI-4 | **Provider fallback undefined.** AGENT_LIFECYCLE defines backoff → pause, not switching providers. Switching to another provider would send private data to a provider the user may not have chosen for that agent. | MVP-19, SECURITY | No provider switching (current docs), or user-configured secondary provider with explicit consent |

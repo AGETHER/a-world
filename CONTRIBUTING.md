@@ -61,6 +61,10 @@ Scopes: `core`, `mind`, `realm`, `runtime`, `server`, `desktop`, `docs`, `ci`.
 
 Architectural changes (new crate, component boundary, protocol, soul schema, storage, realm actions, new dependency category) need an accepted ADR in [`docs/decisions/`](docs/decisions/) **before** implementation: issue → ADR PR (`Proposed`) → approval by ≥ 2 maintainers → `Accepted` → implementation PRs. Full process: [PROJECT_RULES.md](PROJECT_RULES.md#approval-process).
 
+## License of contributions
+
+A-WORLD is dual-licensed under `MIT OR Apache-2.0`. Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion, as defined in the Apache-2.0 license, is dual licensed under the same terms, without any additional terms or conditions. Only add dependencies whose licenses are compatible with this.
+
 ## Security
 
 Never commit secrets, API keys or private keys. Report vulnerabilities privately to the maintainers, not in public issues. See [docs/SECURITY.md](docs/SECURITY.md).
