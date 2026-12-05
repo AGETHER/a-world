@@ -1,0 +1,61 @@
+# Development Setup
+
+How to prepare a machine for working on A-WORLD. Read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and [AGENTS.md](../AGENTS.md) if you use an AI coding agent.
+
+> Status: the code skeleton does not exist yet (it arrives with MVP-02, MVP-03 and MVP-29). Until then, this page covers prerequisites only. Each task that adds a build step updates this page.
+
+## 1. Prerequisites
+
+| Tool | Version | Used for |
+|---|---|---|
+| Git | any recent | — |
+| [rustup](https://rustup.rs) | latest | Installs the Rust toolchain pinned in `rust-toolchain.toml` (currently **1.100.1**, with `rustfmt` and `clippy`) |
+| [Node.js](https://nodejs.org) | 22 LTS or newer | Desktop UI build |
+| [pnpm](https://pnpm.io) | 10 or newer | JS package manager (`corepack enable` is enough) |
+| Docker **or** Podman with Compose | recent | Local PostgreSQL + pgvector for the server |
+| [GitHub CLI](https://cli.github.com) (`gh`) | optional | Issues and PRs from the terminal |
+
+You do **not** need to install a Rust version by hand: inside the repository, `rustup` reads `rust-toolchain.toml` and installs the pinned version on first use.
+
+### Tauri system dependencies
+
+The desktop app uses Tauri 2, which needs native libraries. Follow the official guide for your OS: <https://v2.tauri.app/start/prerequisites/>. In short:
+
+- **Linux (Debian/Ubuntu):** `libwebkit2gtk-4.1-dev`, `build-essential`, `curl`, `wget`, `file`, `libxdo-dev`, `libssl-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`
+- **Linux (Fedora):** `webkit2gtk4.1-devel`, `openssl-devel`, `curl`, `wget`, `file`, `libappindicator-gtk3-devel`, `librsvg2-devel`, `libxdo-devel`, and the `C Development Tools and Libraries` group
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`)
+- **Windows:** Microsoft C++ Build Tools and WebView2 (preinstalled on Windows 10/11)
+
+### Optional: local LLM
+
+To run agents without a cloud API key, install [Ollama](https://ollama.com) and pull a small chat model and an embedding model (ROADMAP D20). Exact model recommendations are added in MVP-16.
+
+## 2. Get the code
+
+```bash
+git clone https://github.com/agether/a-world.git
+cd a-world
+rustc --version   # triggers install of the pinned toolchain; must print 1.100.1
+```
+
+External contributors: fork first and clone your fork (see CONTRIBUTING.md).
+
+## 3. Check your setup
+
+```bash
+rustc --version          # rustc 1.100.1
+cargo clippy --version
+node --version           # v22 or newer
+pnpm --version           # 10 or newer
+docker compose version   # or: podman compose version
+```
+
+## 4. Secrets
+
+- Never commit API keys, private keys or `.env` files (they are git-ignored).
+- The app stores keys in your OS keychain, not in files ([SECURITY.md](SECURITY.md)).
+- Tests never need real keys. Opt-in provider tests read keys from environment variables named in the relevant task.
+
+## 5. Next steps
+
+Pick a task from [docs/MVP_TASKS.md](MVP_TASKS.md) whose dependencies are `DONE`, open or claim its issue, and branch as `mvp-XX-short-slug`.

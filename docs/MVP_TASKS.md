@@ -73,19 +73,19 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Make the repository safe to collaborate in and let any contributor set up a working dev machine from docs alone.
 - **Dependencies:** none
 - **Tasks:**
-  - [ ] Enable branch protection on `main`: PR required, ≥ 1 approval, status checks required, no force push
-  - [ ] Add `.github/CODEOWNERS` (maintainers own `ARCHITECTURE.md`, `PROJECT_RULES.md`, `docs/decisions/`)
-  - [ ] Add issue templates (task, bug, architecture proposal, abuse report — ROADMAP D21) and a PR template containing the [AGENTS.md §6](../AGENTS.md#6-reporting) report
-  - [ ] Create labels: `mvp`, `architecture`, `bug`, `security`, `audit`, `needs-decision`
-  - [ ] Add `rust-toolchain.toml` pinning a stable Rust version
-  - [ ] Add `docs/DEVELOPMENT.md`: prerequisites (Rust, Node LTS, pnpm, Docker, Tauri OS deps), setup steps
+  - [x] Enable branch protection on `main`: PR required, ≥ 1 approval, no force push, no deletion — ruleset `protect-main`; required status checks are added in MVP-03 once CI exists
+  - [x] Add `.github/CODEOWNERS` (maintainers own `ARCHITECTURE.md`, `PROJECT_RULES.md`, `docs/decisions/`)
+  - [x] Add issue templates (task, bug, architecture proposal, abuse report — ROADMAP D21) and a PR template containing the [AGENTS.md §6](../AGENTS.md#6-reporting) report
+  - [x] Create labels: `mvp`, `architecture`, `bug`, `security`, `audit`, `needs-decision` (+ `abuse` for D21)
+  - [x] Add `rust-toolchain.toml` pinning a stable Rust version (1.100.1)
+  - [x] Add `docs/DEVELOPMENT.md`: prerequisites (Rust, Node LTS, pnpm, Docker, Tauri OS deps), setup steps
   - [x] Add license files — done before Phase 2: `LICENSE-MIT` + `LICENSE-APACHE` (ROADMAP D9)
 - **Acceptance criteria:**
-  - [ ] A direct push to `main` is rejected by GitHub
+  - [x] A direct push to `main` is rejected by GitHub
   - [ ] Opening a new PR pre-fills the report template
   - [ ] `rustc --version` in the repo matches the pinned toolchain
 - **Test / verification:** Attempt a direct push to `main` from a test branch (expect rejection); a second team member follows `docs/DEVELOPMENT.md` on a clean machine and confirms setup works.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-02 · Monorepo and initial project structure
 - **ID:** MVP-02
@@ -119,6 +119,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Set allowed dependency directions: `core` ← `realm` ← `mind` ← `runtime`; `server` depends on `core` + `realm` only
   - [ ] Each crate has a crate-level doc comment stating its responsibility (copied from ARCHITECTURE §2)
   - [ ] GitHub Actions workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo audit`
+  - [ ] Add the CI job as a required status check in the `protect-main` ruleset
 - **Acceptance criteria:**
   - [ ] `cargo build --workspace` and `cargo test --workspace` pass
   - [ ] CI runs on every PR and is a required check
