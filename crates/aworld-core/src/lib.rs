@@ -3,6 +3,10 @@
 //! Responsibility (ARCHITECTURE §2/§3): IDs, the A-SOUL model, the A-LINK envelope and
 //! shared errors. This crate is pure: no I/O, no async runtime, no network or database code.
 
+pub mod error;
+
+pub use error::ValidationError;
+
 #[cfg(test)]
 mod tests {
     #[test]

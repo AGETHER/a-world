@@ -119,13 +119,13 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Set allowed dependency directions: `core` ← `realm` ← `mind` ← `runtime`; `server` depends on `core` + `realm` only — enforced in CI by `.github/scripts/check-crate-rules.sh`
   - [x] Each crate has a crate-level doc comment stating its responsibility (copied from ARCHITECTURE §2)
   - [x] GitHub Actions workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo audit`
-  - [ ] Add the CI job as a required status check in the `protect-main` ruleset
+  - [x] Add the CI job as a required status check in the `protect-main` ruleset (job `rust`; `audit` runs but is not required)
 - **Acceptance criteria:**
   - [x] `cargo build --workspace` and `cargo test --workspace` pass
-  - [ ] CI runs on every PR and is a required check
+  - [x] CI runs on every PR and is a required check
   - [x] `aworld-core` and `aworld-realm` have no I/O dependencies (no tokio, reqwest, sqlx)
 - **Test / verification:** CI green; `cargo tree -p aworld-core` and `-p aworld-realm` show no I/O crates; one trivial unit test per crate.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #3)
 
 ### MVP-04 · Shared configuration and error handling
 - **ID:** MVP-04
@@ -134,17 +134,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** One consistent way to load configuration and to represent errors across crates.
 - **Dependencies:** MVP-03
 - **Tasks:**
-  - [ ] Typed error enums per library crate with `thiserror`; `anyhow` only in `aworld-server` main and Tauri setup
-  - [ ] Config structs for runtime (data dir, realm URL, sandbox flag, default budgets) and server (bind addr, DB URL, tick interval, locations)
-  - [ ] Config loading order: defaults → file (TOML) → environment variables
-  - [ ] Config validation with clear error messages (e.g. tick interval > 0)
-  - [ ] Secrets are never part of config files (keys come from keychain, DB URL from env)
+  - [x] Typed error enums per library crate with `thiserror`; `anyhow` only in `aworld-server` main and Tauri setup — `aworld_core::ValidationError`, `aworld_runtime::ConfigError`, server `ConfigError`; `aworld-realm` and `aworld-mind` add theirs with their first fallible API (MVP-25, MVP-14)
+  - [x] Config structs for runtime (data dir, realm URL, sandbox flag, default budgets) and server (bind addr, DB URL, tick interval, locations)
+  - [x] Config loading order: defaults → file (TOML) → environment variables (`AWORLD_RUNTIME_*`, `AWORLD_SERVER_*`; unknown keys rejected)
+  - [x] Config validation with clear error messages (e.g. tick interval > 0)
+  - [x] Secrets are never part of config files (keys come from keychain, DB URL from env) — `database_url` in a file is rejected; `Debug` redacts it
 - **Acceptance criteria:**
-  - [ ] Invalid config fails at startup with a message naming the field
-  - [ ] No `unwrap()`/`expect()` on config or I/O paths outside tests
-  - [ ] Defaults match documented values (tick 10 s, budgets from PRODUCT_SPEC)
+  - [x] Invalid config fails at startup with a message naming the field
+  - [x] No `unwrap()`/`expect()` on config or I/O paths outside tests (enforced by workspace clippy lints)
+  - [x] Defaults match documented values (tick 10 s, budgets from PRODUCT_SPEC)
 - **Test / verification:** Unit tests for precedence (default < file < env) and for each validation rule.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-05 · Logging and basic observability
 - **ID:** MVP-05

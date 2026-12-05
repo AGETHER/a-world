@@ -64,6 +64,21 @@ cargo test --workspace
 
 CI also runs `cargo audit`. To run it locally: `cargo install cargo-audit`, then `cargo audit`.
 
+### Configuration
+
+Both the runtime and the server load settings in this order: built-in defaults → optional TOML file → environment variables. Unknown keys are rejected, and invalid values fail at startup with the field name.
+
+| Component | Env prefix | Example | Notes |
+|---|---|---|---|
+| Runtime | `AWORLD_RUNTIME_` | `AWORLD_RUNTIME_BUDGETS__CALLS_PER_HOUR=60` | `__` separates nested keys |
+| Server | `AWORLD_SERVER_` | `AWORLD_SERVER_TICK_INTERVAL_MS=5000` | Config file is the first CLI argument: `cargo run -p aworld-server -- server.toml` |
+
+The server requires `DATABASE_URL` (from the environment only, never from the file):
+
+```bash
+DATABASE_URL=postgres://aworld:aworld_dev@localhost:5432/aworld cargo run -p aworld-server
+```
+
 ## 5. Local database (PostgreSQL + pgvector)
 
 The server needs PostgreSQL 16 with the pgvector extension. `docker-compose.yml` runs it locally, bound to `127.0.0.1` only.
