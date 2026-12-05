@@ -114,18 +114,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Create the Cargo workspace with exactly the five crates defined in the architecture, plus CI.
 - **Dependencies:** MVP-02
 - **Tasks:**
-  - [ ] Root `Cargo.toml` workspace with shared `[workspace.dependencies]`, lints and `license = "MIT OR Apache-2.0"`
-  - [ ] Create lib crates `aworld-core`, `aworld-mind`, `aworld-realm`, `aworld-runtime` and bin crate `aworld-server`
-  - [ ] Set allowed dependency directions: `core` ← `realm` ← `mind` ← `runtime`; `server` depends on `core` + `realm` only
-  - [ ] Each crate has a crate-level doc comment stating its responsibility (copied from ARCHITECTURE §2)
-  - [ ] GitHub Actions workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo audit`
+  - [x] Root `Cargo.toml` workspace with shared `[workspace.dependencies]`, lints and `license = "MIT OR Apache-2.0"` (dependency table starts empty: entries are added when first used, so cargo reports no unused dependencies)
+  - [x] Create lib crates `aworld-core`, `aworld-mind`, `aworld-realm`, `aworld-runtime` and bin crate `aworld-server`
+  - [x] Set allowed dependency directions: `core` ← `realm` ← `mind` ← `runtime`; `server` depends on `core` + `realm` only — enforced in CI by `.github/scripts/check-crate-rules.sh`
+  - [x] Each crate has a crate-level doc comment stating its responsibility (copied from ARCHITECTURE §2)
+  - [x] GitHub Actions workflow: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo audit`
   - [ ] Add the CI job as a required status check in the `protect-main` ruleset
 - **Acceptance criteria:**
-  - [ ] `cargo build --workspace` and `cargo test --workspace` pass
+  - [x] `cargo build --workspace` and `cargo test --workspace` pass
   - [ ] CI runs on every PR and is a required check
-  - [ ] `aworld-core` and `aworld-realm` have no I/O dependencies (no tokio, reqwest, sqlx)
+  - [x] `aworld-core` and `aworld-realm` have no I/O dependencies (no tokio, reqwest, sqlx)
 - **Test / verification:** CI green; `cargo tree -p aworld-core` and `-p aworld-realm` show no I/O crates; one trivial unit test per crate.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-04 · Shared configuration and error handling
 - **ID:** MVP-04

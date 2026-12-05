@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/agether/a-world"
+publish = false
+
+# Shared dependency versions. Add an entry here when a crate first needs it, and reference
+# it from that crate with `{ workspace = true }`. Internal crates (`aworld-* = { path = ... }`)
+# are added the same way. Allowed internal directions (ARCHITECTURE §3, enforced by
+# .github/scripts/check-crate-rules.sh): core <- realm <- mind <- runtime; server uses core + realm only.
+[workspace.dependencies]
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+todo = "warn"
