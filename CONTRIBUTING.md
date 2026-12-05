@@ -2,18 +2,32 @@
 
 ## Ground rules
 
+- [PROJECT_RULES.md](PROJECT_RULES.md) is binding for everyone. Contributors can improve the project, but cannot change its direction or architecture on their own.
 - Read [VISION.md](VISION.md), [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) before your first PR.
+- Using an AI coding agent? It must follow [AGENTS.md](AGENTS.md). You remain responsible for every line it produces.
 - Work on tasks from the roadmap. Each task has a stable ID (e.g. `P2-14`); use it in branch names, PR titles and issues.
 - Keep the MVP small. A feature not in the MVP scope needs a discussion issue first.
 - English for code, comments, commits and docs.
 
 ## Workflow
 
+From Phase 2 on, nobody pushes to `main` directly; all changes go through PRs.
+
+**Team members** (write access via the `agether` organization)
+
 1. Pick or open an issue. Assign yourself.
 2. Branch from `main`: `p2-14-agent-loop` (task ID + short slug).
 3. Keep PRs small — one task, ideally under ~400 changed lines.
-4. Open a PR that links the issue and states how you tested it.
-5. At least one approving review. CI must be green. Squash-merge.
+4. Open a PR that links the issue and includes the report from [AGENTS.md §6](AGENTS.md#6-reporting) (what changed, how verified, what was not verified).
+5. At least one approving review. CI must be green. Squash-merge by a maintainer.
+
+**External contributors** (no write access)
+
+1. Comment on an existing issue to ask to take it, or open an issue to propose something. Wait for a maintainer to confirm the scope — unconfirmed PRs for new features may be closed.
+2. Fork the repository and branch from `main` in your fork.
+3. Follow the same branch, commit, code and test rules as team members.
+4. Open a PR from your fork. A maintainer reviews and merges.
+5. Proposals that change architecture follow the ADR process below; the idea is welcome, the decision is the maintainers'.
 
 ## Commits
 
@@ -45,7 +59,7 @@ Scopes: `core`, `mind`, `realm`, `runtime`, `server`, `desktop`, `docs`, `ci`.
 
 ## Architecture changes
 
-Significant decisions (new dependency category, new crate, protocol change, storage change) need an ADR in [`docs/decisions/`](docs/decisions/). Copy the format of ADR-001, number sequentially, and get it reviewed in the same PR or before.
+Architectural changes (new crate, component boundary, protocol, soul schema, storage, realm actions, new dependency category) need an accepted ADR in [`docs/decisions/`](docs/decisions/) **before** implementation: issue → ADR PR (`Proposed`) → approval by ≥ 2 maintainers → `Accepted` → implementation PRs. Full process: [PROJECT_RULES.md](PROJECT_RULES.md#approval-process).
 
 ## Security
 

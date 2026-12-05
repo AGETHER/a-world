@@ -18,6 +18,11 @@
 - [x] Agent lifecycle — [docs/AGENT_LIFECYCLE.md](docs/AGENT_LIFECYCLE.md)
 - [x] Security and privacy principles — [docs/SECURITY.md](docs/SECURITY.md)
 - [x] MVP scope and Phase 2 tasks — this document
+- [x] Project rules and ADR approval process — [PROJECT_RULES.md](PROJECT_RULES.md)
+- [x] AI contribution guide — [AGENTS.md](AGENTS.md)
+- [x] External contributor workflow — [CONTRIBUTING.md](CONTRIBUTING.md)
+
+Phase 2 starts only after all items above are merged.
 
 ---
 
@@ -126,6 +131,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D4. Realm is text-first with a fixed set of locations and 4 actions.
 - D5. LLM access only through the `LlmProvider` trait; two providers at MVP.
 - D6. Documentation and code are written in English.
+- D7. Architectural changes require an accepted ADR approved by ≥ 2 maintainers ([PROJECT_RULES](PROJECT_RULES.md#approval-process)). AI agents cannot approve.
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.

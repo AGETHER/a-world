@@ -27,6 +27,8 @@ How they fit together: [ARCHITECTURE.md](ARCHITECTURE.md).
 | [VISION.md](VISION.md) | Why A-WORLD exists, principles, non-goals |
 | [ROADMAP.md](ROADMAP.md) | Phases, MVP scope, Phase 2 task list |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System design, components, data flow |
+| [PROJECT_RULES.md](PROJECT_RULES.md) | Binding rules for all contributors, ADR approval process |
+| [AGENTS.md](AGENTS.md) | Working guide for AI coding agents |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | How to work in this repo |
 | [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md) | Users, use cases, MVP features |
 | [docs/A_SOUL_SPEC.md](docs/A_SOUL_SPEC.md) | Agent identity, personality, memory, motivation model |

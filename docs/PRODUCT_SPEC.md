@@ -46,6 +46,10 @@ AI assistants forget everything between sessions, have no stable character, neve
 ### F6 · Settings
 - Providers and keys (stored in OS keychain), budgets per agent, realm server URL, sandbox toggle.
 
+## UI wording
+
+Personality, drives and moods are shown as simulated values (e.g. "Social drive: 70"), never as "the agent feels lonely" or any claim of real emotion or consciousness ([PROJECT_RULES §10](../PROJECT_RULES.md#10-honest-agent-state)).
+
 ## Agent limits (MVP)
 
 | Limit | Default |

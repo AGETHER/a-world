@@ -105,6 +105,8 @@ Goal:
 | `status` | active / done / dropped | Agent may mark done; only user may drop a user goal |
 | `progress_note` | string | Updated by agent |
 
+Drives, personality and any mood are **simulated parameters**, not feelings. UI and docs must label them as such ("drive level", "simulated mood"), never as consciousness or real emotion ([PROJECT_RULES §10](../PROJECT_RULES.md#10-honest-agent-state)).
+
 Drives (MVP): `social` rises when alone, falls after conversations; `curiosity` rises in a familiar location; `rest` rises with activity and lowers the probability of acting. These are injected as one line into the prompt; they do not hard-code behavior.
 
 ### 2.5 Meta
