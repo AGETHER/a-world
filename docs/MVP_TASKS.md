@@ -436,11 +436,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] No retry for auth and model-not-found errors; pause immediately with reason
   - [ ] After 3 failed attempts: agent → Paused with reason and error class
   - [ ] Fallback within a step: `wait` action, step recorded as failed in trace
-  - [ ] Switching to a secondary provider on failure — **⚠ needs decision** (OI-4)
+  - [ ] Optional fallback chat provider per [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider): used only when the primary would pause the agent and the user has consented
+  - [ ] Fallback is refused if `consented_at` is missing or the fallback config changed after consent
+  - [ ] Embedding failures never fall back
+  - [ ] While on fallback, retry primary at most every 10 min (configurable) and switch back on success
+  - [ ] Fallback failure → Paused with both errors recorded; no chained fallbacks
+  - [ ] Trace records the provider used per step; runtime exposes "on fallback" state for the UI
 - **Acceptance criteria:**
   - [ ] Each error class follows the documented behavior
   - [ ] Provider failure never corrupts soul, memory or state
-- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries.
+  - [ ] Without valid consent, no request is ever sent to the fallback provider
+  - [ ] Fallback calls count against the same agent budget
+- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back.
 - **Status:** `NOT STARTED`
 
 ---
@@ -653,6 +660,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Provider setup: presets (local/cloud), "Test connection" listing models
   - [ ] API keys saved to keychain via backend; never stored in frontend state after save
   - [ ] Clear notice that cloud providers receive private agent data in prompts (SECURITY §2)
+  - [ ] Optional fallback provider step with explicit consent checkbox; stronger notice when fallback is cloud and primary is local; editing the fallback clears consent
   - [ ] Draft saved between steps; finishing triggers Draft → Born
   - [ ] Provider and budget settings screen (PRODUCT_SPEC F6, provider part)
 - **Acceptance criteria:**
@@ -811,6 +819,7 @@ Audits start only after MVP-01 … MVP-35 are `DONE`. Each audit produces a repo
   - [ ] Verify Tauri CSP and capabilities; XSS attempt via agent message
   - [ ] Run `cargo audit` and `pnpm audit`; review `unsafe` usage
   - [ ] Verify agents have no file, device or network capabilities (PROJECT_RULES §9)
+  - [ ] Verify no request reaches a fallback provider without valid consent (traffic capture with primary forced down)
 - **Acceptance criteria:**
   - [ ] Report `docs/audits/MVP-38-security.md` with evidence per item
   - [ ] Zero open high/critical findings
@@ -868,7 +877,7 @@ Conflicts and gaps between this task list and the approved documents. None were 
 | OI-1 | ~~License undecided.~~ **Resolved (D9):** `MIT OR Apache-2.0`. | — | — |
 | OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
 | OI-3 | ~~Anthropic provider missing.~~ **Resolved (D10):** Anthropic added to MVP-15; matches ARCHITECTURE §8. | — | — |
-| OI-4 | **Provider fallback undefined.** AGENT_LIFECYCLE defines backoff → pause, not switching providers. Switching to another provider would send private data to a provider the user may not have chosen for that agent. | MVP-19, SECURITY | No provider switching (current docs), or user-configured secondary provider with explicit consent |
+| OI-4 | ~~Provider fallback undefined.~~ **Resolved (D11):** consented fallback chat provider, see AGENT_LIFECYCLE §5. | — | — |
 | OI-5 | **Location of `Action`/event types.** ARCHITECTURE §3 says realm events live in `aworld-core`; §5 says the action enum lives in `aworld-realm`. | MVP-17, MVP-25 | Pick one crate and fix ARCHITECTURE |
 | OI-6 | **Agent communication permissions undefined.** Docs define signing, rate limits and bans, but no owner-level permissions (block an agent, DM allow-list). | MVP-23, SECURITY | No permissions in MVP, block list only, or allow-list |
 | OI-7 | **Local message history undefined.** Docs define episodes, traces and a server event log, but no local raw message store or retention policy. | MVP-24, A_SOUL_SPEC | Rely on episodes + traces, or add a local message table with retention |

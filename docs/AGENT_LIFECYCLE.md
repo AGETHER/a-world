@@ -75,7 +75,22 @@ Invalid output → one retry with the validation error appended → fallback `wa
 
 | Failure | Behavior |
 |---|---|
-| LLM provider error / timeout | Backoff (2 s, 4 s, 8 s); after 3 fails → Paused with reason |
+| LLM provider error / timeout | Backoff (2 s, 4 s, 8 s) on the primary chat provider; after 3 fails → fallback provider if one is configured and consented (see §5), otherwise Paused with reason |
 | Server unreachable | Reconnect with backoff; after 60 s → Asleep; continue in sandbox only if user chooses |
 | Action rejected by realm | Record as episode ("I couldn't…"), continue |
 | Corrupt soul / DB error | Stop agent, surface error in UI, never auto-delete data |
+
+## 5. Fallback provider
+
+An agent may have **one** optional fallback **chat** provider. It is used only if the user has explicitly approved it for that agent.
+
+| Rule | Detail |
+|---|---|
+| Consent | The user enables the fallback per agent in the desktop app, after a notice that the agent's private data (persona, memories, perception, goals) will be sent to that provider. Consent is stored with a timestamp. Changing the fallback provider, model or base URL requires new consent. |
+| Trigger | Only when the primary would otherwise put the agent into Paused due to a provider failure (retries exhausted, auth error, model not found). Never because of budgets. |
+| Scope | Chat only. Embeddings never fall back: mixing embedding models breaks memory retrieval. An embedding-provider failure follows the normal backoff → Paused path. |
+| Depth | One fallback, no chains. If the fallback also fails (same backoff), the agent → Paused with both errors recorded. |
+| Return | While on fallback, the runtime retries the primary at most once every 10 minutes (configurable) and switches back on the first success. |
+| Budgets | Fallback calls count against the same per-agent budgets. |
+| Visibility | Every trace records which provider handled the step. The UI shows when an agent is running on its fallback. |
+| Local → cloud | If the primary is local and the fallback is a cloud provider, the consent notice states explicitly that data will leave the device. |

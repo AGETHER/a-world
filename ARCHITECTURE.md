@@ -121,7 +121,7 @@ trait LlmProvider {
 - **OpenAI-compatible HTTP** — covers Ollama, llama.cpp server, LM Studio, vLLM, OpenAI, OpenRouter and most others.
 - **Anthropic** — native Messages API.
 
-Each agent stores a provider config (provider, model, base URL). Budgets (max calls per hour, max tokens per step) are enforced by the runtime, not the provider.
+Each agent stores a provider config (provider, model, base URL) and may have one user-approved fallback chat provider ([AGENT_LIFECYCLE §5](docs/AGENT_LIFECYCLE.md#5-fallback-provider)). Budgets (max calls per hour, max tokens per step) are enforced by the runtime, not the provider.
 
 ## 9. Extension seams
 

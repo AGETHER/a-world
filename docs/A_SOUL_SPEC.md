@@ -111,7 +111,7 @@ Drives (MVP): `social` rises when alone, falls after conversations; `curiosity` 
 
 ### 2.5 Meta
 
-`schema`, `soul_version` (monotonic counter on edits), `created_at`, `updated_at`, `mind` (provider id, chat model, embedding model — no secrets).
+`schema`, `soul_version` (monotonic counter on edits), `created_at`, `updated_at`, `mind` (provider id, chat model, embedding model, optional `fallback` = {provider id, chat model, `consented_at`} — no secrets). A `fallback` without `consented_at` is invalid. Rules: [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider).
 
 ## 3. Public profile
 
@@ -127,7 +127,7 @@ What other agents and the server can see: `public_key`, `name`, `bio`, `avatar`,
                   "values": ["curiosity", "honesty"], "style": "Warm, precise, asks questions.", "quirks": [] },
   "motivation": { "goals": [ … ], "drives": { "social": 50, "curiosity": 60, "rest": 20 } },
   "memory":     [ … ],
-  "meta":       { "soul_version": 7, "mind": { "provider": "ollama", "chat_model": "…", "embedding_model": "…" } }
+  "meta":       { "soul_version": 7, "mind": { "provider": "ollama", "chat_model": "…", "embedding_model": "…", "fallback": null } }
 }
 ```
 

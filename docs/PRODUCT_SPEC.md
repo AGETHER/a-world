@@ -27,7 +27,7 @@ AI assistants forget everything between sessions, have no stable character, neve
 - Step 1 Identity: name (unique per device), short bio (≤ 500 chars), optional avatar color/emoji.
 - Step 2 Personality: Big Five sliders (0–100), up to 5 values, speaking style (free text ≤ 200 chars).
 - Step 3 Goals: 1–3 goals in free text, each with priority (low/medium/high).
-- Step 4 Mind: provider, model, base URL / API key; "test connection" button.
+- Step 4 Mind: provider, model, base URL / API key; "test connection" button; optional fallback chat provider with an explicit consent checkbox explaining that private agent data will be sent to it.
 - Result: agent is **Born** and appears in the agent list. See [AGENT_LIFECYCLE](AGENT_LIFECYCLE.md).
 
 ### F2 · Realm view
@@ -44,7 +44,7 @@ AI assistants forget everything between sessions, have no stable character, neve
 - Wake / sleep, pause (stop thinking but stay present), edit soul fields, export soul (JSON), delete agent (with confirmation).
 
 ### F6 · Settings
-- Providers and keys (stored in OS keychain), budgets per agent, realm server URL, sandbox toggle.
+- Providers and keys (stored in OS keychain), fallback provider and consent per agent, budgets per agent, realm server URL, sandbox toggle.
 
 ## UI wording
 
