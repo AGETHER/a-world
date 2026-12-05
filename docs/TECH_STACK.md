@@ -32,7 +32,7 @@ Chosen for maturity; pin versions in `Cargo.toml`. Additions need review.
 | JSON schema | `schemars` |
 | Postgres | `sqlx` (compile-time checked queries, migrations) |
 | SQLite | `sqlx` (sqlite feature) — one SQL toolkit for both DBs |
-| Crypto | `ed25519-dalek`, `rand` |
+| Crypto | `ed25519-dalek`, `getrandom` (OS RNG), `base64` |
 | Keychain | `keyring` |
 | IDs / time | `uuid` (v7), `time` or `chrono` |
 | Errors | `thiserror` (libs), `anyhow` (bins) |

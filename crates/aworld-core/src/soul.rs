@@ -263,6 +263,24 @@ pub struct Meta {
     pub mind: MindConfig,
 }
 
+/// Public view of an agent (A_SOUL_SPEC §3). Nothing private belongs here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PublicProfile {
+    /// Global identity.
+    pub public_key: PublicKey,
+    /// Display name.
+    pub name: String,
+    /// Self-description.
+    pub bio: String,
+    /// Optional emoji or color.
+    pub avatar: Option<String>,
+    /// Birth time.
+    #[serde(with = "time::serde::rfc3339")]
+    #[schemars(with = "String")]
+    pub born_at: OffsetDateTime,
+}
+
 /// An agent's persistent self.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -386,6 +404,17 @@ impl Soul {
             )?;
         }
         Ok(())
+    }
+
+    /// The only part of the soul other agents and the server may see (A_SOUL_SPEC §3).
+    pub fn public_profile(&self) -> PublicProfile {
+        PublicProfile {
+            public_key: self.identity.public_key.clone(),
+            name: self.identity.name.clone(),
+            bio: self.identity.bio.clone(),
+            avatar: self.identity.avatar.clone(),
+            born_at: self.identity.born_at,
+        }
     }
 
     /// Returns the JSON schema of `soul.v1`.
@@ -515,6 +544,22 @@ pub(crate) mod tests {
         let mut s = example();
         s.meta.mind.chat_model = "m".repeat(limits::MIND_FIELD + 1);
         assert_eq!(field_of(&s).as_deref(), Some("meta.mind.chat_model"));
+    }
+
+    #[test]
+    fn public_profile_contains_only_public_fields() {
+        let mut soul = example();
+        soul.identity.owner_label = Some("Alice's laptop".to_owned());
+        let json = serde_json::to_value(soul.public_profile()).unwrap();
+        let mut keys: Vec<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["avatar", "bio", "born_at", "name", "public_key"]);
+        assert!(!json.to_string().contains("Alice"));
     }
 
     #[test]

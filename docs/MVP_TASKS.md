@@ -185,7 +185,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Data persists across process restarts (store reopened)
   - [x] Migrations run automatically and are idempotent
 - **Test / verification:** Round-trip unit tests; CRUD tests on a temp SQLite DB; test that reopening the DB returns identical souls; test that over-length fields are rejected.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #6)
 
 ### MVP-07 · Agent identity and unique IDs
 - **ID:** MVP-07
@@ -194,18 +194,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Give each agent a stable local ID and a global cryptographic identity whose private key never leaves the keychain.
 - **Dependencies:** MVP-06
 - **Tasks:**
-  - [ ] `agent_id` as UUIDv7; `public_key` as Ed25519 (base64)
-  - [ ] Keypair generation at birth (`ed25519-dalek`, OS RNG)
-  - [ ] Store private key in OS keychain (`keyring`) keyed by `agent_id`; never in SQLite
-  - [ ] Signing/verification helpers in `aworld-core` (pure, key passed in)
-  - [ ] Public profile type ([A_SOUL_SPEC §3](A_SOUL_SPEC.md#3-public-profile)) derived from the soul
-  - [ ] Clear error when the keychain is unavailable
+  - [x] `agent_id` as UUIDv7; `public_key` as Ed25519 (base64)
+  - [x] Keypair generation at birth (`ed25519-dalek`, OS RNG via `getrandom`)
+  - [x] Store private key in OS keychain (`keyring`) keyed by `agent_id`; never in SQLite
+  - [x] Signing/verification helpers in `aworld-core` (pure, key passed in)
+  - [x] Public profile type ([A_SOUL_SPEC §3](A_SOUL_SPEC.md#3-public-profile)) derived from the soul
+  - [x] Clear error when the keychain is unavailable
 - **Acceptance criteria:**
-  - [ ] Private key survives app restart and is not present in the SQLite file
-  - [ ] Two agents never share an ID or key
-  - [ ] Public profile contains only the fields listed in the spec
+  - [x] Private key survives app restart and is not present in the SQLite file
+  - [x] Two agents never share an ID or key
+  - [x] Public profile contains only the fields listed in the spec
 - **Test / verification:** Unit tests for sign/verify (valid, tampered, wrong key); integration test with a mock keychain backend; `grep` of the SQLite file for key bytes returns nothing.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-08 · Personality model
 - **ID:** MVP-08
