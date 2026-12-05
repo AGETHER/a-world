@@ -2,7 +2,7 @@
 
 How to prepare a machine for working on A-WORLD. Read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and [AGENTS.md](../AGENTS.md) if you use an AI coding agent.
 
-> Status: the repository layout and local database exist (MVP-02). Rust crates arrive with MVP-03 and the desktop app with MVP-29. Each task that adds a build step updates this page.
+> Status: repository layout, local database (MVP-02) and Rust workspace (MVP-03) exist. The desktop app arrives with MVP-29. Each task that adds a build step updates this page.
 
 ## 1. Prerequisites
 
@@ -50,7 +50,21 @@ pnpm --version           # 10 or newer
 docker compose version   # or: podman compose version
 ```
 
-## 4. Local database (PostgreSQL + pgvector)
+## 4. Build and test (Rust)
+
+Run these before every PR; CI runs the same checks:
+
+```bash
+cargo build --workspace
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+.github/scripts/check-crate-rules.sh   # no I/O in core/realm; allowed crate directions
+```
+
+CI also runs `cargo audit`. To run it locally: `cargo install cargo-audit`, then `cargo audit`.
+
+## 5. Local database (PostgreSQL + pgvector)
 
 The server needs PostgreSQL 16 with the pgvector extension. `docker-compose.yml` runs it locally, bound to `127.0.0.1` only.
 
@@ -68,12 +82,12 @@ docker compose exec postgres psql -U aworld -d aworld -c 'CREATE EXTENSION IF NO
 
 Stop with `docker compose down`. Add `-v` to also delete the data volume.
 
-## 5. Secrets
+## 6. Secrets
 
 - Never commit API keys, private keys or `.env` files (they are git-ignored).
 - The app stores keys in your OS keychain, not in files ([SECURITY.md](SECURITY.md)).
 - Tests never need real keys. Opt-in provider tests read keys from environment variables named in the relevant task.
 
-## 6. Next steps
+## 7. Next steps
 
 Pick a task from [docs/MVP_TASKS.md](MVP_TASKS.md) whose dependencies are `DONE`, open or claim its issue, and branch as `mvp-XX-short-slug`.

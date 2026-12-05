@@ -1,0 +1,12 @@
+//! Shared types for A-WORLD.
+//!
+//! Responsibility (ARCHITECTURE §2/§3): IDs, the A-SOUL model, the A-LINK envelope and
+//! shared errors. This crate is pure: no I/O, no async runtime, no network or database code.
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn crate_name_matches() {
+        assert_eq!(env!("CARGO_PKG_NAME"), "aworld-core");
+    }
+}
