@@ -5,6 +5,7 @@
 //! retrieval) and the A-LINK client. It renders no UI.
 
 pub mod config;
+pub mod identity;
 pub mod store;
 pub mod telemetry;
 
