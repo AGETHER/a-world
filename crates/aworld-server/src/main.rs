@@ -2,12 +2,14 @@
 //!
 //! Responsibility (ARCHITECTURE §1/§2): hosts the shared realm, the WebSocket gateway and the
 //! A-LINK relay. It never runs an LLM and never stores private agent memories (ROADMAP D1).
-//! Networking starts in MVP-20.
+//! Today it serves `GET /health`; realm and A-LINK networking start in MVP-20.
 //!
 //! Usage: `aworld-server [CONFIG.toml]`. Settings can also come from `AWORLD_SERVER_*`
-//! environment variables; `DATABASE_URL` is required.
+//! environment variables; `DATABASE_URL` is required. Log level: `RUST_LOG`.
 
 mod config;
+mod http;
+mod telemetry;
 
 use std::path::PathBuf;
 
@@ -15,28 +17,91 @@ use anyhow::Context;
 
 use crate::config::ServerConfig;
 
-fn main() -> anyhow::Result<()> {
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
     let file = std::env::args_os().nth(1).map(PathBuf::from);
     let config = ServerConfig::load(file.as_deref()).context("invalid server configuration")?;
-    println!("{}", banner(&config));
+    telemetry::init(config.log_format)?;
+    telemetry::log_startup(&config);
+
+    let listener = tokio::net::TcpListener::bind(config.bind_addr)
+        .await
+        .with_context(|| format!("cannot bind {}", config.bind_addr))?;
+    tracing::info!(addr = %listener.local_addr()?, "listening");
+
+    axum::serve(listener, http::router())
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .context("server error")?;
+    tracing::info!("stopped");
     Ok(())
 }
 
-fn banner(config: &ServerConfig) -> String {
-    format!(
-        "aworld-server {}: configuration ok (bind {}, tick {} ms, {} locations); networking not implemented yet (MVP-20)",
-        env!("CARGO_PKG_VERSION"),
-        config.bind_addr,
-        config.tick_interval_ms,
-        config.locations.len()
-    )
+async fn shutdown_signal() {
+    if let Err(err) = tokio::signal::ctrl_c().await {
+        tracing::warn!(error = %err, "cannot listen for shutdown signal");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn banner_names_the_server() {
-        let config = super::ServerConfig::default();
-        assert!(super::banner(&config).starts_with("aworld-server "));
+    use std::io::Write;
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    use crate::config::ServerConfig;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if let Ok(mut b) = self.0.lock() {
+                b.extend_from_slice(buf);
+            }
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> MakeWriter<'a> for Capture {
+        type Writer = Capture;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_and_requests_do_not_log_secrets() {
+        let out = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(out.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::TRACE)
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let config = ServerConfig {
+            database_url: aworld_core::Redacted::new(
+                "postgres://aworld:TOPSECRET@localhost/aworld".to_owned(),
+            ),
+            ..ServerConfig::default()
+        };
+        crate::telemetry::log_startup(&config);
+        let _ = crate::http::router()
+            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        let logs = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
+        assert!(logs.contains("starting aworld-server"), "{logs}");
+        assert!(logs.contains("health check"), "{logs}");
+        assert!(!logs.contains("TOPSECRET"), "{logs}");
     }
 }

@@ -79,6 +79,13 @@ The server requires `DATABASE_URL` (from the environment only, never from the fi
 DATABASE_URL=postgres://aworld:aworld_dev@localhost:5432/aworld cargo run -p aworld-server
 ```
 
+### Logging and health
+
+- Level: `RUST_LOG` (default `info`), e.g. `RUST_LOG=aworld_server=debug`.
+- Server format: `AWORLD_SERVER_LOG_FORMAT=json` for one JSON object per line (default `text`).
+- Health: `curl http://127.0.0.1:8080/health` → `{"status":"ok","version":"0.1.0"}`.
+- Never log secrets or message bodies at `info` or above: wrap secrets in `aworld_core::Redacted`, log bodies via `aworld_core::BodySummary` (length only).
+
 ## 5. Local database (PostgreSQL + pgvector)
 
 The server needs PostgreSQL 16 with the pgvector extension. `docker-compose.yml` runs it locally, bound to `127.0.0.1` only.

@@ -6,11 +6,10 @@
 //! file, and is redacted in `Debug` output.
 
 use std::collections::HashSet;
-use std::fmt;
 use std::net::SocketAddr;
 use std::path::Path;
 
-use aworld_core::ValidationError;
+use aworld_core::{LogFormat, Redacted, ValidationError};
 use figment::Figment;
 use figment::providers::{Env, Format, Serialized, Toml};
 use serde::{Deserialize, Serialize};
@@ -24,16 +23,6 @@ pub const DATABASE_URL_ENV: &str = "DATABASE_URL";
 /// Maximum length of a location name.
 const MAX_LOCATION_NAME: usize = 40;
 
-/// PostgreSQL connection URL. `Debug` never prints the value.
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct DatabaseUrl(String);
-
-impl fmt::Debug for DatabaseUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("DatabaseUrl(<redacted>)")
-    }
-}
-
 /// Configuration of `aworld-server`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,9 +33,11 @@ pub struct ServerConfig {
     pub tick_interval_ms: u64,
     /// Names of the realm locations.
     pub locations: Vec<String>,
+    /// Log output format (`text` or `json`). The level comes from `RUST_LOG`.
+    pub log_format: LogFormat,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
-    pub database_url: DatabaseUrl,
+    pub database_url: Redacted<String>,
 }
 
 impl Default for ServerConfig {
@@ -55,7 +46,8 @@ impl Default for ServerConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 8080)),
             tick_interval_ms: 10_000,
             locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
-            database_url: DatabaseUrl::default(),
+            log_format: LogFormat::default(),
+            database_url: Redacted::default(),
         }
     }
 }
@@ -89,7 +81,7 @@ impl ServerConfig {
             figment = figment.merge(Toml::file(file));
         }
         let mut config: Self = figment.merge(Env::prefixed(ENV_PREFIX)).extract()?;
-        config.database_url = DatabaseUrl(std::env::var(DATABASE_URL_ENV).unwrap_or_default());
+        config.database_url = Redacted::new(std::env::var(DATABASE_URL_ENV).unwrap_or_default());
         config.validate()?;
         Ok(config)
     }
@@ -125,7 +117,7 @@ impl ServerConfig {
                 return Err(ValidationError::new(field, "duplicate location name"));
             }
         }
-        let url = &self.database_url.0;
+        let url = self.database_url.expose();
         if url.is_empty() {
             return Err(ValidationError::new(
                 DATABASE_URL_ENV,
@@ -209,7 +201,7 @@ mod tests {
     #[test]
     fn locations_must_be_non_empty_unique_and_named() {
         let mut config = ServerConfig {
-            database_url: super::DatabaseUrl(DB.to_owned()),
+            database_url: aworld_core::Redacted::new(DB.to_owned()),
             ..ServerConfig::default()
         };
         config.locations = vec![];
@@ -262,6 +254,17 @@ mod tests {
             jail.create_file("server.toml", "database_url = \"postgres://x:y@h/d\"\n")?;
             let msg = load_err(Some(Path::new("server.toml")));
             assert!(msg.contains("database_url"), "{msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn log_format_can_be_set_from_env() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            jail.set_env("AWORLD_SERVER_LOG_FORMAT", "json");
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(config.log_format, aworld_core::LogFormat::Json);
             Ok(())
         });
     }
