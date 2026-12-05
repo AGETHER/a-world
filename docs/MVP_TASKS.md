@@ -205,7 +205,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Two agents never share an ID or key
   - [x] Public profile contains only the fields listed in the spec
 - **Test / verification:** Unit tests for sign/verify (valid, tampered, wrong key); integration test with a mock keychain backend; `grep` of the SQLite file for key bytes returns nothing.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #7)
 
 ### MVP-08 · Personality model
 - **ID:** MVP-08
@@ -214,16 +214,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Represent personality and turn it into a stable, deterministic persona text for prompts.
 - **Dependencies:** MVP-06
 - **Tasks:**
-  - [ ] Big Five (0–100), values (≤ 5), style (≤ 200), quirks (≤ 5) with validation
-  - [ ] Deterministic `persona_block()` function (template-based, no LLM) that renders traits into natural language
-  - [ ] Cache persona block; regenerate only when personality changes
-  - [ ] Wording follows [PROJECT_RULES §10](../PROJECT_RULES.md#10-honest-agent-state): traits described as simulated character, no claims of feelings or consciousness
+  - [x] Big Five (0–100), values (≤ 5), style (≤ 200), quirks (≤ 5) with validation
+  - [x] Deterministic `persona_block()` function (template-based, no LLM) that renders traits into natural language (`aworld_mind::persona`)
+  - [x] Cache persona block; regenerate only when personality changes (`PersonaCache`, keyed by name + personality)
+  - [x] Wording follows [PROJECT_RULES §10](../PROJECT_RULES.md#10-honest-agent-state): traits described as simulated character, no claims of feelings or consciousness
 - **Acceptance criteria:**
-  - [ ] Same personality always produces the same persona block
-  - [ ] Persona block stays under 150 tokens (approx. 600 chars)
-  - [ ] Invalid values are rejected with field-level errors
+  - [x] Same personality always produces the same persona block
+  - [x] Persona block stays under 150 tokens (approx. 600 chars) — also at maximum field lengths (lower-priority sections are shortened)
+  - [x] Invalid values are rejected with field-level errors
 - **Test / verification:** Snapshot tests (`insta`) of persona blocks for 5 reference personalities; validation unit tests; length test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-09 · Goals and motivation model
 - **ID:** MVP-09
