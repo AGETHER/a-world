@@ -90,6 +90,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D9. License: dual `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Contributions are accepted under the same terms.
 - D10. MVP ships two LLM providers, OpenAI-compatible and Anthropic, both in MVP-15 (matches ARCHITECTURE §8).
 - D11. Provider failure may switch an agent to one fallback chat provider, only with explicit per-agent user consent ([AGENT_LIFECYCLE §5](docs/AGENT_LIFECYCLE.md#5-fallback-provider)). Embeddings never fall back.
+- D12. `Action` and realm event types live in `aworld-realm` together with the realm rules ([ARCHITECTURE §3](ARCHITECTURE.md#3-repository-layout-phase-2-target)).
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.

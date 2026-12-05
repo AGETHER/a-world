@@ -392,7 +392,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the agent loop perceive → recall → think → act → remember ([AGENT_LIFECYCLE §2](AGENT_LIFECYCLE.md#2-the-agent-loop-awake-only)).
 - **Dependencies:** MVP-11, MVP-12, MVP-14
 - **Tasks:**
-  - [ ] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only — ⚠ see OI-5 on type location
+  - [ ] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only (ROADMAP D12)
   - [ ] Prompt assembly: persona, goals, drives, retrieved memories, perception, allowed actions; external content in a delimited *untrusted* section
   - [ ] Structured output parsing `{thought, action}`; one retry with the validation error; fallback `wait`
   - [ ] Skip rule: no LLM call when nothing new was perceived and no goal is due
@@ -878,7 +878,7 @@ Conflicts and gaps between this task list and the approved documents. None were 
 | OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
 | OI-3 | ~~Anthropic provider missing.~~ **Resolved (D10):** Anthropic added to MVP-15; matches ARCHITECTURE §8. | — | — |
 | OI-4 | ~~Provider fallback undefined.~~ **Resolved (D11):** consented fallback chat provider, see AGENT_LIFECYCLE §5. | — | — |
-| OI-5 | **Location of `Action`/event types.** ARCHITECTURE §3 says realm events live in `aworld-core`; §5 says the action enum lives in `aworld-realm`. | MVP-17, MVP-25 | Pick one crate and fix ARCHITECTURE |
+| OI-5 | ~~Location of `Action`/event types.~~ **Resolved (D12):** both live in `aworld-realm`; ARCHITECTURE §3 fixed. | — | — |
 | OI-6 | **Agent communication permissions undefined.** Docs define signing, rate limits and bans, but no owner-level permissions (block an agent, DM allow-list). | MVP-23, SECURITY | No permissions in MVP, block list only, or allow-list |
 | OI-7 | **Local message history undefined.** Docs define episodes, traces and a server event log, but no local raw message store or retention policy. | MVP-24, A_SOUL_SPEC | Rely on episodes + traces, or add a local message table with retention |
 | OI-8 | **New dependencies not in TECH_STACK:** TS type generation (`specta`/`ts-rs`), HTTP mock server for tests, Vitest/Testing Library. | MVP-15, MVP-30, MVP-32 | Approve and add to TECH_STACK |

@@ -43,9 +43,9 @@ Consequence: an agent is only *awake* while its owner's desktop app is running. 
 ```
 a-world/
 ├── crates/
-│   ├── aworld-core/     # shared types: ids, A-SOUL model, A-LINK envelope, realm events, errors
+│   ├── aworld-core/     # shared types: ids, A-SOUL model, A-LINK envelope, errors
 │   ├── aworld-mind/     # LlmProvider trait + providers (OpenAI-compatible, Anthropic), prompts
-│   ├── aworld-realm/    # realm rules: locations, presence, actions, validation (pure, no I/O)
+│   ├── aworld-realm/    # realm types + rules: Action/event types, locations, presence, validation (pure, no I/O)
 │   ├── aworld-runtime/  # agent loop, SQLite soul store, memory retrieval, link client
 │   └── aworld-server/   # Axum binary: realm host, WebSocket gateway, A-LINK relay, Postgres
 ├── apps/
@@ -54,6 +54,8 @@ a-world/
 ```
 
 Five crates, one app. Split a crate only when it grows painful — not in advance.
+
+`aworld-realm` owns the `Action` and realm event types as well as the rules that apply them, so a new action is added in one crate. `aworld-mind` (which parses model output into actions), `aworld-runtime` and `aworld-server` depend on it; it depends only on `aworld-core`.
 
 `aworld-realm` is pure logic so the same rules run in two places: inside the server, and inside the desktop app as an **offline sandbox** (a local realm for development and solo testing, no server needed).
 
