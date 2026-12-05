@@ -15,6 +15,11 @@ publish = false
 # are added the same way. Allowed internal directions (ARCHITECTURE §3, enforced by
 # .github/scripts/check-crate-rules.sh): core <- realm <- mind <- runtime; server uses core + realm only.
 [workspace.dependencies]
+aworld-core = { path = "crates/aworld-core" }
+anyhow = "1.0.105"
+figment = { version = "0.10.19", features = ["toml", "env"] }
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

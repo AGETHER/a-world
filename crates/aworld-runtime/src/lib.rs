@@ -4,6 +4,10 @@
 //! steps, enforces budgets, owns the local SQLite store (A-SOUL persistence and memory
 //! retrieval) and the A-LINK client. It renders no UI.
 
+pub mod config;
+
+pub use config::{Budgets, ConfigError, RuntimeConfig};
+
 #[cfg(test)]
 mod tests {
     #[test]

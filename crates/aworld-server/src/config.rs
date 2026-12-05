@@ -1,0 +1,280 @@
+//! Server configuration.
+//!
+//! Loading order: built-in defaults, then an optional TOML file, then environment variables
+//! prefixed with `AWORLD_SERVER_`. Unknown keys are rejected. The database URL contains a
+//! password, so it is read only from the `DATABASE_URL` environment variable, never from the
+//! file, and is redacted in `Debug` output.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::net::SocketAddr;
+use std::path::Path;
+
+use aworld_core::ValidationError;
+use figment::Figment;
+use figment::providers::{Env, Format, Serialized, Toml};
+use serde::{Deserialize, Serialize};
+
+/// Prefix of environment variables read by [`ServerConfig::load`].
+pub const ENV_PREFIX: &str = "AWORLD_SERVER_";
+
+/// Environment variable holding the PostgreSQL connection URL.
+pub const DATABASE_URL_ENV: &str = "DATABASE_URL";
+
+/// Maximum length of a location name.
+const MAX_LOCATION_NAME: usize = 40;
+
+/// PostgreSQL connection URL. `Debug` never prints the value.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct DatabaseUrl(String);
+
+impl fmt::Debug for DatabaseUrl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DatabaseUrl(<redacted>)")
+    }
+}
+
+/// Configuration of `aworld-server`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    /// Address the HTTP/WebSocket server binds to.
+    pub bind_addr: SocketAddr,
+    /// Realm tick interval in milliseconds (ARCHITECTURE §5: default 10 s).
+    pub tick_interval_ms: u64,
+    /// Names of the realm locations.
+    pub locations: Vec<String>,
+    /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
+    #[serde(skip)]
+    pub database_url: DatabaseUrl,
+}
+
+impl Default for ServerConfig {
+    fn default() -> Self {
+        Self {
+            bind_addr: SocketAddr::from(([127, 0, 0, 1], 8080)),
+            tick_interval_ms: 10_000,
+            locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
+            database_url: DatabaseUrl::default(),
+        }
+    }
+}
+
+/// Errors from loading server configuration.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    /// The file or environment could not be parsed (message names the key).
+    #[error("cannot read server configuration: {0}")]
+    Load(Box<figment::Error>),
+    /// A value was parsed but is not valid.
+    #[error(transparent)]
+    Invalid(#[from] ValidationError),
+}
+
+impl From<figment::Error> for ConfigError {
+    fn from(err: figment::Error) -> Self {
+        Self::Load(Box::new(err))
+    }
+}
+
+impl ServerConfig {
+    /// Loads defaults, then `file` (if given; it must exist), then `AWORLD_SERVER_*` env vars,
+    /// reads `DATABASE_URL`, and validates the result.
+    pub fn load(file: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut figment = Figment::from(Serialized::defaults(Self::default()));
+        if let Some(file) = file {
+            if !file.is_file() {
+                return Err(ValidationError::new("config_file", "file not found").into());
+            }
+            figment = figment.merge(Toml::file(file));
+        }
+        let mut config: Self = figment.merge(Env::prefixed(ENV_PREFIX)).extract()?;
+        config.database_url = DatabaseUrl(std::env::var(DATABASE_URL_ENV).unwrap_or_default());
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates all fields. Error messages never include the database URL.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.tick_interval_ms == 0 {
+            return Err(ValidationError::new(
+                "tick_interval_ms",
+                "must be greater than 0",
+            ));
+        }
+        if self.locations.is_empty() {
+            return Err(ValidationError::new(
+                "locations",
+                "at least one location is required",
+            ));
+        }
+        let mut seen = HashSet::new();
+        for (i, name) in self.locations.iter().enumerate() {
+            let field = format!("locations[{i}]");
+            let trimmed = name.trim();
+            if trimmed.is_empty() {
+                return Err(ValidationError::new(field, "must not be blank"));
+            }
+            if trimmed.chars().count() > MAX_LOCATION_NAME {
+                return Err(ValidationError::new(
+                    field,
+                    format!("must be at most {MAX_LOCATION_NAME} characters"),
+                ));
+            }
+            if !seen.insert(trimmed.to_lowercase()) {
+                return Err(ValidationError::new(field, "duplicate location name"));
+            }
+        }
+        let url = &self.database_url.0;
+        if url.is_empty() {
+            return Err(ValidationError::new(
+                DATABASE_URL_ENV,
+                "environment variable is required",
+            ));
+        }
+        if !(url.starts_with("postgres://") || url.starts_with("postgresql://")) {
+            return Err(ValidationError::new(
+                DATABASE_URL_ENV,
+                "must start with postgres:// or postgresql://",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+// `figment::Jail` closures must return `figment::Error`, which is large; that is its API.
+#[allow(clippy::result_large_err)]
+mod tests {
+    use std::net::SocketAddr;
+    use std::path::Path;
+
+    use figment::Jail;
+
+    use super::ServerConfig;
+
+    const DB: &str = "postgres://aworld:s3cret@localhost:5432/aworld";
+
+    fn load_err(file: Option<&Path>) -> String {
+        match ServerConfig::load(file) {
+            Ok(config) => panic!("expected an error, got {config:?}"),
+            Err(err) => err.to_string(),
+        }
+    }
+
+    #[test]
+    fn defaults_match_documented_values() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(config.tick_interval_ms, 10_000);
+            assert_eq!(config.locations, ["Plaza", "Library", "Workshop"]);
+            assert_eq!(config.bind_addr, SocketAddr::from(([127, 0, 0, 1], 8080)));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn file_overrides_defaults_and_env_overrides_file() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            jail.create_file(
+                "server.toml",
+                "tick_interval_ms = 5000\nlocations = [\"Harbor\", \"Tower\"]\n",
+            )?;
+            jail.set_env("AWORLD_SERVER_TICK_INTERVAL_MS", "2000");
+            let config =
+                ServerConfig::load(Some(Path::new("server.toml"))).map_err(|e| e.to_string())?;
+            assert_eq!(config.tick_interval_ms, 2_000, "env wins over file");
+            assert_eq!(
+                config.locations,
+                ["Harbor", "Tower"],
+                "file wins over default"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn zero_tick_names_the_field() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            jail.set_env("AWORLD_SERVER_TICK_INTERVAL_MS", "0");
+            let msg = load_err(None);
+            assert!(msg.contains("tick_interval_ms"), "{msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn locations_must_be_non_empty_unique_and_named() {
+        let mut config = ServerConfig {
+            database_url: super::DatabaseUrl(DB.to_owned()),
+            ..ServerConfig::default()
+        };
+        config.locations = vec![];
+        assert_eq!(
+            config.validate().err().map(|e| e.field).as_deref(),
+            Some("locations")
+        );
+        config.locations = vec!["Plaza".into(), "plaza ".into()];
+        assert_eq!(
+            config.validate().err().map(|e| e.field).as_deref(),
+            Some("locations[1]")
+        );
+        config.locations = vec!["  ".into()];
+        assert_eq!(
+            config.validate().err().map(|e| e.field).as_deref(),
+            Some("locations[0]")
+        );
+        config.locations = vec!["x".repeat(41)];
+        assert_eq!(
+            config.validate().err().map(|e| e.field).as_deref(),
+            Some("locations[0]")
+        );
+    }
+
+    #[test]
+    fn missing_database_url_is_named() {
+        Jail::expect_with(|jail| {
+            jail.clear_env();
+            let msg = load_err(None);
+            assert!(msg.contains("DATABASE_URL"), "{msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn database_url_with_wrong_scheme_is_rejected_without_leaking_it() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", "mysql://root:hunter2@db/x");
+            let msg = load_err(None);
+            assert!(msg.contains("DATABASE_URL"), "{msg}");
+            assert!(!msg.contains("hunter2"), "message leaks the URL: {msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn database_url_is_not_accepted_from_the_file() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            jail.create_file("server.toml", "database_url = \"postgres://x:y@h/d\"\n")?;
+            let msg = load_err(Some(Path::new("server.toml")));
+            assert!(msg.contains("database_url"), "{msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn debug_output_redacts_database_url() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            let debug = format!("{config:?}");
+            assert!(!debug.contains("s3cret"), "{debug}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+            Ok(())
+        });
+    }
+}
