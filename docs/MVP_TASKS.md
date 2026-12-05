@@ -101,9 +101,9 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Add `.env.example` listing every environment variable used (initially DB URL)
   - [x] Update `docs/DEVELOPMENT.md` with `docker compose up -d`
 - **Acceptance criteria:**
-  - [ ] Layout matches ARCHITECTURE §3 exactly; no extra top-level directories
+  - [x] Layout matches ARCHITECTURE §3 exactly; no extra top-level directories
   - [ ] `docker compose up -d` starts Postgres and `CREATE EXTENSION vector;` succeeds
-  - [ ] No secrets committed; `.env` is ignored
+  - [x] No secrets committed; `.env` is ignored
 - **Test / verification:** Run `docker compose up -d` and `psql -c 'CREATE EXTENSION IF NOT EXISTS vector;'` on a clean machine.
 - **Status:** `IN REVIEW`
 
