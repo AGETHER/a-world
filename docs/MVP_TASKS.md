@@ -144,7 +144,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] No `unwrap()`/`expect()` on config or I/O paths outside tests (enforced by workspace clippy lints)
   - [x] Defaults match documented values (tick 10 s, budgets from PRODUCT_SPEC)
 - **Test / verification:** Unit tests for precedence (default < file < env) and for each validation rule.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #4)
 
 ### MVP-05 · Logging and basic observability
 - **ID:** MVP-05
@@ -153,16 +153,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Structured logs everywhere, without leaking secrets or private content.
 - **Dependencies:** MVP-04
 - **Tasks:**
-  - [ ] `tracing` + `tracing-subscriber` setup for server and runtime; level via `RUST_LOG`
-  - [ ] JSON log format option for the server
-  - [ ] Spans carry `agent_id` and `step_id` where available
-  - [ ] Redaction helper for API keys and message bodies; server logs bodies only at `trace` level
-  - [ ] Server `GET /health` returns status and version
+  - [x] `tracing` + `tracing-subscriber` setup for server and runtime; level via `RUST_LOG`
+  - [x] JSON log format option for the server (`AWORLD_SERVER_LOG_FORMAT=json`)
+  - [x] Spans carry `agent_id` and `step_id` where available (`aworld_runtime::telemetry::{agent_span, step_span}`; ID types arrive in MVP-07)
+  - [x] Redaction helper for API keys and message bodies; server logs bodies only at `trace` level (`aworld_core::{Redacted, BodySummary}`; no bodies exist yet, rule documented on the types)
+  - [x] Server `GET /health` returns status and version
 - **Acceptance criteria:**
-  - [ ] Log lines include timestamp, level, target and agent context
-  - [ ] No API key, private key or message body appears in logs at `info` level
+  - [x] Log lines include timestamp, level, target and agent context
+  - [x] No API key, private key or message body appears in logs at `info` level
 - **Test / verification:** Unit test for the redaction helper; test that captures logs during a fake request and asserts no secret strings are present.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ---
 

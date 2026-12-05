@@ -4,8 +4,12 @@
 //! shared errors. This crate is pure: no I/O, no async runtime, no network or database code.
 
 pub mod error;
+pub mod log_format;
+pub mod redact;
 
 pub use error::ValidationError;
+pub use log_format::LogFormat;
+pub use redact::{BodySummary, Redacted};
 
 #[cfg(test)]
 mod tests {
