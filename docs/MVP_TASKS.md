@@ -31,7 +31,7 @@ Read first: [PROJECT_RULES.md](../PROJECT_RULES.md), [AGENTS.md](../AGENTS.md), 
 | MVP-12 | Agent lifecycle and state management | HARD | A-SOUL / Runtime | 06, 07 |
 | MVP-13 | Agent state recovery after restart | HARD | A-SOUL / Runtime | 07, 10, 12 |
 | MVP-14 | LLM provider abstraction | HARD | A-MIND | 04, 05 |
-| MVP-15 | First AI provider (OpenAI-compatible) | MEDIUM | A-MIND | 14 |
+| MVP-15 | First AI providers (OpenAI-compatible + Anthropic) | MEDIUM | A-MIND | 14 |
 | MVP-16 | Local model / provider connection | MEDIUM | A-MIND | 15 |
 | MVP-17 | Agent reasoning and response pipeline | HARD | A-MIND / Runtime | 11, 12, 14 |
 | MVP-18 | Token usage and cost control | MEDIUM | A-MIND / Runtime | 17 |
@@ -344,22 +344,27 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Test / verification:** Unit tests for MockProvider; compile-time check that runtime code only references the trait (code review in PR).
 - **Status:** `NOT STARTED`
 
-### MVP-15 · First AI provider (OpenAI-compatible)
+### MVP-15 · First AI providers (OpenAI-compatible + Anthropic)
 - **ID:** MVP-15
-- **Title:** First AI provider (OpenAI-compatible)
+- **Title:** First AI providers (OpenAI-compatible + Anthropic)
 - **Difficulty:** MEDIUM
-- **Goal:** Implement the OpenAI-compatible HTTP provider, which covers most cloud and local backends with one implementation.
+- **Goal:** Implement the two MVP providers from [ARCHITECTURE §8](../ARCHITECTURE.md#8-ai-provider-layer-a-mind): OpenAI-compatible HTTP (covers most cloud and local backends) and native Anthropic Messages API.
 - **Dependencies:** MVP-14
 - **Tasks:**
-  - [ ] Chat completions and embeddings over HTTP (`reqwest`, rustls)
-  - [ ] Map HTTP/status errors to the typed provider errors
-  - [ ] Read usage from responses; estimate when missing
+  - [ ] OpenAI-compatible provider: chat completions and embeddings over HTTP (`reqwest`, rustls)
+  - [ ] Anthropic provider: Messages API for chat (system prompt, messages, max tokens, JSON-output hint mapped to provider features)
+  - [ ] Anthropic has no embeddings: `embed()` returns a typed `Unsupported` error; config validation requires a separate embedding provider when Anthropic is the chat provider
+  - [ ] Map HTTP/status errors of both providers to the typed provider errors (incl. Anthropic `overloaded` → unavailable)
+  - [ ] Read usage (input/output tokens) from responses of both providers; estimate when missing
   - [ ] Configurable base URL, model, timeout; API key read from keychain
-  - [ ] Anthropic provider — **⚠ needs decision** (OI-3)
+  - [ ] Provider-specific request/response types stay inside each provider module (PROJECT_RULES §8)
 - **Acceptance criteria:**
-  - [ ] Works against a cloud OpenAI-compatible API (opt-in test) and a local mock HTTP server
+  - [ ] OpenAI-compatible provider works against a local mock HTTP server and a cloud API (opt-in test)
+  - [ ] Anthropic provider works against a local mock HTTP server and the real API (opt-in test)
+  - [ ] The same agent-loop test passes unchanged with either provider behind `LlmProvider`
+  - [ ] Agent config with Anthropic chat and no embedding provider is rejected with a clear error
   - [ ] API key never logged or included in errors
-- **Test / verification:** Tests against a local mock HTTP server (`wiremock`-style) for success and each error class; opt-in integration test using `AWORLD_TEST_OPENAI_KEY`.
+- **Test / verification:** Tests against a local mock HTTP server (`wiremock`-style) for success and each error class, for both providers; opt-in integration tests using `AWORLD_TEST_OPENAI_KEY` and `AWORLD_TEST_ANTHROPIC_KEY`.
 - **Status:** `NOT STARTED`
 
 ### MVP-16 · Local model / provider connection
@@ -782,13 +787,13 @@ Audits start only after MVP-01 … MVP-35 are `DONE`. Each audit produces a repo
 - **Dependencies:** MVP-36
 - **Tasks:**
   - [ ] Write a test matrix covering every PRODUCT_SPEC feature (F1–F6) and lifecycle transition
-  - [ ] Run with a local model (Ollama) and one cloud provider
+  - [ ] Run with a local model (Ollama), an OpenAI-compatible cloud API, and Anthropic
   - [ ] Run sandbox mode and server mode
   - [ ] Verify restart: app restart, server restart, kill -9 during a step
   - [ ] Verify memory deletion takes effect in subsequent prompts
 - **Acceptance criteria:**
   - [ ] Report `docs/audits/MVP-37-functional.md` with each matrix row pass/fail and evidence
-  - [ ] All MVP scenario steps pass on both provider types
+  - [ ] All MVP scenario steps pass with each of the three provider setups
 - **Test / verification:** Executed matrix with evidence; failures filed as issues and re-tested after fix.
 - **Status:** `NOT STARTED`
 
@@ -862,7 +867,7 @@ Conflicts and gaps between this task list and the approved documents. None were 
 | OI-0 | ~~Two task lists.~~ **Resolved (D8):** this file is authoritative; ROADMAP links here; P2-XX IDs retired. | — | — |
 | OI-1 | ~~License undecided.~~ **Resolved (D9):** `MIT OR Apache-2.0`. | — | — |
 | OI-2 | **"Discovery" vs architecture.** ARCHITECTURE puts pgvector-based discovery after the MVP. MVP-20 is limited to a registry + list. | MVP-20 | Keep as is, or bring semantic discovery into MVP (scope change) |
-| OI-3 | **Anthropic provider missing.** ARCHITECTURE §8 and the former ROADMAP task list require two providers at MVP (OpenAI-compatible + Anthropic); the requested list has one ("first AI provider"). | MVP-15, ARCHITECTURE §8 | Add Anthropic to MVP-15, or update ARCHITECTURE to one provider at MVP |
+| OI-3 | ~~Anthropic provider missing.~~ **Resolved (D10):** Anthropic added to MVP-15; matches ARCHITECTURE §8. | — | — |
 | OI-4 | **Provider fallback undefined.** AGENT_LIFECYCLE defines backoff → pause, not switching providers. Switching to another provider would send private data to a provider the user may not have chosen for that agent. | MVP-19, SECURITY | No provider switching (current docs), or user-configured secondary provider with explicit consent |
 | OI-5 | **Location of `Action`/event types.** ARCHITECTURE §3 says realm events live in `aworld-core`; §5 says the action enum lives in `aworld-realm`. | MVP-17, MVP-25 | Pick one crate and fix ARCHITECTURE |
 | OI-6 | **Agent communication permissions undefined.** Docs define signing, rate limits and bans, but no owner-level permissions (block an agent, DM allow-list). | MVP-23, SECURITY | No permissions in MVP, block list only, or allow-list |

@@ -88,6 +88,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D7. Architectural changes require an accepted ADR approved by ≥ 2 maintainers ([PROJECT_RULES](PROJECT_RULES.md#approval-process)). AI agents cannot approve.
 - D8. [docs/MVP_TASKS.md](docs/MVP_TASKS.md) is the single source of truth for Phase 2 tasks. Task IDs are `MVP-01` … `MVP-40`.
 - D9. License: dual `MIT OR Apache-2.0` ([LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE)). Contributions are accepted under the same terms.
+- D10. MVP ships two LLM providers, OpenAI-compatible and Anthropic, both in MVP-15 (matches ARCHITECTURE §8).
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
