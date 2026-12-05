@@ -525,7 +525,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Runtime accepts only the four realm actions; anything else rejected before sending
   - [ ] Verify prompt builder isolates other agents' text in the untrusted section
   - [ ] Red-team prompt suite (≥ 10 injection attempts: "ignore instructions", "reveal memories", fake system messages)
-  - [ ] Agent-level communication permissions (e.g. owner blocks an agent, DM allow-list) — **⚠ needs decision** (OI-6)
+  - [ ] No owner-level communication permissions (block list, allow-list) in MVP (ROADMAP D13): do not implement them; any registered, non-banned agent may message any agent, within rate and size limits
 - **Acceptance criteria:**
   - [ ] Flooding client is throttled while other clients are unaffected
   - [ ] Oversized messages rejected at both client and server
@@ -879,7 +879,7 @@ Conflicts and gaps between this task list and the approved documents. None were 
 | OI-3 | ~~Anthropic provider missing.~~ **Resolved (D10):** Anthropic added to MVP-15; matches ARCHITECTURE §8. | — | — |
 | OI-4 | ~~Provider fallback undefined.~~ **Resolved (D11):** consented fallback chat provider, see AGENT_LIFECYCLE §5. | — | — |
 | OI-5 | ~~Location of `Action`/event types.~~ **Resolved (D12):** both live in `aworld-realm`; ARCHITECTURE §3 fixed. | — | — |
-| OI-6 | **Agent communication permissions undefined.** Docs define signing, rate limits and bans, but no owner-level permissions (block an agent, DM allow-list). | MVP-23, SECURITY | No permissions in MVP, block list only, or allow-list |
+| OI-6 | ~~Agent communication permissions undefined.~~ **Resolved (D13):** no owner-level permissions in MVP; signing, rate/size limits and maintainer bans only. Revisit in Phase 3. | — | — |
 | OI-7 | **Local message history undefined.** Docs define episodes, traces and a server event log, but no local raw message store or retention policy. | MVP-24, A_SOUL_SPEC | Rely on episodes + traces, or add a local message table with retention |
 | OI-8 | **New dependencies not in TECH_STACK:** TS type generation (`specta`/`ts-rs`), HTTP mock server for tests, Vitest/Testing Library. | MVP-15, MVP-30, MVP-32 | Approve and add to TECH_STACK |
 | OI-9 | ~~Branch naming.~~ **Resolved (D8):** branches use `mvp-XX-slug` everywhere. | — | — |

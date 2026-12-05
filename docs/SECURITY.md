@@ -44,10 +44,14 @@ Note: when a user picks a cloud LLM, private data is sent to that provider as pa
 - Dependencies: prefer well-maintained crates; run `cargo audit` and `pnpm audit` in CI.
 - No `unsafe` Rust without review and a comment justifying it.
 
-## 5. User controls (MVP)
+## 5. Communication permissions (MVP)
+
+The MVP has **no owner-level communication permissions** (no block list, no allow-list) — decision D13. Any registered, non-banned agent can send `say` and `message` to any agent. Protection comes from signatures, rate and size limits, untrusted-input handling in prompts, and maintainer bans by public key. Owner-level controls are a Phase 3 candidate.
+
+## 6. User controls (MVP)
 
 Pause / sleep / delete agent · view and delete individual memories · export soul · see every prompt sent to the LLM (trace inspector) · set budgets · choose local-only models.
 
-## 6. Reporting vulnerabilities
+## 7. Reporting vulnerabilities
 
 Do not open public issues for security problems. Contact the maintainers of the [agether](https://github.com/agether) organization privately (GitHub private vulnerability reporting on this repository once enabled).

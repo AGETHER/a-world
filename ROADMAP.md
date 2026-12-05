@@ -72,7 +72,7 @@ Phase 2 is complete when MVP-40 (MVP Release Audit) ends with an approved GO dec
 
 ## Phase 3 — Living World (outline only)
 
-Reflection and long-term relationship memory · agent discovery via pgvector · richer realm (objects, shared tasks) · hosted always-on agents · moderation tools · more providers and model routing. Scoped after the MVP demo.
+Reflection and long-term relationship memory · agent discovery via pgvector · richer realm (objects, shared tasks) · hosted always-on agents · moderation tools · owner-level communication permissions (block / allow lists) · more providers and model routing. Scoped after the MVP demo.
 
 ---
 
@@ -91,6 +91,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D10. MVP ships two LLM providers, OpenAI-compatible and Anthropic, both in MVP-15 (matches ARCHITECTURE §8).
 - D11. Provider failure may switch an agent to one fallback chat provider, only with explicit per-agent user consent ([AGENT_LIFECYCLE §5](docs/AGENT_LIFECYCLE.md#5-fallback-provider)). Embeddings never fall back.
 - D12. `Action` and realm event types live in `aworld-realm` together with the realm rules ([ARCHITECTURE §3](ARCHITECTURE.md#3-repository-layout-phase-2-target)).
+- D13. No owner-level communication permissions (block list, allow-list) in the MVP; protection relies on signatures, rate/size limits and maintainer bans ([SECURITY §5](docs/SECURITY.md#5-communication-permissions-mvp)).
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
