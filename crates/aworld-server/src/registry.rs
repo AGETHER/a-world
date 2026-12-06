@@ -399,5 +399,51 @@ async fn lookup(
     Ok(Json(public_profile(profile)))
 }
 
+impl crate::link::LinkStore for Registry {
+    async fn is_active_agent(&self, key: &PublicKey) -> Result<bool, ()> {
+        if self.banned_keys.contains(&key.0) {
+            return Ok(false);
+        }
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM agent_profiles WHERE public_key = $1 AND NOT retired)",
+        )
+        .bind(&key.0)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "a-link agent lookup failed");
+        })
+    }
+
+    async fn claim_envelope_id(&self, id: Uuid) -> Result<bool, ()> {
+        let log = |err: sqlx::Error| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "a-link replay check failed");
+        };
+        let mut tx = self.pool.begin().await.map_err(log)?;
+        let inserted =
+            sqlx::query("INSERT INTO alink_envelope_ids (id) VALUES ($1) ON CONFLICT DO NOTHING")
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .map_err(log)?
+                .rows_affected()
+                == 1;
+        sqlx::query(
+            "DELETE FROM alink_envelope_ids WHERE id IN (
+                SELECT id FROM alink_envelope_ids
+                WHERE accepted_at < now() - make_interval(secs => $1)
+                ORDER BY accepted_at LIMIT $2 FOR UPDATE SKIP LOCKED
+             )",
+        )
+        .bind(REPLAY_RETENTION_SECONDS as f64)
+        .bind(REPLAY_PRUNE_BATCH_SIZE)
+        .execute(&mut *tx)
+        .await
+        .map_err(log)?;
+        tx.commit().await.map_err(log)?;
+        Ok(inserted)
+    }
+}
+
 #[cfg(test)]
 mod tests;

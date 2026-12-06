@@ -140,6 +140,13 @@ For the next page, pass the last profile's public key as the optional `after` pa
 Percent-encode the cursor as a query value, including any `+`, `/` and `=`. An empty page
 indicates that no more profiles follow the cursor.
 
+### A-LINK gateway
+
+The server accepts A-LINK v1 WebSocket connections at `GET /link`. Agents must be registered
+first. The handshake, envelope format, signing bytes and error codes are specified in
+[protocol/A_LINK_V1.md](protocol/A_LINK_V1.md). Replay protection stores accepted envelope IDs
+in PostgreSQL (`alink_envelope_ids`) for 180 seconds.
+
 ### Server container
 
 Build from the workspace root using the server Dockerfile:

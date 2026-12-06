@@ -2,13 +2,14 @@
 //!
 //! Responsibility (ARCHITECTURE §1/§2): hosts the shared realm, the WebSocket gateway and the
 //! A-LINK relay. It never runs an LLM and never stores private agent memories (ROADMAP D1).
-//! Serves health checks and public agent profiles.
+//! Serves health checks, public agent profiles and the A-LINK WebSocket gateway (`/link`).
 //!
 //! Usage: `aworld-server [CONFIG.toml]`. Settings can also come from `AWORLD_SERVER_*`
 //! environment variables; `DATABASE_URL` is required. Log level: `RUST_LOG`.
 
 mod config;
 mod http;
+mod link;
 mod registry;
 mod telemetry;
 
@@ -26,15 +27,22 @@ async fn main() -> anyhow::Result<()> {
     telemetry::log_startup(&config);
 
     let registry = registry::Registry::connect(&config).await?;
+    let (inbound, mut accepted) = tokio::sync::mpsc::channel(link::INBOUND_CAPACITY);
+    let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound);
+    // MVP-22 replaces this drain with the relay.
+    tokio::spawn(async move { while accepted.recv().await.is_some() {} });
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
 
-    axum::serve(listener, http::router(registry, config.request_timeout_ms))
-        .with_graceful_shutdown(shutdown_signal())
-        .await
-        .context("server error")?;
+    axum::serve(
+        listener,
+        http::router(registry, config.request_timeout_ms).merge(link::router(gateway)),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
+    .context("server error")?;
     tracing::info!("stopped");
     Ok(())
 }

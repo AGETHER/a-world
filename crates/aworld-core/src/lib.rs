@@ -4,6 +4,7 @@
 //! shared errors. This crate is pure: no I/O, no async runtime, no network or database code.
 
 pub mod crypto;
+pub mod envelope;
 pub mod error;
 pub mod log_format;
 pub mod memory;
@@ -11,6 +12,7 @@ pub mod motivation;
 pub mod redact;
 pub mod soul;
 
+pub use envelope::{Envelope, EnvelopeError, Kind, UnsignedEnvelope};
 pub use error::ValidationError;
 pub use log_format::LogFormat;
 pub use memory::{Embedding, Memory, MemoryId, MemoryKind, RelationshipRecord};

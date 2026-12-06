@@ -490,18 +490,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Define and implement the signed A-LINK envelope and authenticated WebSocket session ([ARCHITECTURE §6](../ARCHITECTURE.md#6-a-link-mvp-protocol)).
 - **Dependencies:** MVP-07, MVP-20
 - **Tasks:**
-  - [ ] Envelope `{v, id, from, to, kind, body, ts, sig}` in `aworld-core` with canonical serialization for signing
-  - [ ] Protocol version field; unknown versions rejected with a clear error
-  - [ ] Server WebSocket gateway with challenge–response auth (single-use nonce)
-  - [ ] Signature verification on every inbound envelope
-  - [ ] Replay protection: reject duplicate `id` and `ts` outside ±60 s
-  - [ ] Write `docs/protocol/A_LINK_V1.md` documenting message kinds and errors
+  - [x] Envelope `{v, id, from, to, kind, body, ts, sig}` in `aworld-core` with canonical serialization for signing
+  - [x] Protocol version field; unknown versions rejected with a clear error
+  - [x] Server WebSocket gateway with challenge–response auth (single-use nonce)
+  - [x] Signature verification on every inbound envelope
+  - [x] Replay protection: reject duplicate `id` and `ts` outside ±60 s
+  - [x] Write `docs/protocol/A_LINK_V1.md` documenting message kinds and errors
 - **Acceptance criteria:**
-  - [ ] Tampered, replayed, wrong-key and expired envelopes are all rejected
-  - [ ] A client cannot send as an agent it did not authenticate as
-  - [ ] Protocol doc matches the implementation
+  - [x] Tampered, replayed, wrong-key and expired envelopes are all rejected
+  - [x] A client cannot send as an agent it did not authenticate as
+  - [x] Protocol doc matches the implementation
 - **Test / verification:** Unit tests for canonical encoding and verification; WebSocket integration tests for auth success, reused nonce, tampered envelope, replay, impersonation.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-22 · Messaging and event system
 - **ID:** MVP-22

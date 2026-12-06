@@ -51,8 +51,12 @@ fn profile(key: &AgentSecretKey) -> PublicProfile {
     }
 }
 
+/// Serialises tests that share the PostgreSQL database named by `AWORLD_TEST_DATABASE_URL`.
+static POSTGRES_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn postgres_registry_lifecycle() {
+    let _serial = POSTGRES_TEST_LOCK.lock().await;
     let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
         eprintln!(
             "Skipping PostgreSQL registry integration test: AWORLD_TEST_DATABASE_URL is unset"
@@ -405,4 +409,91 @@ fn startup_diagnostics_preserve_safe_causes() {
         migration_startup_cause(MigrateError::VersionMismatch(1)).to_string(),
         "migration 1 was previously applied but has been modified"
     );
+}
+
+#[tokio::test]
+async fn postgres_link_store() {
+    use crate::link::LinkStore;
+
+    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
+        eprintln!("Skipping PostgreSQL link store test: AWORLD_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let _serial = POSTGRES_TEST_LOCK.lock().await;
+    let active =
+        AgentSecretKey::from_bytes(&Uuid::now_v7().into_bytes().repeat(2).try_into().unwrap());
+    let banned =
+        AgentSecretKey::from_bytes(&Uuid::now_v7().into_bytes().repeat(2).try_into().unwrap());
+    let unknown =
+        AgentSecretKey::from_bytes(&Uuid::now_v7().into_bytes().repeat(2).try_into().unwrap());
+    let config = ServerConfig {
+        database_url: Redacted::new(url),
+        banned_public_keys: vec![banned.public_key()],
+        ..ServerConfig::default()
+    };
+    let registry = Registry::connect(&config).await.unwrap();
+    let app = crate::http::router(registry.clone(), config.request_timeout_ms);
+    let ts = OffsetDateTime::now_utc().unix_timestamp();
+    for key in [&active, &banned] {
+        let body = signed(key, "register", &profile(key), Uuid::now_v7(), ts);
+        // Banned keys cannot register; insert them directly to test the gateway check.
+        let _ = request(&app, Method::POST, "/agents", body).await;
+    }
+    sqlx::query(
+        "INSERT INTO agent_profiles (public_key, name, bio, born_at) VALUES ($1, 'B', '', now())
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(&banned.public_key().0)
+    .execute(&registry.pool)
+    .await
+    .unwrap();
+
+    assert!(
+        registry
+            .is_active_agent(&active.public_key())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !registry
+            .is_active_agent(&banned.public_key())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !registry
+            .is_active_agent(&unknown.public_key())
+            .await
+            .unwrap()
+    );
+
+    let id = Uuid::now_v7();
+    assert!(registry.claim_envelope_id(id).await.unwrap());
+    assert!(!registry.claim_envelope_id(id).await.unwrap());
+
+    let retire = signed(
+        &active,
+        "retire",
+        &json!({"public_key": active.public_key()}),
+        Uuid::now_v7(),
+        ts,
+    );
+    assert_eq!(
+        request(&app, Method::POST, "/agents/retire", retire)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(
+        !registry
+            .is_active_agent(&active.public_key())
+            .await
+            .unwrap()
+    );
+    // Leave no active profile behind: other tests list every active profile.
+    sqlx::query("UPDATE agent_profiles SET retired = true WHERE public_key = $1")
+        .bind(&banned.public_key().0)
+        .execute(&registry.pool)
+        .await
+        .unwrap();
 }
