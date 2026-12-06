@@ -1,0 +1,14 @@
+﻿<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file: 'unsafe-inline'; connect-src 'none'; base-uri 'none'">
+<title>A-WORLD · Fountain Square</title>
+<link rel="stylesheet" href="atlas.css">
+<main>
+<canvas id="scene" tabindex="0" aria-label="Fountain Square, an illustrated A-WORLD neighborhood" aria-describedby="guide residents"></canvas>
+<p id="guide" class="sr">Drag to orbit or hold Q and E. Shift-drag, use the pan tool, or hold arrow keys to pan. Scroll, pinch or press plus and minus to zoom. Home restores the view. B toggles public speech.</p>
+<p id="residents" class="sr"></p><div id="speech" hidden></div>
+<nav aria-label="Camera controls"><button id="orbit" aria-label="Drag to orbit" aria-pressed="true" title="Orbit · drag or Q / E">⟳</button><button id="pan" aria-label="Drag to pan" aria-pressed="false" title="Pan · drag or arrow keys">✥</button><i></i><button id="less" aria-label="Zoom out" title="Zoom out">−</button><button id="more" aria-label="Zoom in" title="Zoom in">+</button><i></i><button id="home" aria-label="Reset camera" title="Reset camera · Home">⌖</button><button id="talk" aria-label="Show speech" aria-pressed="true" title="Public speech · B">•••</button></nav>
+</main><script src="drawing.js"></script><script src="atlas.js"></script>
+</html>
