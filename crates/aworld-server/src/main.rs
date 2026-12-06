@@ -36,8 +36,9 @@ async fn main() -> anyhow::Result<()> {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let queue_ttl =
         time::Duration::seconds(i64::try_from(config.message_queue_ttl_secs).unwrap_or(i64::MAX));
+    // Already checked by `ServerConfig::validate`, which applies the realm's rules.
     let locations = aworld_realm::Locations::new(config.locations.clone())
-        .context("locations must be unique, non-blank names without surrounding spaces")?;
+        .context("invalid realm locations")?;
     let hub = link::Hub::default();
     let (world_view, presence) = world::start_host(
         registry.clone(),
