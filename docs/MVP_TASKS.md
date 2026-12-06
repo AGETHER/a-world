@@ -283,7 +283,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Retrieval over 10,000 memories completes in < 100 ms
   - [x] Deleted memories never appear in context
 - **Test / verification:** Unit tests with fixed embeddings asserting ranking order; budget tests; deletion test; benchmark for 10k memories.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #20)
 
 ### MVP-12 · Agent lifecycle and state management
 - **ID:** MVP-12
@@ -414,7 +414,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Idle step makes zero LLM calls
   - [x] Every executed action has a trace record
 - **Test / verification:** MockProvider scripted tests: valid output, invalid-then-valid, invalid-twice (→ `wait`), idle step (0 calls), reflection trigger; snapshot test of an assembled prompt.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #21)
 
 ### MVP-18 · Token usage and cost control
 - **ID:** MVP-18
@@ -432,7 +432,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] An agent can never exceed its call budget within a window
   - [x] Usage numbers match provider-reported usage in tests
 - **Test / verification:** Tests with MockProvider and a controllable clock: exceed budget → Paused; window reset → Awake; usage aggregation correctness.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #22, via #21)
 
 ### MVP-19 · Provider error handling and fallback
 - **ID:** MVP-19
@@ -457,7 +457,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Without valid consent, no request is ever sent to the fallback provider
   - [x] Fallback calls count against the same agent budget
 - **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back, and budget denial blocks provider calls.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #23 and review fixes #39, via #21)
 
 ---
 
