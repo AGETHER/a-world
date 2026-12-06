@@ -8,6 +8,7 @@
 //! environment variables; `DATABASE_URL` is required. Log level: `RUST_LOG`.
 
 mod config;
+mod events;
 mod http;
 mod link;
 mod registry;
@@ -38,9 +39,25 @@ async fn main() -> anyhow::Result<()> {
             config.rate_limit_connection_per_minute,
         )
         .with_shutdown(stopped);
-    // The realm host (MVP-27) consumes accepted actions; until then they are dropped here.
-    // Direct messages are already queued and delivered by the gateway.
-    tokio::spawn(async move { while accepted.recv().await.is_some() {} });
+    // Until the realm host (MVP-27) applies actions, only direct messages produce events:
+    // they are already queued by the gateway, so their public record is logged here.
+    let event_log = registry.clone();
+    tokio::spawn(async move {
+        while let Some(accepted) = accepted.recv().await {
+            if let aworld_realm::Action::Message { to, text } = accepted.action {
+                let event = aworld_realm::RealmEvent::Messaged {
+                    agent: accepted.envelope.from,
+                    to,
+                    text,
+                };
+                events::record(&event_log, &[event], time::OffsetDateTime::now_utc()).await;
+            }
+        }
+    });
+    tokio::spawn(events::retention_loop(
+        registry.clone(),
+        config.event_retention_days,
+    ));
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
@@ -48,7 +65,9 @@ async fn main() -> anyhow::Result<()> {
 
     axum::serve(
         listener,
-        http::router(registry, config.request_timeout_ms).merge(link::router(gateway)),
+        http::router(registry.clone(), config.request_timeout_ms)
+            .merge(events::router(registry))
+            .merge(link::router(gateway)),
     )
     .with_graceful_shutdown(async move {
         shutdown_signal().await;

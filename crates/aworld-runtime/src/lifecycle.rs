@@ -477,11 +477,12 @@ impl Store {
             return Ok(to);
         }
 
-        // Trace rows are deleted explicitly here (and also cascade on soul delete).
-        // Soul deletion cascades to usage, memories, their source index and relationships.
-        // Local message history (MVP-24) purges remain pending.
+        // Trace and message history rows are deleted explicitly here (and also cascade on
+        // soul delete). Soul deletion cascades to usage, memories, their source index and
+        // relationships.
         for query in [
             "DELETE FROM step_traces WHERE agent_id = ?",
+            "DELETE FROM message_history WHERE agent_id = ?",
             "DELETE FROM agent_lifecycle_events WHERE agent_id = ?",
             "DELETE FROM souls WHERE agent_id = ?",
         ] {

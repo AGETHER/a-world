@@ -298,14 +298,14 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Draft → Born creates keypair, soul v1 and a birth memory atomically
   - [x] Delete removes soul, memories, memory source index, relationships and keychain entry; Retired makes the soul read-only
   - [x] Delete removes traces (MVP-17)
-  - [ ] Delete removes local message history (MVP-24)
+  - [x] Delete removes local message history (MVP-24)
   - [x] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
   - [x] Every transition in the lifecycle table is implemented and no other
   - [x] Failed Draft → Born leaves no partial data
   - [x] Deleted agent leaves no linked rows in the implemented tables and no keychain entry
   - [x] Verify deletion of trace rows (MVP-17)
-  - [ ] Verify deletion of local message history rows when that table exists (MVP-24)
+  - [x] Verify deletion of local message history rows (MVP-24)
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
 - **Status:** `DONE` (merged in #12)
 
@@ -549,18 +549,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Persist communication so timelines and audits work after restarts.
 - **Dependencies:** MVP-22
 - **Tasks:**
-  - [ ] Server public event log in Postgres (accepted actions and public messages), with retention setting
-  - [ ] Query API: events by location and time range, paginated
-  - [ ] Server logs contain IDs/types/sizes, not bodies (SECURITY §4)
-  - [ ] Local per-agent message history in SQLite per ROADMAP D15: inbound/outbound `say` and `message` with sender, recipient/location, text, timestamp
-  - [ ] Retention: default 30 days, configurable; user can delete single messages or all history of an agent
-  - [ ] Message history is not part of the soul export and is removed when the agent is deleted
+  - [x] Server public event log in Postgres (accepted actions and public messages), with retention setting
+  - [x] Query API: events by location and time range, paginated
+  - [x] Server logs contain IDs/types/sizes, not bodies (SECURITY §4)
+  - [x] Local per-agent message history in SQLite per ROADMAP D15: inbound/outbound `say` and `message` with sender, recipient/location, text, timestamp
+  - [x] Retention: default 30 days, configurable; user can delete single messages or all history of an agent
+  - [x] Message history is not part of the soul export and is removed when the agent is deleted
 - **Acceptance criteria:**
-  - [ ] Event log survives server restart and is queryable by location/time
-  - [ ] Local message history survives app restart; retention removes messages older than the configured age; deleted messages are gone from all queries
-  - [ ] Retention setting deletes events older than the configured age
+  - [x] Event log survives server restart and is queryable by location/time
+  - [x] Local message history survives app restart; retention removes messages older than the configured age; deleted messages are gone from all queries
+  - [x] Retention setting deletes events older than the configured age
 - **Test / verification:** Server integration tests for persistence, pagination and retention; runtime tests on temp SQLite for local history persistence, retention (controllable clock) and deletion.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ---
 

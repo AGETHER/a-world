@@ -120,6 +120,8 @@ pub struct RuntimeConfig {
     pub budgets: Budgets,
     /// Optional user-entered per-1k token pricing for usage summary cost estimates.
     pub token_pricing: Option<TokenPricing>,
+    /// Days local message history is kept (ROADMAP D15).
+    pub message_retention_days: u32,
 }
 
 impl Default for RuntimeConfig {
@@ -132,6 +134,7 @@ impl Default for RuntimeConfig {
             resume_awake_on_startup: true,
             budgets: Budgets::default(),
             token_pricing: None,
+            message_retention_days: crate::message_history::DEFAULT_MESSAGE_RETENTION_DAYS,
         }
     }
 }
@@ -185,6 +188,12 @@ impl RuntimeConfig {
         if self.max_agents == 0 {
             return Err(ValidationError::new("max_agents", "must be greater than 0"));
         }
+        if self.message_retention_days == 0 {
+            return Err(ValidationError::new(
+                "message_retention_days",
+                "must be greater than 0",
+            ));
+        }
         self.budgets.validate()?;
         if let Some(pricing) = &self.token_pricing {
             pricing.validate()?;
@@ -219,7 +228,18 @@ mod tests {
         assert!(!config.sandbox);
         assert!(config.resume_awake_on_startup);
         assert!(config.token_pricing.is_none());
+        assert_eq!(config.message_retention_days, 30);
         assert!(config.validate().is_ok());
+        let zero = RuntimeConfig {
+            message_retention_days: 0,
+            ..RuntimeConfig::default()
+        };
+        assert!(
+            zero.validate()
+                .unwrap_err()
+                .to_string()
+                .contains("message_retention_days")
+        );
     }
 
     #[test]

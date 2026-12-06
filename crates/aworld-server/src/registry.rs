@@ -525,6 +525,88 @@ impl crate::link::LinkStore for Registry {
     }
 }
 
+impl crate::events::EventLog for Registry {
+    async fn append(&self, event: &crate::events::LogEvent) -> Result<i64, ()> {
+        sqlx::query_scalar(
+            "INSERT INTO realm_event_log (kind, agent, location, from_location, recipient, text, at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING seq",
+        )
+        .bind(event.kind.as_str())
+        .bind(&event.agent.0)
+        .bind(event.location.as_deref())
+        .bind(event.from_location.as_deref())
+        .bind(event.recipient.as_ref().map(|r| r.0.as_str()))
+        .bind(event.text.as_deref())
+        .bind(event.at)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "event log append failed");
+        })
+    }
+
+    async fn query(
+        &self,
+        query: &crate::events::EventQuery,
+    ) -> Result<Vec<crate::events::LoggedEvent>, ()> {
+        type EventRow = (
+            i64,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            OffsetDateTime,
+        );
+        let rows: Vec<EventRow> = sqlx::query_as(
+            "SELECT seq, kind, agent, location, from_location, recipient, text, at
+             FROM realm_event_log
+             WHERE seq > $1
+               AND ($2::text IS NULL OR location = $2 OR from_location = $2)
+               AND ($3::timestamptz IS NULL OR at >= $3)
+               AND ($4::timestamptz IS NULL OR at < $4)
+             ORDER BY seq LIMIT $5",
+        )
+        .bind(query.after)
+        .bind(query.location.as_deref())
+        .bind(query.since)
+        .bind(query.until)
+        .bind(i64::from(query.limit))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "event log query failed");
+        })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(seq, kind, agent, location, from, to, text, at)| {
+                Some(crate::events::LoggedEvent {
+                    seq,
+                    kind: crate::events::EventKind::parse(&kind)?,
+                    agent: PublicKey(agent),
+                    location,
+                    from,
+                    to: to.map(PublicKey),
+                    text,
+                    at: at.to_offset(UtcOffset::UTC),
+                })
+            })
+            .collect())
+    }
+
+    async fn prune(&self, age: time::Duration) -> Result<u64, ()> {
+        sqlx::query("DELETE FROM realm_event_log WHERE at < now() - make_interval(secs => $1)")
+            .bind(age.as_seconds_f64())
+            .execute(&self.pool)
+            .await
+            .map(|result| result.rows_affected())
+            .map_err(|err| {
+                tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "event log prune failed");
+            })
+    }
+}
+
 async fn expire_queue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     recipient: &PublicKey,
