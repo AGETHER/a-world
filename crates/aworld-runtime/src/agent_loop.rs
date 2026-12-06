@@ -1774,11 +1774,6 @@ fn format_episode_content(
     action: &Action,
     outcome: Option<&ActionOutcome>,
 ) -> String {
-    let mut parts = Vec::new();
-    let incoming = perception.render_incoming();
-    if !incoming.is_empty() {
-        parts.push(incoming.join(" "));
-    }
     let act_sentence = match outcome {
         None => format!("Intended action: {}.", describe_action(action)),
         Some(ActionOutcome::Accepted { .. }) => match action {
@@ -1788,14 +1783,27 @@ fn format_episode_content(
             Action::Wait => "I waited.".to_owned(),
         },
         Some(ActionOutcome::Rejected { reason }) => {
-            format!("I couldn't {} ({reason}).", describe_action(action))
+            format!(
+                "I couldn't {} ({}).",
+                truncate_chars(&describe_action(action), memory_limits::CONTENT * 3 / 4),
+                truncate_chars(reason, memory_limits::CONTENT / 8),
+            )
         }
     };
-    parts.push(act_sentence);
-    truncate_chars(
-        &format!("In {}: {}", perception.location, parts.join(" ")),
-        memory_limits::CONTENT,
-    )
+    let mut action = truncate_chars(&act_sentence, memory_limits::CONTENT);
+    let remaining = memory_limits::CONTENT - action.chars().count();
+    if remaining > 1 {
+        let mut context = format!("In {}:", perception.location);
+        for line in perception.render_incoming() {
+            if context.chars().count() >= remaining - 1 {
+                break;
+            }
+            context.push(' ');
+            context.push_str(&line);
+        }
+        action = format!("{} {action}", truncate_chars(&context, remaining - 1));
+    }
+    action
 }
 
 fn involved_peers(

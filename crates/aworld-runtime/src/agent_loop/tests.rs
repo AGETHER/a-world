@@ -1497,3 +1497,33 @@ async fn oversized_mandatory_context_never_reaches_chat_provider() {
     assert_eq!(outcome.llm_calls, 0);
     assert!(chat.completion_requests().is_empty());
 }
+
+#[test]
+fn episode_preserves_action_and_rejection_after_long_perception() {
+    let perception = Perception {
+        tick: 1,
+        location: "Town Square".to_owned(),
+        present_agents: Vec::new(),
+        events: vec![say_event("mira", "Town Square", &"é".repeat(1_000))],
+        messages: Vec::new(),
+        drives: Drives {
+            social: 50,
+            curiosity: 50,
+            rest: 50,
+        },
+        goal_due: false,
+    };
+    let content = format_episode_content(
+        &perception,
+        &Action::Move {
+            location: "Library".to_owned(),
+        },
+        Some(&ActionOutcome::Rejected {
+            reason: "closed".to_owned(),
+        }),
+    );
+    assert!(content.starts_with("In Town Square: "));
+    assert!(content.contains("é"));
+    assert!(content.contains("I couldn't move to Library (closed)."));
+    assert!(content.chars().count() <= memory_limits::CONTENT);
+}
