@@ -33,6 +33,7 @@ ed25519-dalek = "3.0.0"
 base64 = "0.23.1"
 getrandom = "0.4.3"
 keyring = "4.2.0"
+insta = "1.49.0"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite-bundled", "migrate", "macros"] }
 
 [workspace.lints.rust]

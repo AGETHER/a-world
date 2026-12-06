@@ -125,6 +125,35 @@ pub struct BigFive {
     pub neuroticism: u8,
 }
 
+/// Highest Big Five score.
+pub const BIG_FIVE_MAX: u8 = 100;
+
+impl BigFive {
+    /// All five scores with their field names, in canonical order.
+    pub fn scores(&self) -> [(&'static str, u8); 5] {
+        [
+            ("openness", self.openness),
+            ("conscientiousness", self.conscientiousness),
+            ("extraversion", self.extraversion),
+            ("agreeableness", self.agreeableness),
+            ("neuroticism", self.neuroticism),
+        ]
+    }
+
+    /// Checks that every score is within 0–100.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        for (name, value) in self.scores() {
+            if value > BIG_FIVE_MAX {
+                return Err(ValidationError::new(
+                    format!("personality.big_five.{name}"),
+                    format!("must be between 0 and {BIG_FIVE_MAX}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Simulated personality parameters (PROJECT_RULES §10: not real feelings).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -366,6 +395,7 @@ impl Soul {
             ));
         }
         let p = &self.personality;
+        p.big_five.validate()?;
         list("personality.values", &p.values, l::VALUES_COUNT, l::VALUE)?;
         max_chars("personality.style", &p.style, l::STYLE)?;
         list("personality.quirks", &p.quirks, l::QUIRKS_COUNT, l::QUIRK)?;
@@ -566,6 +596,18 @@ pub(crate) mod tests {
     fn limits_count_characters_not_bytes() {
         let mut s = example();
         s.identity.name = "ğ".repeat(limits::NAME);
+        assert_eq!(s.validate(), Ok(()));
+    }
+
+    #[test]
+    fn big_five_scores_must_be_in_range() {
+        let mut s = example();
+        s.personality.big_five.agreeableness = 101;
+        assert_eq!(
+            field_of(&s).as_deref(),
+            Some("personality.big_five.agreeableness")
+        );
+        s.personality.big_five.agreeableness = 100;
         assert_eq!(s.validate(), Ok(()));
     }
 
