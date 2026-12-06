@@ -27,7 +27,7 @@ pub use agent_loop::{
     DefaultGoalProgressUpdater, DefaultRelationshipUpdater, DispatchedAction, GoalProgressUpdate,
     GoalProgressUpdater, InMemoryActionSink, IncomingMessage, LoopError, Perception,
     ReflectionOutcome, ReflectionTrigger, RelationshipUpdateContext, RelationshipUpdater,
-    StepInput, StepOutcome,
+    SleepFuture, StepInput, StepOutcome,
 };
 pub use budget::{BudgetError, BudgetStore, CallReservation, UsageSummary};
 pub use config::{Budgets, ConfigError, RuntimeConfig, TokenPricing};

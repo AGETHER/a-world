@@ -54,6 +54,13 @@ pub enum StepResult {
         /// Typed provider error class (static, secret-free).
         error: ProviderError,
     },
+    /// The fallback chat provider failed after the primary chat provider failed.
+    FallbackProviderError {
+        /// Error from the primary chat provider.
+        primary_error: ProviderError,
+        /// Error from the fallback chat provider.
+        fallback_error: ProviderError,
+    },
     /// Mandatory context sections exceeded the configured context token budget; fell back to
     /// [`Action::Wait`].
     ContextBudgetExceeded {
@@ -81,6 +88,7 @@ impl StepResult {
             Self::Rejected { .. }
                 | Self::InvalidOutputFallback { .. }
                 | Self::ProviderError { .. }
+                | Self::FallbackProviderError { .. }
                 | Self::ContextBudgetExceeded { .. }
                 | Self::BudgetExceeded { .. }
         )

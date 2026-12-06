@@ -487,119 +487,7 @@ async fn invalid_twice_falls_back_to_wait_without_crashing() {
     assert_eq!(second.trace.result, StepResult::Accepted { detail: None });
 }
 
-#[tokio::test]
-async fn provider_error_falls_back_to_wait_and_loop_continues() {
-    let t0 = fixed_time(1_740_000_000);
-    let (store, _keychain, soul) = setup_awake_agent(t0).await;
-    let agent_id = soul.identity.agent_id;
-
-    let chat = Arc::new(MockProvider::with_completions([
-        // Step 1: chat provider times out.
-        Err(ProviderError::Timeout),
-        // Step 3 (step 2 fails during recall embed, so chat is not called on step 2).
-        Ok(completion(
-            r#"{"thought":"Provider is back.","action":{"type":"say","text":"Back online!"}}"#,
-            80,
-            20,
-            19,
-        )),
-    ]));
-    let embed = Arc::new(MockProvider::with_embeddings([
-        // Step 1 recall embed succeeds (episode embed skipped because provider_error is set).
-        unit_embed(1.0, 0.0),
-        // Step 2 recall embed fails.
-        Err(ProviderError::Unavailable),
-        // Step 3 recall + episode embeds succeed.
-        unit_embed(1.0, 0.0),
-        unit_embed(0.5, 0.5),
-    ]));
-    let sink = Arc::new(InMemoryActionSink::new());
-    let config = AgentLoopConfig {
-        auto_reflect: false,
-        ..Default::default()
-    };
-
-    let mut agent_loop = AgentLoop::with_clock(
-        agent_id,
-        store.clone(),
-        chat.clone(),
-        embed.clone(),
-        sink.clone(),
-        config,
-        FixedClock::new(t0 + Duration::minutes(1)),
-    )
-    .unwrap();
-
-    // Step 1: chat Timeout -> Wait + failed trace.
-    let s1 = agent_loop
-        .step(basic_input(
-            1,
-            vec![say_event("ed25519:mira", "Town Square", "Ping 1")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(s1.action, Action::Wait);
-    assert_eq!(s1.llm_calls, 1);
-    assert_eq!(s1.provider_error, Some(ProviderError::Timeout));
-    assert_eq!(
-        s1.trace.result,
-        StepResult::ProviderError {
-            error: ProviderError::Timeout
-        }
-    );
-    assert!(s1.trace.result.is_failed());
-
-    // Step 2: recall embed Unavailable -> Wait + failed trace, 0 chat calls.
-    let s2 = agent_loop
-        .step(basic_input(
-            2,
-            vec![say_event("ed25519:mira", "Town Square", "Ping 2")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(s2.action, Action::Wait);
-    assert_eq!(s2.llm_calls, 0);
-    assert_eq!(s2.embed_calls, 1);
-    assert_eq!(s2.provider_error, Some(ProviderError::Unavailable));
-    assert_eq!(
-        s2.trace.result,
-        StepResult::ProviderError {
-            error: ProviderError::Unavailable
-        }
-    );
-
-    // Step 3: recovers cleanly.
-    let s3 = agent_loop
-        .step(basic_input(
-            3,
-            vec![say_event("ed25519:mira", "Town Square", "Ping 3")],
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        s3.action,
-        Action::Say {
-            text: "Back online!".to_owned()
-        }
-    );
-    assert_eq!(s3.trace.result, StepResult::Accepted { detail: None });
-    assert_eq!(chat.completion_requests().len(), 2);
-    let usage = store
-        .budgets()
-        .usage_summary_at(
-            agent_id,
-            &Budgets::default(),
-            None,
-            agent_loop.clock().now(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(usage.calls_this_hour, 2);
-    assert_eq!(usage.embed_calls_this_hour, 4);
-    assert_eq!(embed.embedding_requests().len(), 4);
-    assert_eq!(usage.tokens_today.input_tokens, 80);
-    assert_eq!(usage.tokens_today.output_tokens, 20);
-}
+mod provider_recovery;
 
 #[tokio::test]
 async fn rejected_action_records_couldnt_episode_and_continues() {
@@ -1072,7 +960,7 @@ async fn assembled_prompt_through_loop_matches_snapshot() {
 #[tokio::test]
 async fn every_executed_action_has_a_trace_record() {
     let t0 = fixed_time(1_740_000_000);
-    let (store, _keychain, soul) = setup_awake_agent(t0).await;
+    let (store, keychain, soul) = setup_awake_agent(t0).await;
     let agent_id = soul.identity.agent_id;
 
     let chat = Arc::new(MockProvider::with_completions([
@@ -1086,8 +974,8 @@ async fn every_executed_action_has_a_trace_record() {
         // Step 3: invalid twice -> Wait
         Ok(completion("bad-1", 70, 5, 8)),
         Ok(completion("bad-2", 75, 5, 9)),
-        // Step 4: provider error -> Wait
-        Err(ProviderError::RateLimit),
+        // Step 4: provider error -> Wait and pause
+        Err(ProviderError::Auth),
         // Step 5: valid Move
         Ok(completion(
             r#"{"thought":"Move on.","action":{"type":"move","location":"Library"}}"#,
@@ -1139,6 +1027,17 @@ async fn every_executed_action_has_a_trace_record() {
 
     // 2..=5. Active steps
     for tick in 2..=5 {
+        if tick == 5 {
+            store
+                .transition_agent(
+                    agent_id,
+                    AgentState::Awake,
+                    TransitionReason::UserResume,
+                    &keychain,
+                )
+                .await
+                .unwrap();
+        }
         agent_loop
             .step(basic_input(
                 tick,

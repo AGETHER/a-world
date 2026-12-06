@@ -305,6 +305,12 @@ impl Store {
                 found: found + 1,
             });
         }
+        if stored.meta.mind.fallback != next.meta.mind.fallback {
+            sqlx::query("DELETE FROM fallback_consents WHERE agent_id = ?")
+                .bind(id.to_string())
+                .execute(conn)
+                .await?;
+        }
         Ok(next)
     }
 

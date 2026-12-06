@@ -302,6 +302,18 @@ pub(crate) async fn record_budget_pause_on(
     Ok(())
 }
 
+/// Records the provider pause and its secret-free error classes inside the step transaction.
+pub(crate) async fn record_provider_pause_on(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: AgentId,
+    at: OffsetDateTime,
+    reason: &str,
+) -> Result<(), LifecycleError> {
+    // begin_step already verified Awake under the write lock.
+    record_event(tx, Some(id), AgentState::Paused, at, reason).await?;
+    Ok(())
+}
+
 fn check_transition(from: AgentState, to: AgentState) -> Result<(), LifecycleError> {
     if from.can_transition_to(to) {
         Ok(())
