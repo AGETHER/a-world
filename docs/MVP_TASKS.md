@@ -377,16 +377,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Make fully local setups (Ollama, llama.cpp server, LM Studio) first-class.
 - **Dependencies:** MVP-15
 - **Tasks:**
-  - [ ] Presets for Ollama, llama.cpp server and LM Studio (default base URLs, no API key)
-  - [ ] Health check and model listing (`test_connection()` returning available models)
-  - [ ] Clear errors for "server not running" and "model not pulled"
-  - [ ] Longer default timeouts for local models; configurable
-  - [ ] Document a fully local setup (chat + embeddings) in `docs/DEVELOPMENT.md`
+  - [x] Presets for Ollama, llama.cpp server and LM Studio (default base URLs, no API key)
+  - [x] Health check and model listing (`test_connection()` returning available models)
+  - [x] Clear errors for "server not running" and "model not pulled"
+  - [x] Longer default timeouts for local models; configurable
+  - [x] Document a fully local setup (chat + embeddings) in `docs/DEVELOPMENT.md`
 - **Acceptance criteria:**
   - [ ] With Ollama running, `test_connection()` lists models and a completion + embedding succeeds
-  - [ ] With Ollama stopped, error is "server not running", not a generic failure
+  - [x] With Ollama stopped, error is "server not running", not a generic failure
 - **Test / verification:** Mock-server tests for each error; opt-in integration test against a real Ollama (`AWORLD_TEST_OLLAMA_URL`).
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-17 · Agent reasoning and response pipeline
 - **ID:** MVP-17

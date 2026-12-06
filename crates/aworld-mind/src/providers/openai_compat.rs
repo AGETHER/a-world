@@ -20,7 +20,8 @@ use crate::provider::{
 };
 
 use super::{
-    ApiKey, ProviderInitError, build_http_client, estimate_request_input_tokens, estimate_tokens,
+    ApiKey, ConnectionTestError, ProviderInitError, build_http_client,
+    estimate_request_input_tokens, estimate_tokens, local::map_connection_error,
     map_transport_error, validate_api_key_header,
 };
 
@@ -98,6 +99,46 @@ impl OpenAiCompatibleProvider {
             api_key,
             timeout,
         })
+    }
+
+    /// Lists model IDs from `GET /models` and checks that each configured model is listed.
+    ///
+    /// Use the exact IDs advertised by the server, including tags if present.
+    pub async fn test_connection(&self) -> Result<Vec<String>, ConnectionTestError> {
+        let request = self.apply_auth(self.client.get(self.endpoint("/models")))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|err| map_connection_error(&err))?;
+        let status = response.status();
+        let body = response
+            .bytes()
+            .await
+            .map_err(|err| map_transport_error(&err))?;
+        if !status.is_success() {
+            return Err(match map_http_error(status, &body) {
+                // A missing listing endpoint does not establish that a model is missing.
+                ProviderError::ModelNotFound => ProviderError::InvalidResponse,
+                error => error,
+            }
+            .into());
+        }
+
+        let response: ModelList =
+            serde_json::from_slice(&body).map_err(|_| ProviderError::InvalidResponse)?;
+        let models: Vec<String> = response.data.into_iter().map(|model| model.id).collect();
+        for model in [&self.chat_model, &self.embedding_model]
+            .into_iter()
+            .flatten()
+        {
+            if !models.contains(model) {
+                return Err(ConnectionTestError::ModelNotPulled {
+                    model: model.clone(),
+                });
+            }
+        }
+
+        Ok(models)
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -380,6 +421,16 @@ fn mentions_model_not_found(message: &str) -> bool {
 
 // --- Private OpenAI-compatible wire types (PROJECT_RULES §8) ---
 
+#[derive(Deserialize)]
+struct ModelList {
+    data: Vec<ListedModel>,
+}
+
+#[derive(Deserialize)]
+struct ListedModel {
+    id: String,
+}
+
 #[derive(Serialize)]
 struct ChatCompletionRequest<'a> {
     model: &'a str,
@@ -454,4 +505,23 @@ struct OpenAiErrorBody {
     kind: Option<String>,
     code: Option<String>,
     message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::providers::LocalModelPreset;
+
+    #[test]
+    fn local_preset_uses_default_or_explicit_timeout() -> Result<(), super::ProviderInitError> {
+        let preset = LocalModelPreset::Ollama;
+        let default = preset.build(Some("chat".to_owned()), None, None)?;
+        assert_eq!(default.timeout, Duration::from_secs(120));
+
+        let override_timeout = Duration::from_secs(180);
+        let customized = preset.build(Some("chat".to_owned()), None, Some(override_timeout))?;
+        assert_eq!(customized.timeout, override_timeout);
+        Ok(())
+    }
 }

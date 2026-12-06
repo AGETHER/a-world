@@ -20,6 +20,7 @@
 //! heuristic (`0` for empty text) and logged at `debug` level with `usage_estimated = true`.
 
 pub mod anthropic;
+mod local;
 pub mod openai_compat;
 
 use std::time::Duration;
@@ -30,9 +31,10 @@ use reqwest::header::HeaderValue;
 use crate::provider::{LlmProvider, Message, ProviderConfig, ProviderError, ProviderKind};
 
 pub use anthropic::AnthropicProvider;
+pub use local::{ConnectionTestError, DEFAULT_LOCAL_TIMEOUT, LocalModelPreset};
 pub use openai_compat::OpenAiCompatibleProvider;
 
-/// Default per-request HTTP timeout for cloud and local provider calls.
+/// Default per-request HTTP timeout for cloud provider calls.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Redacted API key passed in from the caller or an [`ApiKeyResolver`].

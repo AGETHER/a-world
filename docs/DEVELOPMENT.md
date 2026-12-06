@@ -28,7 +28,32 @@ The desktop app uses Tauri 2, which needs native libraries. Follow the official 
 
 ### Optional: local LLM
 
-To run agents without a cloud API key, install [Ollama](https://ollama.com) and pull a small chat model and an embedding model (ROADMAP D20). Exact model recommendations are added in MVP-16.
+Install [Ollama](https://ollama.com) for fully local chat and embeddings (ROADMAP D20).
+If Ollama is not already running, start it with `ollama serve`. In another terminal, pull
+a small chat model and an embedding model. These model names are examples.
+
+```bash
+ollama pull llama3.2:1b
+ollama pull nomic-embed-text:latest
+```
+
+Use the Ollama preset in `aworld-mind` for both chat and embeddings. It uses
+`http://localhost:11434/v1` without an API key and defaults to 120 seconds per request.
+Pass a custom timeout to `LocalModelPreset::build` if model loading needs more time.
+Set the chat and embedding model IDs to the exact names returned by `GET /v1/models`,
+including their tags. `test_connection()` checks that both configured models are listed.
+If the server refuses the connection, start Ollama. If a model is missing, pull it and
+check its ID. Model files are downloaded during setup, and inference runs locally.
+
+To verify model listing, completion and embeddings against your running Ollama:
+
+```bash
+AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
+  cargo test -p aworld-mind --test live_providers live_ollama -- --nocapture
+```
+
+Set `AWORLD_TEST_OLLAMA_CHAT_MODEL` and `AWORLD_TEST_OLLAMA_EMBED_MODEL` if you pulled
+different models. The live test skips when `AWORLD_TEST_OLLAMA_URL` is unset.
 
 ## 2. Get the code
 
