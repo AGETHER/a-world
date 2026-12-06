@@ -20,8 +20,8 @@ pub const ENV_PREFIX: &str = "AWORLD_SERVER_";
 /// Environment variable holding the PostgreSQL connection URL.
 pub const DATABASE_URL_ENV: &str = "DATABASE_URL";
 
-/// Maximum length of a location name.
-const MAX_LOCATION_NAME: usize = 40;
+/// Maximum length of a location name (the realm's rule).
+const MAX_LOCATION_NAME: usize = aworld_realm::MAX_LOCATION_NAME_CHARS;
 
 /// Configuration of `aworld-server`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,6 +137,12 @@ impl ServerConfig {
             if trimmed.is_empty() {
                 return Err(ValidationError::new(field, "must not be blank"));
             }
+            if trimmed != name {
+                return Err(ValidationError::new(
+                    field,
+                    "must not start or end with spaces",
+                ));
+            }
             if trimmed.chars().count() > MAX_LOCATION_NAME {
                 return Err(ValidationError::new(
                     field,
@@ -147,6 +153,9 @@ impl ServerConfig {
                 return Err(ValidationError::new(field, "duplicate location name"));
             }
         }
+        // The realm host builds its locations from this list; both must accept the same names.
+        aworld_realm::Locations::new(self.locations.clone())
+            .map_err(|err| ValidationError::new("locations", err.to_string()))?;
         if self.sleep_grace_secs == 0 {
             return Err(ValidationError::new(
                 "sleep_grace_secs",
@@ -335,6 +344,14 @@ mod tests {
             config.validate().err().map(|e| e.field).as_deref(),
             Some("locations[0]")
         );
+        config.locations = vec!["Plaza".into(), " Library".into()];
+        let err = config.validate().unwrap_err();
+        assert_eq!(err.field, "locations[1]");
+        assert!(err.to_string().contains("spaces"), "{err}");
+        // Whatever the config accepts, the realm accepts.
+        config.locations = vec!["Harbor".into(), "Old Tower".into()];
+        assert!(config.validate().is_ok());
+        assert!(aworld_realm::Locations::new(config.locations.clone()).is_ok());
     }
 
     #[test]
