@@ -41,6 +41,36 @@ async fn response_json(response: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// Whether `profile` appears anywhere in `GET /agents`, following the cursor through every
+/// page so rows left by earlier runs in a shared database do not hide it.
+async fn listed(app: &Router, profile: &PublicProfile) -> bool {
+    let mut after = String::new();
+    loop {
+        let path = if after.is_empty() {
+            "/agents?limit=200".to_owned()
+        } else {
+            format!(
+                "/agents?limit=200&after={}",
+                after
+                    .replace('+', "%2B")
+                    .replace('/', "%2F")
+                    .replace('=', "%3D")
+            )
+        };
+        let page = response_json(request(app, Method::GET, &path, Value::Null).await).await;
+        let page = page.as_array().unwrap();
+        if page.contains(&json!(profile)) {
+            return true;
+        }
+        match page.last() {
+            Some(last) if page.len() == 200 => {
+                after = last["public_key"].as_str().unwrap().to_owned();
+            }
+            _ => return false,
+        }
+    }
+}
+
 fn profile(key: &AgentSecretKey) -> PublicProfile {
     PublicProfile {
         public_key: key.public_key(),
@@ -180,8 +210,7 @@ async fn postgres_registry_lifecycle() {
         response_json(request(&app, Method::GET, &path, Value::Null).await).await,
         json!(&public)
     );
-    let list = response_json(request(&app, Method::GET, "/agents", Value::Null).await).await;
-    assert!(list.as_array().unwrap().contains(&json!(&public)));
+    assert!(listed(&app, &public).await);
 
     config.banned_public_keys = vec![key.public_key(), banned_key.public_key()];
     let banned_app = crate::http::router(
@@ -300,8 +329,7 @@ async fn postgres_registry_lifecycle() {
             .status(),
         StatusCode::NOT_FOUND
     );
-    let list = response_json(request(&restarted, Method::GET, "/agents", Value::Null).await).await;
-    assert!(!list.as_array().unwrap().contains(&json!(&public)));
+    assert!(!listed(&restarted, &public).await);
     let retired: bool =
         sqlx::query_scalar("SELECT retired FROM agent_profiles WHERE public_key = $1")
             .bind(&public.public_key.0)
@@ -343,13 +371,17 @@ async fn check_pagination_and_timeout(mut registry: Registry) {
     .await
     .unwrap();
     registry.banned_keys = Arc::new(vec![keys[1].clone()]);
+    // Everything the API lists: active, not banned. The database may hold rows from earlier
+    // runs, so compare against all of them, not only the keys inserted here.
     let expected: Vec<String> = sqlx::query_scalar(
-        "SELECT public_key FROM agent_profiles WHERE public_key = ANY($1) ORDER BY public_key",
+        "SELECT public_key FROM agent_profiles
+         WHERE NOT retired AND public_key <> ALL($1) ORDER BY public_key",
     )
-    .bind(&keys[2..])
+    .bind(registry.banned_keys.as_slice())
     .fetch_all(&registry.pool)
     .await
     .unwrap();
+    assert!(expected.len() >= 203);
     let app = crate::http::router(registry.clone(), ServerConfig::default().request_timeout_ms);
     let page_keys = |body: Value| {
         body.as_array()
@@ -374,7 +406,7 @@ async fn check_pagination_and_timeout(mut registry: Registry) {
     let next_page = format!("/agents?limit=5&after={cursor}");
     assert_eq!(
         page_keys(response_json(request(&app, Method::GET, &next_page, Value::Null).await).await),
-        expected[200..]
+        expected[200..expected.len().min(205)]
     );
     for path in ["/agents?limit=0", "/agents?after=invalid"] {
         assert_eq!(page(path).await.status(), StatusCode::BAD_REQUEST);
