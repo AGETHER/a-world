@@ -411,3 +411,58 @@ async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() 
     let after: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
     assert_eq!(after, (0, 0, 0, 0));
 }
+
+#[tokio::test]
+async fn provider_pause_is_a_checked_transition() {
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    let soul = store
+        .birth_agent(None, soul(1), &keychain, &RuntimeConfig::default())
+        .await
+        .unwrap();
+    let id = soul.identity.agent_id;
+    let at = OffsetDateTime::now_utc();
+
+    // Born, not Awake: refused and nothing recorded.
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert!(matches!(
+        record_provider_pause_on(&mut tx, id, at, "provider_failure: timeout").await,
+        Err(LifecycleError::IllegalTransition {
+            from: AgentState::Born,
+            to: AgentState::Paused
+        })
+    ));
+    tx.rollback().await.unwrap();
+
+    store
+        .transition_agent(
+            id,
+            AgentState::Awake,
+            TransitionReason::FirstWake,
+            &keychain,
+        )
+        .await
+        .unwrap();
+    let mut tx = store.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    assert!(
+        record_provider_pause_on(&mut tx, id, at, "  ")
+            .await
+            .is_err()
+    );
+    record_provider_pause_on(&mut tx, id, at, "provider_failure: timeout")
+        .await
+        .unwrap();
+    // Already paused: a second provider pause is refused.
+    assert!(matches!(
+        record_provider_pause_on(&mut tx, id, at, "provider_failure: timeout").await,
+        Err(LifecycleError::IllegalTransition {
+            from: AgentState::Paused,
+            ..
+        })
+    ));
+    tx.commit().await.unwrap();
+    assert_eq!(
+        store.agent_state(id).await.unwrap(),
+        Some(AgentState::Paused)
+    );
+}

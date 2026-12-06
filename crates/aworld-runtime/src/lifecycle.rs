@@ -303,13 +303,22 @@ pub(crate) async fn record_budget_pause_on(
 }
 
 /// Records the provider pause and its secret-free error classes inside the step transaction.
+///
+/// The reason is free text (error classes, e.g. `provider_failure: timeout`), but the transition
+/// itself is checked like every other one: only an Awake agent can be paused this way.
 pub(crate) async fn record_provider_pause_on(
     tx: &mut Transaction<'_, Sqlite>,
     id: AgentId,
     at: OffsetDateTime,
     reason: &str,
 ) -> Result<(), LifecycleError> {
-    // begin_step already verified Awake under the write lock.
+    let from = current_state(&mut *tx, id)
+        .await?
+        .ok_or(StoreError::NotFound(id))?;
+    check_transition(from, AgentState::Paused)?;
+    if reason.trim().is_empty() {
+        return Err(StoreError::Corrupt("provider pause needs a reason").into());
+    }
     record_event(tx, Some(id), AgentState::Paused, at, reason).await?;
     Ok(())
 }
