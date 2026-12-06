@@ -98,6 +98,11 @@ write phase. This does not roll back an action already accepted by the realm.
 | Drive update | Every tick | Adjust social / curiosity / rest |
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
 
+Reflection selects recent episodes that fit after prompt escaping. A malformed
+reflection reply records its provider, last-attempt time and token usage in a
+trace. A new attempt is eligible after the configured reflection interval
+(default 24 hours), including after restart.
+
 Chat completion attempts share a per-agent counter for each UTC clock hour. The
 runtime commits a slot to SQLite before each think, retry, fallback, recovery probe, or reflection request.
 Failed provider attempts still consume a slot. If the next chat call would exceed

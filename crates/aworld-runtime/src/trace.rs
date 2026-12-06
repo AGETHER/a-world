@@ -49,6 +49,8 @@ pub enum StepResult {
         /// Present if dispatching the fallback `wait` was also rejected by the sink.
         sink_rejected: Option<String>,
     },
+    /// A reflection completion returned an invalid response body.
+    ReflectionParseFailed,
     /// A chat or embedding provider call failed; the loop fell back to [`Action::Wait`].
     ProviderError {
         /// Typed provider error class (static, secret-free).
@@ -87,6 +89,7 @@ impl StepResult {
             self,
             Self::Rejected { .. }
                 | Self::InvalidOutputFallback { .. }
+                | Self::ReflectionParseFailed
                 | Self::ProviderError { .. }
                 | Self::FallbackProviderError { .. }
                 | Self::ContextBudgetExceeded { .. }
@@ -294,6 +297,23 @@ impl TraceStore {
         current
             .checked_add(1)
             .ok_or_else(|| ValidationError::new("trace.step_id", "step_id overflow").into())
+    }
+
+    pub(crate) async fn last_failed_reflection_at(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<OffsetDateTime>, TraceStoreError> {
+        let at: Option<String> = sqlx::query_scalar(
+            "SELECT created_at FROM step_traces
+             WHERE agent_id = ? AND json_extract(result, '$.status') = 'reflection_parse_failed'
+             ORDER BY step_id DESC LIMIT 1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(at
+            .map(|at| OffsetDateTime::parse(&at, &Rfc3339))
+            .transpose()?)
     }
 
     /// Inserts `trace` and prunes full prompts older than the most recent `max_prompt_history`

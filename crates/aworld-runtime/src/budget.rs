@@ -666,6 +666,7 @@ impl BudgetStore {
             "SELECT input_tokens, output_tokens
              FROM step_traces
              WHERE agent_id = ?
+               AND json_extract(result, '$.status') != 'reflection_parse_failed'
              ORDER BY step_id DESC
              LIMIT 1",
         )
