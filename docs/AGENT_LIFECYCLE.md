@@ -80,12 +80,34 @@ Invalid output → one retry with the validation error appended, subject to the 
 step output budget and context limit → fallback `wait` if the model still produces
 invalid output or the retry would exceed those token limits.
 
-For step persistence, keep inference and network calls outside the database write
-transaction. After computing the local updates, put the step's soul, goals, memories
-and lifecycle writes in one `Store::begin_step` transaction. Publish in-memory
-changes only after commit. On restart, SQLite rolls back uncommitted writes and
-the runtime loads the last committed values. The transaction marks the in-progress
-write phase. This does not roll back an action already accepted by the realm.
+For step persistence, keep inference and network calls outside database write
+transactions. A step that sends an action uses two:
+
+1. **Intent**, right before dispatch. Re-read the lifecycle state. If the agent is
+   still Awake, commit the step trace with result `dispatch_pending`, plus step usage
+   and memory access times. Otherwise commit the trace with result `aborted` and the
+   state found, and send nothing. An aborted step writes no episode, relationship or
+   soul changes. A state change after this commit cannot recall the action.
+2. **Result**, after dispatch. Finalize the trace and write the soul, goals, memories
+   and any lifecycle change together.
+
+The result transaction reads the soul again under the write lock and changes only
+loop-owned fields: drive events are applied as deltas, and a goal's progress note is
+written only if that goal was not edited during the step. Concurrent owner edits are
+kept. If the user pauses or puts the agent to sleep during dispatch, the executed
+action is still recorded. For an agent retired during dispatch, only the trace is
+finalized.
+
+Publish in-memory changes only after commit. On restart, SQLite rolls back
+uncommitted writes and the runtime loads the last committed values. This does not
+roll back an action already accepted by the realm. A crash, cancelled step or failed
+result write after the intent leaves the trace as `dispatch_pending`, meaning the
+outcome is unknown. Startup recovery keeps that row unchanged and never sends the
+action again; its episode and soul updates are not reconstructed.
+
+A step stopped by the call budget or an embedding dimension mismatch sends nothing.
+It commits its trace and the pause together, or an `aborted` trace if the agent had
+already left Awake.
 
 **Trace:** each step writes `{step_id, tick, perception, recalled_ids, prompt_hash, raw_output, action, result, tokens, latency_ms, provider}`. Full prompts are kept for the last 200 steps per agent (configurable) for the inspector; older rows retain `prompt_hash` with the prompt text pruned.
 
@@ -143,7 +165,8 @@ exclude reflection tokens. Chat cost estimates use only the configured
 | Missing, corrupt or mismatched signing key | Keep the affected agent stopped and surface the typed error. Preserve the soul, memories and last committed lifecycle state. |
 
 When recall, chat, or episode embedding ends in a provider failure, dispatch
-`wait` and commit the failure trace and lifecycle pause together. Earlier
+`wait` under the intent rule in §2, then commit the failure result and lifecycle
+pause together. Earlier
 successful calls still count toward usage. Episode embedding uses perception and
 the intended action before dispatch so an embedding failure can still select
 `wait`. Successful steps store the actual dispatch result in the episode.
