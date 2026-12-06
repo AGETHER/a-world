@@ -695,6 +695,18 @@ async fn receive<S: LinkStore>(
             "too many envelopes from this agent; slow down",
         ));
     }
+    // Retirement or a ban takes effect at once, not only on the next authentication.
+    match gateway.store.is_active_agent(&envelope.from).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(error(
+                ErrorCode::UnknownAgent,
+                id,
+                "sender is no longer registered, is retired or is banned",
+            ));
+        }
+        Err(()) => return Err(error(ErrorCode::Internal, id, "registry lookup failed")),
+    }
     let checked = envelope
         .verify_signature()
         .and_then(|()| envelope.check_fresh(OffsetDateTime::now_utc().unix_timestamp()));
