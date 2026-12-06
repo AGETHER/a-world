@@ -105,7 +105,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] `docker compose up -d` starts Postgres and `CREATE EXTENSION vector;` succeeds
   - [x] No secrets committed; `.env` is ignored
 - **Test / verification:** Run `docker compose up -d` and `psql -c 'CREATE EXTENSION IF NOT EXISTS vector;'` on a clean machine.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #2)
 
 ### MVP-03 · Rust workspace and base crates
 - **ID:** MVP-03
@@ -242,7 +242,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Drives stay within 0–100 under any sequence of updates
   - [x] Goals and drives persist across restarts
 - **Test / verification:** Unit tests for goal rules; `proptest` for drive bounds; persistence test.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #9)
 
 ### MVP-10 · Persistent memory infrastructure
 - **ID:** MVP-10
@@ -263,7 +263,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Deleted memories are unrecoverable via any store query
   - [x] Store has no dependency on LLM or network code
 - **Test / verification:** CRUD and deletion tests on temp DB; restart persistence test; benchmark test for 10k inserts (run in CI with a generous threshold).
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #15)
 
 ### MVP-11 · Memory retrieval and selective context
 - **ID:** MVP-11
@@ -305,7 +305,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Deleted agent leaves no linked rows in the implemented tables and no keychain entry
   - [ ] Verify deletion of trace and local message history rows when those tables exist
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #12)
 
 ### MVP-13 · Agent state recovery after restart
 - **ID:** MVP-13
@@ -325,7 +325,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Export → delete → import restores an identical soul (except private key handling documented)
   - [x] Missing keychain entry produces a visible error, not data loss
 - **Test / verification:** Integration test that kills the runtime process mid-step and verifies DB state after restart; export/import round-trip test; corrupt-DB test.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #16)
 
 ---
 
@@ -348,7 +348,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] No provider-specific type is visible outside provider implementations
   - [x] All other crates' tests can run against `MockProvider` with no network
 - **Test / verification:** Unit tests for MockProvider; compile-time check that runtime code only references the trait (code review in PR).
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #10)
 
 ### MVP-15 · First AI providers (OpenAI-compatible + Anthropic)
 - **ID:** MVP-15
@@ -371,7 +371,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Agent config with Anthropic chat and no embedding provider is rejected with a clear error
   - [x] API key never logged or included in errors
 - **Test / verification:** Tests against a local mock HTTP server (`wiremock`-style) for success and each error class, for both providers; opt-in integration tests using `AWORLD_TEST_OPENAI_KEY` and `AWORLD_TEST_ANTHROPIC_KEY`.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #13)
 
 ### MVP-16 · Local model / provider connection
 - **ID:** MVP-16
@@ -389,7 +389,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] With Ollama running, `test_connection()` lists models and a completion + embedding succeeds
   - [x] With Ollama stopped, error is "server not running", not a generic failure
 - **Test / verification:** Mock-server tests for each error; opt-in integration test against a real Ollama (`AWORLD_TEST_OLLAMA_URL`).
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #14)
 
 ### MVP-17 · Agent reasoning and response pipeline
 - **ID:** MVP-17
@@ -478,7 +478,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Only public-profile fields are accepted and stored
   - [ ] Banned keys cannot register or update
 - **Test / verification:** Integration tests against Postgres from docker compose (CI service container): register, update, retire, bad signature, ban.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #11)
 
 ### MVP-21 · Agent-to-agent communication protocol
 - **ID:** MVP-21

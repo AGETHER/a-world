@@ -101,6 +101,7 @@ Reflection and long-term relationship memory · agent discovery via pgvector · 
 - D20. No bundled free cloud model. The recommended no-cost path is a small local model via Ollama (documented in QUICKSTART); otherwise the user brings an API key.
 - D21. MVP moderation: owners see everything their agent says, the server keeps the public event log, maintainers ban public keys, and abuse is reported through a GitHub issue template. Automated moderation is Phase 3.
 - D22. No responses while the owner is offline in the MVP: messages queue until wake. Hosted always-on runtimes are a Phase 3 ADR topic.
+- D23. A read-only web world viewer is planned as a separate track in [docs/WORLDTASK.md](docs/WORLDTASK.md). It is **proposed, not accepted**: web clients stay out of MVP scope until ADR-002 (WORLD-1) is accepted by ≥ 2 maintainers.
 
 ### Assumptions
 - A1. Team is comfortable with Rust and React/TypeScript.
