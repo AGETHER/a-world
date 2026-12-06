@@ -32,6 +32,15 @@ async fn health() -> Json<Health> {
     })
 }
 
+/// Serialises tests that emit the `health check` event.
+///
+/// `tracing` caches per-callsite interest globally. A test that hits the callsite on a
+/// thread without a subscriber can store "disabled" while another test is installing its
+/// capturing subscriber, so the capturing test misses the event. Tests that touch this
+/// callsite hold this lock.
+#[cfg(test)]
+pub(crate) static HEALTH_CALLSITE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -40,19 +49,28 @@ mod tests {
 
     use super::health_router;
 
-    #[tokio::test]
-    async fn health_returns_status_and_version() {
-        let response = health_router()
-            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
-            .await
+    #[test]
+    fn health_returns_status_and_version() {
+        let _serial = super::HEALTH_CALLSITE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
             .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let bytes = axum::body::to_bytes(response.into_body(), 1024)
-            .await
-            .unwrap();
-        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(body["status"], "ok");
-        assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        rt.block_on(async {
+            let response = health_router()
+                .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["status"], "ok");
+            assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+        });
     }
 
     #[tokio::test]
