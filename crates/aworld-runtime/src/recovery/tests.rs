@@ -80,6 +80,38 @@ async fn startup_applies_resume_preference_and_preserves_other_states() {
 }
 
 #[tokio::test]
+async fn startup_resumes_an_expired_budget_pause() {
+    let config = RuntimeConfig::default();
+    let keys = MemoryKeychain::default();
+    let store = Store::open_in_memory().await.unwrap();
+    let id = birth(&store, &keys, &config).await.identity.agent_id;
+    let now = OffsetDateTime::now_utc();
+    let previous_hour = now - time::Duration::hours(1);
+    store
+        .transition_agent_at(
+            id,
+            AgentState::Awake,
+            TransitionReason::FirstWake,
+            previous_hour,
+            &keys,
+        )
+        .await
+        .unwrap();
+    store
+        .budgets()
+        .pause_for_budget_exceeded(id, previous_hour)
+        .await
+        .unwrap();
+
+    let report = store.recover_startup(&config, &keys).await.unwrap();
+    assert!(report.agents[0].can_run());
+    assert_eq!(
+        store.agent_state(id).await.unwrap(),
+        Some(AgentState::Awake)
+    );
+}
+
+#[tokio::test]
 async fn missing_key_blocks_awake_agent_and_leaves_data_unchanged() {
     let config = RuntimeConfig::default();
     let keys = MemoryKeychain::default();

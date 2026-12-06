@@ -86,6 +86,10 @@ impl Store {
 }
 
 impl MemoryStore {
+    pub(crate) fn budgets(&self) -> crate::BudgetStore {
+        crate::BudgetStore::new(self.pool.clone())
+    }
+
     /// Creates a [`MemoryStore`] sharing `store`'s connection pool.
     pub fn from_store(store: &Store) -> Self {
         store.memories()

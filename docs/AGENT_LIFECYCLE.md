@@ -39,9 +39,11 @@
 At startup, the runtime loads every agent and its last committed state. By default it
 resumes agents last recorded as Awake and agents put to sleep by `app_closed` from
 Awake. Set `resume_awake_on_startup = false` in the runtime TOML file or
-`AWORLD_RUNTIME_RESUME_AWAKE_ON_STARTUP=false` to keep those agents Asleep. User sleep,
-pause, retirement, and draft states remain as recorded. This startup decision is local.
-Realm registration and reconnect are separate work.
+`AWORLD_RUNTIME_RESUME_AWAKE_ON_STARTUP=false` to keep those agents Asleep.
+Budget pauses from earlier UTC hours also resume at startup when this preference
+is enabled. User sleep, user pause, retirement, and draft states remain as
+recorded. This startup decision is local. Realm registration and reconnect are
+separate work.
 
 Birth records a SQLite intent before creating the keychain entry. The soul, birth
 episode, Born event, and intent removal commit together. On startup, an intent
@@ -71,7 +73,9 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 { "thought": "Mira is here; I want to ask about maps.", "action": { "type": "say", "text": "Hi Mira! Found any new maps?" } }
 ```
 
-Invalid output → one retry with the validation error appended → fallback `wait`. Never crash the loop.
+Invalid output → one retry with the validation error appended, subject to the remaining
+step output budget and context limit → fallback `wait` if the model still produces
+invalid output or the retry would exceed those token limits.
 
 For step persistence, keep inference and network calls outside the database write
 transaction. After computing the local updates, put the step's soul, goals, memories
@@ -90,6 +94,30 @@ write phase. This does not roll back an action already accepted by the realm.
 | Relationship update | After a conversation ends (no exchange for 3 ticks) | Update summary + sentiment for that agent |
 | Drive update | Every tick | Adjust social / curiosity / rest |
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
+
+Chat completion attempts share a per-agent counter for each UTC clock hour. The
+runtime commits a slot to SQLite before each think, retry, or reflection request.
+Failed provider attempts still consume a slot. If the next chat call would exceed
+the limit (120 by default), the runtime pauses the agent with reason
+`budget_exceeded`. A blocked reasoning step records that result in its step trace
+without dispatching an action. A blocked reflection records the lifecycle event
+and emits a runtime log entry. The host scheduler runs
+`Store::budgets().reset_budget_windows` on the hour to resume agents whose latest
+pause was for an exhausted budget in an earlier UTC hour. User pauses require user
+action.
+
+The MVP-11 context builder budgets prompt content (8,000 estimated tokens by
+default). The runtime also checks the assembled prompt, including on a retry.
+The output limit (2,000 tokens by default) is sent as `max_tokens`, with corrective
+retries limited to the remaining output tokens for the step.
+
+SQLite tracks embedding requests for recall, memory writes, reflections, and
+re-embedding batches separately from chat calls. The usage summary reports
+provider-reported chat tokens for the current UTC day and averages across
+persisted reasoning steps that made chat calls. Calls and their tokens are
+attributed to their start time. Per-step averages use the step's start date and
+exclude reflection tokens. Chat cost estimates use only the configured
+`[token_pricing]` rates (`input_per_1k` and `output_per_1k`).
 
 ## 4. Failure handling
 

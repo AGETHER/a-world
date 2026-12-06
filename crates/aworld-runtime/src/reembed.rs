@@ -116,6 +116,9 @@ pub enum ReembedError {
     /// Local memory store error (including dimension mismatches).
     #[error(transparent)]
     Store(#[from] MemoryStoreError),
+    /// Local usage accounting failed before an embedding request.
+    #[error(transparent)]
+    Budget(#[from] crate::BudgetError),
     /// The embedding backend returned an error.
     #[error(transparent)]
     Embed(#[from] EmbedError),
@@ -263,6 +266,10 @@ impl ReembedJob {
         }
 
         let texts: Vec<String> = pending.iter().map(|m| m.content.clone()).collect();
+        self.store
+            .budgets()
+            .record_embed_call(self.agent_id, time::OffsetDateTime::now_utc())
+            .await?;
         let vectors = embedder.embed(&texts).await?;
         if vectors.len() != pending.len() {
             return Err(ReembedError::BatchLengthMismatch {
@@ -600,6 +607,14 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let counts: (i64, i64) = sqlx::query_as(
+            "SELECT SUM(chat_calls), SUM(embed_calls) FROM agent_usage_daily WHERE agent_id = ?",
+        )
+        .bind(agent.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 3));
     }
 
     #[tokio::test]

@@ -62,6 +62,14 @@ pub enum StepResult {
         /// Configured context token budget.
         budget_tokens: u32,
     },
+    /// The next chat LLM call would exceed the agent's hourly call budget; no extra call was
+    /// made and the agent transitioned `Awake -> Paused` with reason `budget_exceeded`.
+    BudgetExceeded {
+        /// Chat calls already consumed in the current hourly window.
+        calls_used: u32,
+        /// Configured hourly chat call limit.
+        calls_limit: u32,
+    },
 }
 
 impl StepResult {
@@ -74,12 +82,18 @@ impl StepResult {
                 | Self::InvalidOutputFallback { .. }
                 | Self::ProviderError { .. }
                 | Self::ContextBudgetExceeded { .. }
+                | Self::BudgetExceeded { .. }
         )
     }
 
     /// Returns `true` when the skip rule avoided all LLM and embedding calls.
     pub fn is_skipped(&self) -> bool {
         matches!(self, Self::Skipped)
+    }
+
+    /// Returns `true` when this step was stopped because the hourly call budget was exhausted.
+    pub fn is_budget_exceeded(&self) -> bool {
+        matches!(self, Self::BudgetExceeded { .. })
     }
 }
 

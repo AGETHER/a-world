@@ -4,7 +4,9 @@ use aworld_core::memory::{Memory, MemoryId, MemoryKind};
 use aworld_core::soul::{AgentId, SOUL_SCHEMA, Soul};
 use sqlx::{Sqlite, SqliteConnection, Transaction};
 use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
+use crate::budget::truncate_to_utc_hour;
 use crate::config::RuntimeConfig;
 use crate::identity::{self, IdentityError, SecretStore};
 use crate::store::{Store, StoreError, rfc3339};
@@ -176,6 +178,18 @@ impl From<sqlx::Error> for LifecycleError {
     }
 }
 
+fn parse_state(value: &str) -> Result<AgentState, StoreError> {
+    match value {
+        "draft" => Ok(AgentState::Draft),
+        "born" => Ok(AgentState::Born),
+        "awake" => Ok(AgentState::Awake),
+        "paused" => Ok(AgentState::Paused),
+        "asleep" => Ok(AgentState::Asleep),
+        "retired" => Ok(AgentState::Retired),
+        _ => Err(sqlx::Error::Protocol(format!("invalid linked lifecycle state: {value}")).into()),
+    }
+}
+
 pub(crate) async fn latest_state(
     conn: &mut SqliteConnection,
     id: AgentId,
@@ -186,20 +200,52 @@ pub(crate) async fn latest_state(
     .bind(id.to_string())
     .fetch_optional(conn)
     .await?;
-    Ok(match state.as_deref() {
-        None => None,
-        Some("draft") => Some(AgentState::Draft),
-        Some("born") => Some(AgentState::Born),
-        Some("awake") => Some(AgentState::Awake),
-        Some("paused") => Some(AgentState::Paused),
-        Some("asleep") => Some(AgentState::Asleep),
-        Some("retired") => Some(AgentState::Retired),
-        Some(value) => {
-            return Err(
-                sqlx::Error::Protocol(format!("invalid linked lifecycle state: {value}")).into(),
-            );
+    state.as_deref().map(parse_state).transpose()
+}
+
+pub(crate) async fn latest_state_event(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<Option<(AgentState, String, OffsetDateTime)>, StoreError> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT state, reason, occurred_at FROM agent_lifecycle_events WHERE agent_id = ? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(conn)
+    .await?;
+    match row {
+        None => Ok(None),
+        Some((state_str, reason, occurred_str)) => {
+            let state = parse_state(&state_str)?;
+            let occurred_at = OffsetDateTime::parse(&occurred_str, &Rfc3339).map_err(|_| {
+                sqlx::Error::Protocol(format!("invalid lifecycle timestamp: {occurred_str}"))
+            })?;
+            Ok(Some((state, reason, occurred_at)))
         }
-    })
+    }
+}
+
+pub(crate) async fn is_paused_by_budget_on(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<bool, StoreError> {
+    Ok(matches!(
+        latest_state_event(conn, id).await?,
+        Some((AgentState::Paused, reason, _)) if reason == TransitionReason::BudgetExceeded.as_str()
+    ))
+}
+
+pub(crate) async fn budget_reset_due_on(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+    now: OffsetDateTime,
+) -> Result<bool, StoreError> {
+    Ok(matches!(
+        latest_state_event(conn, id).await?,
+        Some((AgentState::Paused, reason, paused_at))
+            if reason == TransitionReason::BudgetExceeded.as_str()
+                && truncate_to_utc_hour(now) > truncate_to_utc_hour(paused_at)
+    ))
 }
 
 pub(crate) async fn current_state(
@@ -233,6 +279,26 @@ pub(crate) async fn record_event(
     .bind(reason)
     .execute(conn)
     .await?;
+    Ok(())
+}
+
+/// Validates and records `Awake -> Paused` with `TransitionReason::BudgetExceeded` on an open
+/// write transaction (used inside `Store::begin_step` and `BudgetStore`).
+pub(crate) async fn record_budget_pause_on(
+    tx: &mut Transaction<'_, Sqlite>,
+    id: AgentId,
+    at: OffsetDateTime,
+) -> Result<(), LifecycleError> {
+    let from = current_state(&mut *tx, id)
+        .await?
+        .ok_or(StoreError::NotFound(id))?;
+    let to = AgentState::Paused;
+    let reason = TransitionReason::BudgetExceeded;
+    check_transition(from, to)?;
+    if !from.reasons_for(to).contains(&reason) {
+        return Err(LifecycleError::InvalidReason { from, to, reason });
+    }
+    record_event(&mut *tx, Some(id), to, at, reason.as_str()).await?;
     Ok(())
 }
 
@@ -343,13 +409,27 @@ impl Store {
         Ok(soul)
     }
 
-    /// Applies a local state transition. The caller handles realm and scheduling effects.
-    /// A request to delete represents a confirmed user deletion.
+    /// Applies a local state transition at the current UTC time. The caller handles realm and
+    /// scheduling effects. A request to delete represents a confirmed user deletion.
     pub async fn transition_agent(
         &self,
         id: AgentId,
         to: AgentState,
         reason: TransitionReason,
+        keychain: &dyn SecretStore,
+    ) -> Result<AgentState, LifecycleError> {
+        self.transition_agent_at(id, to, reason, OffsetDateTime::now_utc(), keychain)
+            .await
+    }
+
+    /// Applies a local state transition using an explicit timestamp (e.g. from a controllable
+    /// [`crate::Clock`]).
+    pub(crate) async fn transition_agent_at(
+        &self,
+        id: AgentId,
+        to: AgentState,
+        reason: TransitionReason,
+        at: OffsetDateTime,
         keychain: &dyn SecretStore,
     ) -> Result<AgentState, LifecycleError> {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -358,6 +438,13 @@ impl Store {
             .ok_or(StoreError::NotFound(id))?;
         check_transition(from, to)?;
         if !from.reasons_for(to).contains(&reason) {
+            return Err(LifecycleError::InvalidReason { from, to, reason });
+        }
+        if from == AgentState::Paused
+            && to == AgentState::Awake
+            && reason == TransitionReason::BudgetReset
+            && !budget_reset_due_on(&mut tx, id, at).await?
+        {
             return Err(LifecycleError::InvalidReason { from, to, reason });
         }
         if to == AgentState::Born {
@@ -372,7 +459,6 @@ impl Store {
                     .ok_or(StoreError::NotFound(id))?;
             identity::verify_identity(keychain, id, &aworld_core::soul::PublicKey(data))?;
         }
-        let at = OffsetDateTime::now_utc();
         if to != AgentState::Deleted {
             record_event(&mut tx, Some(id), to, at, reason.as_str()).await?;
             tx.commit().await?;
@@ -380,7 +466,7 @@ impl Store {
         }
 
         // Trace rows are deleted explicitly here (and also cascade on soul delete).
-        // The soul deletion cascades to memories, their source index and relationships.
+        // Soul deletion cascades to usage, memories, their source index and relationships.
         // Local message history (MVP-24) purges remain pending.
         for query in [
             "DELETE FROM step_traces WHERE agent_id = ?",

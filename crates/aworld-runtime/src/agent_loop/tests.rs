@@ -314,16 +314,21 @@ async fn invalid_then_valid_output_retries_once_with_validation_error() {
         unit_embed(0.0, 1.0),
     ]));
     let sink = Arc::new(InMemoryActionSink::new());
+    let limits = Budgets {
+        calls_per_hour: 2,
+        max_output_tokens_per_step: 100,
+        ..Budgets::default()
+    };
     let config = AgentLoopConfig {
         auto_reflect: false,
-        ..Default::default()
+        ..AgentLoopConfig::from_budgets(&limits)
     };
 
     let mut agent_loop = AgentLoop::with_clock(
         agent_id,
         store.clone(),
         chat.clone(),
-        embed,
+        embed.clone(),
         sink.clone(),
         config,
         FixedClock::new(t0 + Duration::minutes(1)),
@@ -345,6 +350,8 @@ async fn invalid_then_valid_output_retries_once_with_validation_error() {
     assert_eq!(outcome.llm_calls, 2);
     let requests = chat.completion_requests();
     assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].max_tokens, 100);
+    assert_eq!(requests[1].max_tokens, 80);
     // Retry request appends the validation error message.
     assert!(requests[1].messages.len() > requests[0].messages.len());
     let retry_msg = requests[1].messages.last().unwrap();
@@ -371,6 +378,35 @@ async fn invalid_then_valid_output_retries_once_with_validation_error() {
     );
     assert_eq!(outcome.trace.latency_ms, 55);
     assert_eq!(sink.actions(), vec![outcome.action]);
+    let usage = store
+        .budgets()
+        .usage_summary_at(agent_id, &limits, None, agent_loop.clock().now())
+        .await
+        .unwrap();
+    let reported = chat.total_usage();
+    assert_eq!(usage.calls_this_hour, 2);
+    assert_eq!(usage.steps_today, 1);
+    assert_eq!(usage.last_step_tokens, Some(reported));
+    assert_eq!(
+        usage.tokens_today.input_tokens,
+        u64::from(reported.input_tokens)
+    );
+    assert_eq!(
+        usage.tokens_today.output_tokens,
+        u64::from(reported.output_tokens)
+    );
+    assert_eq!(
+        usage.per_step_average.input_tokens,
+        f64::from(reported.input_tokens)
+    );
+    assert_eq!(
+        usage.per_step_average.output_tokens,
+        f64::from(reported.output_tokens)
+    );
+    assert_eq!(
+        usage.embed_calls_today as usize,
+        embed.embedding_requests().len()
+    );
 }
 
 #[tokio::test]
@@ -487,7 +523,7 @@ async fn provider_error_falls_back_to_wait_and_loop_continues() {
         agent_id,
         store.clone(),
         chat.clone(),
-        embed,
+        embed.clone(),
         sink.clone(),
         config,
         FixedClock::new(t0 + Duration::minutes(1)),
@@ -548,6 +584,21 @@ async fn provider_error_falls_back_to_wait_and_loop_continues() {
     );
     assert_eq!(s3.trace.result, StepResult::Accepted { detail: None });
     assert_eq!(chat.completion_requests().len(), 2);
+    let usage = store
+        .budgets()
+        .usage_summary_at(
+            agent_id,
+            &Budgets::default(),
+            None,
+            agent_loop.clock().now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage.calls_this_hour, 2);
+    assert_eq!(usage.embed_calls_this_hour, 4);
+    assert_eq!(embed.embedding_requests().len(), 4);
+    assert_eq!(usage.tokens_today.input_tokens, 80);
+    assert_eq!(usage.tokens_today.output_tokens, 20);
 }
 
 #[tokio::test]
@@ -811,6 +862,23 @@ async fn reflection_triggers_on_importance_threshold_and_links_source_ids() {
         .await
         .unwrap();
     assert_eq!(s2.reflections_created.len(), 2);
+    let usage = store
+        .budgets()
+        .usage_summary_at(
+            agent_id,
+            &Budgets::default(),
+            None,
+            agent_loop.clock().now(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(usage.calls_this_hour, 3);
+    assert_eq!(usage.embed_calls_this_hour, 5);
+    assert_eq!(
+        usage.tokens_today.input_tokens,
+        u64::from(chat.total_usage().input_tokens)
+    );
+    assert_eq!(usage.per_step_average.input_tokens, 105.0);
 
     let ep1_id = s1.episode_id.unwrap();
     let ep2_id = s2.episode_id.unwrap();
@@ -1287,4 +1355,246 @@ async fn non_awake_agent_cannot_step() {
         err,
         LoopError::Lifecycle(LifecycleError::StepNotAwake(id)) if id == agent_id
     ));
+}
+
+#[tokio::test]
+async fn hourly_budget_blocks_next_step_before_provider_io_and_reset_clears_pause() {
+    let at = fixed_time(1_740_000_000);
+    let (store, keychain, soul) = setup_awake_agent(at).await;
+    let agent = soul.identity.agent_id;
+    let chat = Arc::new(MockProvider::with_completions([
+        Ok(completion(
+            r#"{"thought":"Wait here.","action":{"type":"wait"}}"#,
+            50,
+            10,
+            15,
+        )),
+        Ok(completion(
+            r#"{"thought":"Still here.","action":{"type":"wait"}}"#,
+            60,
+            20,
+            15,
+        )),
+    ]));
+    let embed = Arc::new(MockProvider::with_embeddings(
+        (0..4).map(|_| unit_embed(1.0, 0.0)),
+    ));
+    let sink = Arc::new(InMemoryActionSink::new());
+    let limits = Budgets {
+        calls_per_hour: 1,
+        ..Budgets::default()
+    };
+    let mut agent_loop = AgentLoop::with_clock(
+        agent,
+        store.clone(),
+        chat.clone(),
+        embed.clone(),
+        sink.clone(),
+        AgentLoopConfig {
+            auto_reflect: false,
+            ..AgentLoopConfig::from_budgets(&limits)
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+    let input = |tick| basic_input(tick, vec![say_event("ed25519:mira", "Town Square", "Hi")]);
+
+    assert_eq!(agent_loop.step(input(1)).await.unwrap().llm_calls, 1);
+    let denied = agent_loop.step(input(2)).await.unwrap();
+    assert!(denied.paused_by_budget);
+    assert_eq!(denied.llm_calls, 0);
+    assert_eq!(chat.completion_requests().len(), 1);
+    assert_eq!(embed.embedding_requests().len(), 2);
+    assert_eq!(sink.dispatched().len(), 1);
+    assert_eq!(
+        store.agent_state(agent).await.unwrap(),
+        Some(AgentState::Paused)
+    );
+    assert_eq!(
+        store
+            .traces()
+            .get_trace(agent, denied.step_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .result,
+        StepResult::BudgetExceeded {
+            calls_used: 1,
+            calls_limit: 1
+        }
+    );
+    assert!(
+        store
+            .budgets()
+            .usage_summary_at(agent, &limits, None, at)
+            .await
+            .unwrap()
+            .paused_by_budget
+    );
+
+    agent_loop.clock().advance(Duration::hours(1));
+    let later = agent_loop.clock().now();
+    let reset = store
+        .budgets()
+        .reset_budget_windows(later, &keychain)
+        .await
+        .unwrap();
+    assert_eq!(reset.resumed, vec![agent]);
+    assert_eq!(
+        store.agent_state(agent).await.unwrap(),
+        Some(AgentState::Awake)
+    );
+    assert_eq!(agent_loop.step(input(3)).await.unwrap().llm_calls, 1);
+    let summary = store
+        .budgets()
+        .usage_summary_at(agent, &limits, None, later)
+        .await
+        .unwrap();
+    assert!(!summary.paused_by_budget);
+    assert_eq!(summary.calls_this_hour, 1);
+    assert_eq!(summary.calls_today, 2);
+    assert_eq!(summary.tokens_today.input_tokens, 110);
+    assert_eq!(summary.tokens_today.output_tokens, 30);
+}
+
+#[tokio::test]
+async fn invalid_response_retry_cannot_overrun_hourly_budget() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let agent = soul.identity.agent_id;
+    let chat = Arc::new(MockProvider::with_completions([Ok(completion(
+        "invalid", 90, 10, 15,
+    ))]));
+    let embed = Arc::new(MockProvider::with_embeddings([unit_embed(1.0, 0.0)]));
+    let sink = Arc::new(InMemoryActionSink::new());
+    let limits = Budgets {
+        calls_per_hour: 1,
+        ..Budgets::default()
+    };
+    let mut agent_loop = AgentLoop::with_clock(
+        agent,
+        store.clone(),
+        chat.clone(),
+        embed.clone(),
+        sink.clone(),
+        AgentLoopConfig {
+            auto_reflect: false,
+            ..AgentLoopConfig::from_budgets(&limits)
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+
+    let denied = agent_loop
+        .step(basic_input(
+            1,
+            vec![say_event("ed25519:mira", "Town Square", "Hi")],
+        ))
+        .await
+        .unwrap();
+    assert!(denied.paused_by_budget);
+    assert_eq!(denied.llm_calls, 1);
+    assert_eq!(chat.completion_requests().len(), 1);
+    assert_eq!(embed.embedding_requests().len(), 1);
+    assert!(sink.dispatched().is_empty());
+    assert_eq!(denied.trace.tokens, chat.total_usage());
+    let usage = store
+        .budgets()
+        .usage_summary_at(agent, &limits, None, at)
+        .await
+        .unwrap();
+    assert_eq!(usage.calls_this_hour, 1);
+    assert_eq!(usage.steps_today, 1);
+    assert_eq!(usage.tokens_today.input_tokens, 90);
+    assert_eq!(usage.per_step_average.output_tokens, 10.0);
+}
+
+#[tokio::test]
+async fn automatic_reflection_shares_the_reasoning_call_budget() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let agent = soul.identity.agent_id;
+    let chat = Arc::new(MockProvider::with_completions([Ok(completion(
+        r#"{"thought":"Wait here.","action":{"type":"wait"}}"#,
+        50,
+        10,
+        15,
+    ))]));
+    let embed = Arc::new(MockProvider::with_embeddings([
+        unit_embed(1.0, 0.0),
+        unit_embed(1.0, 0.0),
+    ]));
+    let limits = Budgets {
+        calls_per_hour: 1,
+        ..Budgets::default()
+    };
+    let mut agent_loop = AgentLoop::with_clock(
+        agent,
+        store.clone(),
+        chat.clone(),
+        embed,
+        Arc::new(InMemoryActionSink::new()),
+        AgentLoopConfig {
+            reflection_importance_threshold: 1,
+            ..AgentLoopConfig::from_budgets(&limits)
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+    let outcome = agent_loop
+        .step(basic_input(
+            1,
+            vec![say_event("ed25519:mira", "Town Square", "Hi")],
+        ))
+        .await
+        .unwrap();
+    assert!(outcome.paused_by_budget);
+    assert!(outcome.reflections_created.is_empty());
+    assert_eq!(chat.completion_requests().len(), 1);
+    assert_eq!(
+        store.agent_state(agent).await.unwrap(),
+        Some(AgentState::Paused)
+    );
+}
+
+#[tokio::test]
+async fn oversized_mandatory_context_never_reaches_chat_provider() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let chat = Arc::new(MockProvider::with_completions([]));
+    let embed = Arc::new(MockProvider::with_embeddings([
+        unit_embed(1.0, 0.0),
+        unit_embed(1.0, 0.0),
+    ]));
+    let config = AgentLoopConfig {
+        auto_reflect: false,
+        max_context_tokens: 500,
+        max_output_tokens: 100,
+        ..AgentLoopConfig::default()
+    };
+    let mut agent_loop = AgentLoop::with_clock(
+        soul.identity.agent_id,
+        store,
+        chat.clone(),
+        embed,
+        Arc::new(InMemoryActionSink::new()),
+        config,
+        FixedClock::new(at),
+    )
+    .unwrap();
+
+    let text = "oversized ".repeat(300);
+    let outcome = agent_loop
+        .step(basic_input(
+            1,
+            vec![say_event("ed25519:mira", "Town Square", &text)],
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome.trace.result,
+        StepResult::ContextBudgetExceeded { .. }
+    ));
+    assert_eq!(outcome.llm_calls, 0);
+    assert!(chat.completion_requests().is_empty());
 }

@@ -5,6 +5,7 @@
 //! retrieval) and the A-LINK client. It renders no UI.
 
 pub mod agent_loop;
+pub mod budget;
 pub mod config;
 pub mod context;
 pub mod identity;
@@ -28,7 +29,8 @@ pub use agent_loop::{
     ReflectionOutcome, ReflectionTrigger, RelationshipUpdateContext, RelationshipUpdater,
     StepInput, StepOutcome,
 };
-pub use config::{Budgets, ConfigError, RuntimeConfig};
+pub use budget::{BudgetError, BudgetStore, CallReservation, UsageSummary};
+pub use config::{Budgets, ConfigError, RuntimeConfig, TokenPricing};
 pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
     build_context_with_cache, build_context_with_persona, estimate_tokens,

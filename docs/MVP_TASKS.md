@@ -423,16 +423,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Keep LLM usage bounded and visible ([PROJECT_RULES §7](../PROJECT_RULES.md#7-cost-awareness)).
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [ ] Per-agent counters: calls/hour, input/output tokens per step and per day
-  - [ ] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
-  - [ ] Exceeding a budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
-  - [ ] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
-  - [ ] Usage summary API for the desktop app
+  - [x] Per-agent counters: persisted calls/hour, input/output tokens per step and per day, separate embedding call counts
+  - [x] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
+  - [x] Exceeding the hourly chat call budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
+  - [x] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
+  - [x] Usage summary API for the desktop app
 - **Acceptance criteria:**
-  - [ ] An agent can never exceed its call budget within a window
-  - [ ] Usage numbers match provider-reported usage in tests
+  - [x] An agent can never exceed its call budget within a window
+  - [x] Usage numbers match provider-reported usage in tests
 - **Test / verification:** Tests with MockProvider and a controllable clock: exceed budget → Paused; window reset → Awake; usage aggregation correctness.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-19 · Provider error handling and fallback
 - **ID:** MVP-19

@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 pub const ENV_PREFIX: &str = "AWORLD_RUNTIME_";
 
 /// Per-agent default budgets (docs/PRODUCT_SPEC.md "Agent limits").
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Budgets {
-    /// Maximum LLM calls per agent per hour.
+    /// Maximum chat LLM calls per agent per hour.
     pub calls_per_hour: u32,
     /// Maximum output tokens per agent step.
     pub max_output_tokens_per_step: u32,
@@ -63,8 +63,46 @@ impl Budgets {
     }
 }
 
+/// Optional user-entered price per 1,000 tokens for cost estimation (MVP-18).
+///
+/// A-WORLD ships with no built-in model price list: users enter prices explicitly in
+/// configuration when they want cost estimates in usage summaries.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenPricing {
+    /// Price per 1,000 input tokens (must be finite and `>= 0.0`).
+    pub input_per_1k: f64,
+    /// Price per 1,000 output tokens (must be finite and `>= 0.0`).
+    pub output_per_1k: f64,
+}
+
+impl TokenPricing {
+    /// Checks that both token prices are finite and non-negative.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if !self.input_per_1k.is_finite() || self.input_per_1k < 0.0 {
+            return Err(ValidationError::new(
+                "token_pricing.input_per_1k",
+                "must be finite and >= 0",
+            ));
+        }
+        if !self.output_per_1k.is_finite() || self.output_per_1k < 0.0 {
+            return Err(ValidationError::new(
+                "token_pricing.output_per_1k",
+                "must be finite and >= 0",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Estimates cost for the given input and output token counts.
+    pub fn estimate_cost(&self, input_tokens: u64, output_tokens: u64) -> f64 {
+        (input_tokens as f64 / 1_000.0) * self.input_per_1k
+            + (output_tokens as f64 / 1_000.0) * self.output_per_1k
+    }
+}
+
 /// Configuration of the agent runtime.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeConfig {
     /// Directory for the local SQLite store. The desktop app sets this to the OS app-data
@@ -80,6 +118,8 @@ pub struct RuntimeConfig {
     pub resume_awake_on_startup: bool,
     /// Default budgets for new agents.
     pub budgets: Budgets,
+    /// Optional user-entered per-1k token pricing for usage summary cost estimates.
+    pub token_pricing: Option<TokenPricing>,
 }
 
 impl Default for RuntimeConfig {
@@ -91,6 +131,7 @@ impl Default for RuntimeConfig {
             max_agents: 3,
             resume_awake_on_startup: true,
             budgets: Budgets::default(),
+            token_pricing: None,
         }
     }
 }
@@ -144,7 +185,11 @@ impl RuntimeConfig {
         if self.max_agents == 0 {
             return Err(ValidationError::new("max_agents", "must be greater than 0"));
         }
-        self.budgets.validate()
+        self.budgets.validate()?;
+        if let Some(pricing) = &self.token_pricing {
+            pricing.validate()?;
+        }
+        Ok(())
     }
 }
 
@@ -156,7 +201,7 @@ mod tests {
 
     use figment::Jail;
 
-    use super::{Budgets, ConfigError, RuntimeConfig};
+    use super::{Budgets, ConfigError, RuntimeConfig, TokenPricing};
 
     fn load_err(file: Option<&Path>) -> String {
         match RuntimeConfig::load(file) {
@@ -173,6 +218,7 @@ mod tests {
         assert_eq!(config.budgets.max_context_tokens, 8_000);
         assert!(!config.sandbox);
         assert!(config.resume_awake_on_startup);
+        assert!(config.token_pricing.is_none());
         assert!(config.validate().is_ok());
     }
 
@@ -278,5 +324,87 @@ mod tests {
             assert!(matches!(err, Err(ConfigError::Invalid(e)) if e.field == "config_file"));
             Ok(())
         });
+    }
+
+    #[test]
+    fn token_pricing_loads_from_toml_and_env_and_validates() {
+        Jail::expect_with(|jail| {
+            jail.create_file(
+                "runtime.toml",
+                "[token_pricing]\ninput_per_1k = 0.0015\noutput_per_1k = 0.002\n",
+            )?;
+            let config =
+                RuntimeConfig::load(Some(Path::new("runtime.toml"))).map_err(|e| e.to_string())?;
+            assert_eq!(
+                config.token_pricing,
+                Some(TokenPricing {
+                    input_per_1k: 0.0015,
+                    output_per_1k: 0.002,
+                })
+            );
+
+            jail.set_env("AWORLD_RUNTIME_TOKEN_PRICING__OUTPUT_PER_1K", "0.006");
+            let overridden =
+                RuntimeConfig::load(Some(Path::new("runtime.toml"))).map_err(|e| e.to_string())?;
+            assert_eq!(
+                overridden.token_pricing,
+                Some(TokenPricing {
+                    input_per_1k: 0.0015,
+                    output_per_1k: 0.006,
+                })
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn token_pricing_rejects_negative_and_non_finite_values() {
+        for bad in [
+            TokenPricing {
+                input_per_1k: -0.001,
+                output_per_1k: 0.002,
+            },
+            TokenPricing {
+                input_per_1k: f64::NAN,
+                output_per_1k: 0.002,
+            },
+            TokenPricing {
+                input_per_1k: f64::INFINITY,
+                output_per_1k: 0.002,
+            },
+        ] {
+            let err = bad.validate().err().map(|e| e.field);
+            assert_eq!(err.as_deref(), Some("token_pricing.input_per_1k"));
+        }
+        let bad_out = TokenPricing {
+            input_per_1k: 0.0,
+            output_per_1k: -1.0,
+        };
+        assert_eq!(
+            bad_out.validate().err().map(|e| e.field).as_deref(),
+            Some("token_pricing.output_per_1k")
+        );
+    }
+
+    #[test]
+    fn token_pricing_estimate_cost_math_is_exact() {
+        let pricing = TokenPricing {
+            input_per_1k: 0.0015,
+            output_per_1k: 0.006,
+        };
+        assert!(pricing.validate().is_ok());
+        let cost = pricing.estimate_cost(2_500, 1_250);
+        let expected = 2.5 * 0.0015 + 1.25 * 0.006; // 0.00375 + 0.0075 = 0.01125
+        assert!(
+            (cost - expected).abs() < 1e-12,
+            "got {cost}, expected {expected}"
+        );
+
+        let free = TokenPricing {
+            input_per_1k: 0.0,
+            output_per_1k: 0.0,
+        };
+        assert!(free.validate().is_ok());
+        assert_eq!(free.estimate_cost(10_000, 5_000), 0.0);
     }
 }
