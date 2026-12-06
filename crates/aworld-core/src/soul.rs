@@ -91,7 +91,9 @@ impl fmt::Display for AgentId {
 
 /// Ed25519 public key, base64-encoded: the agent's global identity on A-LINK.
 /// Key generation and verification arrive in MVP-07.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
 #[serde(transparent)]
 pub struct PublicKey(pub String);
 
