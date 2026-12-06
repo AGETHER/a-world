@@ -367,9 +367,38 @@ async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() 
         })
         .await
         .unwrap();
-    let counts = "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_sources), (SELECT COUNT(*) FROM relationships)";
-    let before: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
-    assert_eq!(before, (2, 1, 1));
+    use aworld_mind::TokenUsage;
+    use aworld_realm::Action;
+
+    use crate::trace::{DEFAULT_MAX_PROMPT_HISTORY, StepResult, StepTrace, sha256_hex};
+
+    store
+        .traces()
+        .insert_trace(
+            &StepTrace {
+                agent_id: id,
+                step_id: 1,
+                tick: 1,
+                perception: "{}".to_owned(),
+                recalled_ids: vec![episodes[0].id],
+                prompt_hash: sha256_hex("prompt"),
+                prompt: Some("prompt".to_owned()),
+                raw_output: Some("{}".to_owned()),
+                action: Action::Wait,
+                result: StepResult::Accepted { detail: None },
+                tokens: TokenUsage::default(),
+                latency_ms: 1,
+                provider: "ollama".to_owned(),
+                created_at: agent.identity.born_at,
+            },
+            DEFAULT_MAX_PROMPT_HISTORY,
+        )
+        .await
+        .unwrap();
+
+    let counts = "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_sources), (SELECT COUNT(*) FROM relationships), (SELECT COUNT(*) FROM step_traces)";
+    let before: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
+    assert_eq!(before, (2, 1, 1, 1));
     store
         .transition_agent(
             id,
@@ -379,6 +408,6 @@ async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() 
         )
         .await
         .unwrap();
-    let after: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
-    assert_eq!(after, (0, 0, 0));
+    let after: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
+    assert_eq!(after, (0, 0, 0, 0));
 }

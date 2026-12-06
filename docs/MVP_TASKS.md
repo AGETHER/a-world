@@ -297,13 +297,15 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
   - [x] Draft → Born creates keypair, soul v1 and a birth memory atomically
   - [x] Delete removes soul, memories, memory source index, relationships and keychain entry; Retired makes the soul read-only
-  - [ ] Delete removes traces (MVP-17) and local message history (MVP-24)
+  - [x] Delete removes traces (MVP-17)
+  - [ ] Delete removes local message history (MVP-24)
   - [x] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
   - [x] Every transition in the lifecycle table is implemented and no other
   - [x] Failed Draft → Born leaves no partial data
   - [x] Deleted agent leaves no linked rows in the implemented tables and no keychain entry
-  - [ ] Verify deletion of trace and local message history rows when those tables exist
+  - [x] Verify deletion of trace rows (MVP-17)
+  - [ ] Verify deletion of local message history rows when that table exists (MVP-24)
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
 - **Status:** `DONE` (merged in #12)
 
@@ -398,20 +400,21 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the agent loop perceive → recall → think → act → remember ([AGENT_LIFECYCLE §2](AGENT_LIFECYCLE.md#2-the-agent-loop-awake-only)).
 - **Dependencies:** MVP-11, MVP-12, MVP-14
 - **Tasks:**
-  - [ ] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only (ROADMAP D12)
-  - [ ] Prompt assembly: persona, goals, drives, retrieved memories, perception, allowed actions; external content in a delimited *untrusted* section
-  - [ ] Structured output parsing `{thought, action}`; one retry with the validation error; fallback `wait`
-  - [ ] Skip rule: no LLM call when nothing new was perceived and no goal is due
-  - [ ] Remember step: episode memory with importance score; relationship update; goal progress note
-  - [ ] Reflection job (importance threshold 100 or daily) writing 1–3 reflections
-  - [ ] Action output goes to an `ActionSink` trait (realm connection comes later)
-  - [ ] Trace record per step (perception, recalled IDs, prompt, raw output, action, result, tokens, latency); keep full prompts for last 200 steps
+  - [x] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only (ROADMAP D12)
+  - [x] Prompt assembly: persona, goals, drives, retrieved memories, perception, allowed actions; external content in a delimited *untrusted* section
+  - [x] Structured output parsing `{thought, action}` and retry request builder
+  - [x] Runtime performs one retry with the validation error, then falls back to `wait`
+  - [x] Skip rule: no LLM call when nothing new was perceived and no goal is due
+  - [x] Remember step: episode memory with importance score; relationship update; goal progress note
+  - [x] Reflection job (importance threshold 100 or daily) writing 1–3 reflections
+  - [x] Action output goes to an `ActionSink` trait (realm connection comes later)
+  - [x] Trace record per step (perception, recalled IDs, prompt, raw output, action, result, tokens, latency); keep full prompts for last 200 steps
 - **Acceptance criteria:**
-  - [ ] Invalid model output never crashes the loop
-  - [ ] Idle step makes zero LLM calls
-  - [ ] Every executed action has a trace record
+  - [x] Invalid model output never crashes the loop
+  - [x] Idle step makes zero LLM calls
+  - [x] Every executed action has a trace record
 - **Test / verification:** MockProvider scripted tests: valid output, invalid-then-valid, invalid-twice (→ `wait`), idle step (0 calls), reflection trigger; snapshot test of an assembled prompt.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-18 · Token usage and cost control
 - **ID:** MVP-18
@@ -420,16 +423,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Keep LLM usage bounded and visible ([PROJECT_RULES §7](../PROJECT_RULES.md#7-cost-awareness)).
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [ ] Per-agent counters: calls/hour, input/output tokens per step and per day
-  - [ ] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
-  - [ ] Exceeding a budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
-  - [ ] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
-  - [ ] Usage summary API for the desktop app
+  - [x] Per-agent counters: persisted calls/hour, input/output tokens per step and per day, separate embedding call counts
+  - [x] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
+  - [x] Exceeding the hourly chat call budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
+  - [x] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
+  - [x] Usage summary API for the desktop app
 - **Acceptance criteria:**
-  - [ ] An agent can never exceed its call budget within a window
-  - [ ] Usage numbers match provider-reported usage in tests
+  - [x] An agent can never exceed its call budget within a window
+  - [x] Usage numbers match provider-reported usage in tests
 - **Test / verification:** Tests with MockProvider and a controllable clock: exceed budget → Paused; window reset → Awake; usage aggregation correctness.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-19 · Provider error handling and fallback
 - **ID:** MVP-19
@@ -438,23 +441,23 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Survive provider failures predictably without losing state.
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [ ] Retry with backoff 2 s / 4 s / 8 s for timeout, rate limit and unavailable errors
-  - [ ] No retry for auth and model-not-found errors; pause immediately with reason
-  - [ ] After 3 failed attempts: agent → Paused with reason and error class
-  - [ ] Fallback within a step: `wait` action, step recorded as failed in trace
-  - [ ] Optional fallback chat provider per [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider): used only when the primary would pause the agent and the user has consented
-  - [ ] Fallback is refused if `consented_at` is missing or the fallback config changed after consent
-  - [ ] Embedding failures never fall back
-  - [ ] While on fallback, retry primary at most every 10 min (configurable) and switch back on success
-  - [ ] Fallback failure → Paused with both errors recorded; no chained fallbacks
-  - [ ] Trace records the provider used per step; runtime exposes "on fallback" state for the UI
+  - [x] Retry with backoff 2 s / 4 s / 8 s for timeout, rate limit and unavailable errors
+  - [x] No retry for auth and model-not-found errors; pause immediately with reason
+  - [x] After 3 failed attempts: agent → Paused with reason and error class
+  - [x] Fallback within a step: `wait` action, step recorded as failed in trace
+  - [x] Optional fallback chat provider per [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider): used only when the primary would pause the agent and the user has consented
+  - [x] Fallback is refused if `consented_at` is missing or the fallback config changed after consent
+  - [x] Embedding failures never fall back
+  - [x] While on fallback, retry primary at most every 10 min (configurable) and switch back on success
+  - [x] Fallback failure → Paused with both errors recorded; no chained fallbacks
+  - [x] Trace records the provider used per step; runtime exposes "on fallback" state for the UI
 - **Acceptance criteria:**
-  - [ ] Each error class follows the documented behavior
-  - [ ] Provider failure never corrupts soul, memory or state
-  - [ ] Without valid consent, no request is ever sent to the fallback provider
-  - [ ] Fallback calls count against the same agent budget
-- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back.
-- **Status:** `NOT STARTED`
+  - [x] Each error class follows the documented behavior
+  - [x] Provider failure never corrupts soul, memory or state
+  - [x] Without valid consent, no request is ever sent to the fallback provider
+  - [x] Fallback calls count against the same agent budget
+- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back, and budget denial blocks provider calls.
+- **Status:** `IN REVIEW`
 
 ---
 

@@ -214,9 +214,17 @@ impl Store {
 
     /// Returns the soul with this ID, if any.
     pub async fn get_soul(&self, id: AgentId) -> Result<Option<Soul>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::get_soul_on(&mut conn, id).await
+    }
+
+    pub(crate) async fn get_soul_on(
+        conn: &mut SqliteConnection,
+        id: AgentId,
+    ) -> Result<Option<Soul>, StoreError> {
         let row = sqlx::query("SELECT data FROM souls WHERE agent_id = ?")
             .bind(id.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(conn)
             .await?;
         match row {
             Some(row) => Ok(Some(serde_json::from_str(row.try_get::<&str, _>("data")?)?)),
@@ -249,6 +257,14 @@ impl Store {
         conn: &mut SqliteConnection,
         soul: &Soul,
     ) -> Result<Soul, StoreError> {
+        Self::update_soul_on_at(conn, soul, OffsetDateTime::now_utc()).await
+    }
+
+    pub(crate) async fn update_soul_on_at(
+        conn: &mut SqliteConnection,
+        soul: &Soul,
+        updated_at: OffsetDateTime,
+    ) -> Result<Soul, StoreError> {
         soul.validate()?;
         let id = soul.identity.agent_id;
         if latest_state(conn, id).await? == Some(AgentState::Retired) {
@@ -277,7 +293,7 @@ impl Store {
 
         let mut next = soul.clone();
         next.meta.soul_version = found + 1;
-        next.meta.updated_at = OffsetDateTime::now_utc();
+        next.meta.updated_at = updated_at;
         let result = sqlx::query(
             "UPDATE souls SET name = ?, soul_version = ?, data = ?, updated_at = ?
              WHERE agent_id = ? AND soul_version = ?",
@@ -296,6 +312,12 @@ impl Store {
                 expected: found,
                 found: found + 1,
             });
+        }
+        if stored.meta.mind.fallback != next.meta.mind.fallback {
+            sqlx::query("DELETE FROM fallback_consents WHERE agent_id = ?")
+                .bind(id.to_string())
+                .execute(conn)
+                .await?;
         }
         Ok(next)
     }

@@ -6,7 +6,8 @@ use time::OffsetDateTime;
 
 use crate::identity::{IdentityError, SecretStore, load_secret_key, verify_identity};
 use crate::lifecycle::{
-    AgentState, LifecycleError, TransitionReason, clear_birth_intent, current_state, record_event,
+    AgentState, LifecycleError, TransitionReason, budget_reset_due_on, clear_birth_intent,
+    current_state, record_event,
 };
 use crate::{RuntimeConfig, Store, StoreError};
 
@@ -198,6 +199,7 @@ async fn load_agent(
     let verified = verify_identity(keychain, id, &soul.identity.public_key);
     agent.soul = Some(soul);
     verified?;
+    let now = OffsetDateTime::now_utc();
     let next = match state {
         AgentState::Awake if !config.resume_awake_on_startup => {
             Some((AgentState::Asleep, TransitionReason::AppClosed))
@@ -207,17 +209,15 @@ async fn load_agent(
         {
             Some((AgentState::Awake, TransitionReason::AppStarted))
         }
+        AgentState::Paused
+            if config.resume_awake_on_startup && budget_reset_due_on(conn, id, now).await? =>
+        {
+            Some((AgentState::Awake, TransitionReason::BudgetReset))
+        }
         _ => None,
     };
     if let Some((next, reason)) = next {
-        record_event(
-            conn,
-            Some(id),
-            next,
-            OffsetDateTime::now_utc(),
-            reason.as_str(),
-        )
-        .await?;
+        record_event(conn, Some(id), next, now, reason.as_str()).await?;
         agent.state = Some(next);
     }
     Ok(())

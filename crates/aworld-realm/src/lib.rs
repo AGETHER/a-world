@@ -4,6 +4,12 @@
 //! locations, presence, the realm clock and action validation. This crate is pure: no I/O,
 //! no async runtime. The same rules run in the server and in the desktop offline sandbox.
 
+mod action;
+mod event;
+
+pub use action::{Action, ActionValidationError, MAX_ACTION_TEXT_CHARS};
+pub use event::RealmEvent;
+
 #[cfg(test)]
 mod tests {
     #[test]
