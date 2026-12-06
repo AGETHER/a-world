@@ -16,8 +16,9 @@ pub use provider::{
     TokenUsage,
 };
 pub use providers::{
-    AnthropicProvider, ApiKey, ApiKeyResolver, DEFAULT_TIMEOUT, OpenAiCompatibleProvider,
-    ProviderInitError, build_provider, build_provider_with_resolver,
+    AnthropicProvider, ApiKey, ApiKeyResolver, ConnectionTestError, DEFAULT_LOCAL_TIMEOUT,
+    DEFAULT_TIMEOUT, LocalModelPreset, OpenAiCompatibleProvider, ProviderInitError, build_provider,
+    build_provider_with_resolver,
 };
 
 #[cfg(test)]

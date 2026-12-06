@@ -1,13 +1,13 @@
-//! Opt-in live API integration tests for real OpenAI-compatible and Anthropic endpoints (MVP-15).
+//! Opt-in live API integration tests for OpenAI-compatible, Anthropic, and Ollama endpoints.
 //!
-//! These tests skip immediately without making any network calls unless `AWORLD_TEST_OPENAI_KEY`
-//! or `AWORLD_TEST_ANTHROPIC_KEY` is set in the environment.
+//! These tests skip immediately without making any network calls unless the corresponding
+//! variable is set: `AWORLD_TEST_OPENAI_KEY`, `AWORLD_TEST_ANTHROPIC_KEY`, or `AWORLD_TEST_OLLAMA_URL`.
 
 use std::env;
 
 use aworld_mind::{
-    AnthropicProvider, ApiKey, CompletionRequest, DEFAULT_TIMEOUT, LlmProvider, Message,
-    OpenAiCompatibleProvider,
+    AnthropicProvider, ApiKey, CompletionRequest, DEFAULT_LOCAL_TIMEOUT, DEFAULT_TIMEOUT,
+    LlmProvider, LocalModelPreset, Message, OpenAiCompatibleProvider,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -88,5 +88,38 @@ async fn live_anthropic_complete_opt_in() -> TestResult {
         .await?;
     assert!(!completion.text.trim().is_empty());
     assert!(completion.usage.total_tokens() > 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_ollama_lists_models_and_runs_chat_and_embeddings_opt_in() -> TestResult {
+    let Some(base_url) = non_empty_env("AWORLD_TEST_OLLAMA_URL") else {
+        return Ok(());
+    };
+    let chat_model =
+        non_empty_env("AWORLD_TEST_OLLAMA_CHAT_MODEL").unwrap_or_else(|| "llama3.2:1b".to_owned());
+    let embedding_model = non_empty_env("AWORLD_TEST_OLLAMA_EMBED_MODEL")
+        .unwrap_or_else(|| "nomic-embed-text:latest".to_owned());
+    let mut config = LocalModelPreset::Ollama.config(Some(chat_model), Some(embedding_model));
+    config.base_url = base_url;
+    let provider = OpenAiCompatibleProvider::from_config(&config, None, DEFAULT_LOCAL_TIMEOUT)?;
+
+    let models = provider.test_connection().await?;
+    assert!(models.len() >= 2);
+    let completion = provider
+        .complete(CompletionRequest {
+            messages: vec![Message::user("Say hello in one sentence.")],
+            max_tokens: 32,
+            temperature: Some(0.0),
+            json_output: false,
+        })
+        .await?;
+    assert!(!completion.text.trim().is_empty());
+
+    let embeddings = provider
+        .embed(&["A-WORLD local embedding check".to_owned()])
+        .await?;
+    assert_eq!(embeddings.len(), 1);
+    assert!(!embeddings[0].is_empty());
     Ok(())
 }

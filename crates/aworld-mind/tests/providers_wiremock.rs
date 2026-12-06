@@ -6,9 +6,10 @@
 use std::{net::TcpListener, time::Duration};
 
 use aworld_mind::{
-    AgentProviderConfig, AnthropicProvider, ApiKey, Completion, CompletionRequest, LlmProvider,
-    Message, MockProvider, OpenAiCompatibleProvider, ProviderConfig, ProviderError,
-    ProviderInitError, ProviderKind, TokenUsage, build_provider,
+    AgentProviderConfig, AnthropicProvider, ApiKey, Completion, CompletionRequest,
+    ConnectionTestError, DEFAULT_LOCAL_TIMEOUT, LlmProvider, LocalModelPreset, Message,
+    MockProvider, OpenAiCompatibleProvider, ProviderConfig, ProviderError, ProviderInitError,
+    ProviderKind, TokenUsage, build_provider,
 };
 use serde_json::json;
 use wiremock::{
@@ -35,6 +36,130 @@ fn closed_local_base_url() -> Result<String, std::io::Error> {
     let port = listener.local_addr()?.port();
     drop(listener);
     Ok(format!("http://127.0.0.1:{port}"))
+}
+
+// --- Local connection tests ---
+
+#[test]
+fn local_presets_configure_loopback_without_keys() {
+    for (preset, url) in [
+        (LocalModelPreset::Ollama, "http://localhost:11434/v1"),
+        (LocalModelPreset::LlamaCpp, "http://localhost:8080/v1"),
+        (LocalModelPreset::LmStudio, "http://localhost:1234/v1"),
+    ] {
+        let config = preset.config(Some("chat".to_owned()), Some("embed".to_owned()));
+        assert_eq!(config.kind, ProviderKind::OpenAiCompatible);
+        assert_eq!(config.base_url, url);
+        assert_eq!(config.keychain_id, None);
+        assert!(preset.build(config.chat_model.clone(), None, None).is_ok());
+        assert!(matches!(
+            preset.build(config.chat_model, None, Some(Duration::ZERO)),
+            Err(ProviderInitError::InvalidConfig(err)) if err.field == "timeout"
+        ));
+    }
+}
+
+fn local_provider(base_url: String) -> Result<OpenAiCompatibleProvider, ProviderInitError> {
+    let mut config = LocalModelPreset::Ollama
+        .config(Some("chat:test".to_owned()), Some("embed:test".to_owned()));
+    config.base_url = base_url;
+    OpenAiCompatibleProvider::from_config(&config, None, DEFAULT_LOCAL_TIMEOUT)
+}
+
+#[tokio::test]
+async fn local_connection_lists_models_and_supports_inference_without_auth() -> TestResult {
+    let server = MockServer::start().await;
+    for (verb, endpoint, response) in [
+        (
+            "GET",
+            "/v1/models",
+            json!({"data": [{"id": "chat:test"}, {"id": "embed:test"}, {"id": "other"}]}),
+        ),
+        (
+            "POST",
+            "/v1/chat/completions",
+            json!({"choices": [{"message": {"content": "Hello"}}]}),
+        ),
+        (
+            "POST",
+            "/v1/embeddings",
+            json!({"data": [{"index": 0, "embedding": [0.1, 0.2]}]}),
+        ),
+    ] {
+        Mock::given(method(verb))
+            .and(path(endpoint))
+            .and(|request: &wiremock::Request| !request.headers.contains_key("authorization"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let provider = local_provider(format!("{}/v1/", server.uri()))?;
+    assert_eq!(
+        provider.test_connection().await?,
+        ["chat:test", "embed:test", "other"]
+    );
+    assert_eq!(
+        provider.complete(sample_chat_request(false)).await?.text,
+        "Hello"
+    );
+    assert_eq!(
+        provider.embed(&["Ping".to_owned()]).await?,
+        [vec![0.1, 0.2]]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_connection_reports_missing_configured_model() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "chat:test"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = local_provider(format!("{}/v1", server.uri()))?;
+    assert_eq!(
+        provider.test_connection().await,
+        Err(ConnectionTestError::ModelNotPulled {
+            model: "embed:test".to_owned()
+        })
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_connection_reports_refusal_on_closed_port() -> TestResult {
+    let provider = local_provider(format!("{}/v1", closed_local_base_url()?))?;
+    assert_eq!(
+        provider.test_connection().await,
+        Err(ConnectionTestError::ServerNotRunning)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn local_connection_keeps_http_failures_distinct_from_refusal_and_missing_models()
+-> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = local_provider(format!("{}/v1", server.uri()))?;
+    assert_eq!(
+        provider.test_connection().await,
+        Err(ConnectionTestError::Provider(ProviderError::Unavailable))
+    );
+    Ok(())
 }
 
 // --- OpenAI-compatible tests ---
