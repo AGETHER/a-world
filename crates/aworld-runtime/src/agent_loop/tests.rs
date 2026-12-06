@@ -1766,3 +1766,70 @@ async fn deleting_memory_scrubs_referencing_and_nonreferencing_trace_text() {
         }
     }
 }
+
+#[tokio::test]
+async fn failed_reflection_backs_off_across_loop_restarts_and_traces_usage() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let id = soul.identity.agent_id;
+    for _ in 0..12 {
+        review_episode(&store, id, at, "<".repeat(1_000), 10).await;
+    }
+    let config = AgentLoopConfig {
+        reflection_importance_threshold: 1,
+        ..Default::default()
+    };
+    let clock = FixedClock::new(at);
+    let chat = Arc::new(MockProvider::with_completions([
+        Ok(completion("bad", 21, 7, 3)),
+        Ok(completion("bad", 32, 8, 4)),
+    ]));
+    let new_loop = || {
+        AgentLoop::with_clock(
+            id,
+            store.clone(),
+            chat.clone(),
+            Arc::new(MockProvider::default()),
+            Arc::new(InMemoryActionSink::new()),
+            config.clone(),
+            clock.clone(),
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        new_loop().maybe_reflect().await.unwrap(),
+        ReflectionOutcome::Failed { .. }
+    ));
+    let requests = chat.completion_requests();
+    assert_eq!(requests.len(), 1);
+    assert!(estimate_tokens(&format_prompt_for_trace(&requests[0])) <= config.max_context_tokens);
+    assert!(matches!(
+        new_loop().maybe_reflect().await.unwrap(),
+        ReflectionOutcome::NotDue { .. }
+    ));
+    assert_eq!(chat.completion_requests().len(), 1);
+    let traces = store.traces().list_traces(id).await.unwrap();
+    assert_eq!(traces.len(), 1);
+    assert!(traces[0].result.is_failed());
+    assert_eq!(
+        traces[0].tokens,
+        TokenUsage {
+            input_tokens: 21,
+            output_tokens: 7
+        }
+    );
+    let usage = store
+        .budgets()
+        .usage_summary_at(id, &config.budgets(), None, at)
+        .await
+        .unwrap();
+    assert_eq!(usage.tokens_today.input_tokens, 21);
+    assert_eq!(usage.steps_today, 0);
+    assert_eq!(usage.last_step_tokens, None);
+    clock.advance(config.reflection_interval);
+    assert!(matches!(
+        new_loop().maybe_reflect().await.unwrap(),
+        ReflectionOutcome::Failed { .. }
+    ));
+    assert_eq!(chat.completion_requests().len(), 2);
+}

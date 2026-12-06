@@ -101,9 +101,6 @@ pub const DEFAULT_MAX_REFLECTION_EPISODES: usize = 50;
 
 const MAX_PROMPT_INCOMING_LINES: usize = 64;
 
-// Temporary allowance for reflection requests.
-const PROMPT_FRAMING_RESERVE_TOKENS: u32 = 250;
-
 /// A direct message delivered to the agent since the last step (A-LINK, MVP-22).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IncomingMessage {
@@ -1387,25 +1384,27 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 },
             };
 
-            let selected = select_reflection_episodes(
-                &new_episodes,
-                self.config.max_reflection_episodes,
-                self.config.max_context_tokens,
-            );
-            let episode_texts: Vec<&str> = selected.iter().map(|e| e.content.as_str()).collect();
-            let request = build_reflection_request(
-                &episode_texts,
-                self.config
-                    .max_reflection_output_tokens
-                    .min(self.config.max_output_tokens),
-            );
-            if estimate_tokens(&format_prompt_for_trace(&request)) > self.config.max_context_tokens
+            if self
+                .store
+                .traces()
+                .last_failed_reflection_at(self.agent_id)
+                .await?
+                .is_some_and(|at| now - at < self.config.reflection_interval)
             {
-                return Ok(ReflectionOutcome::Failed {
-                    reason: "reflection prompt exceeds the context budget".to_owned(),
-                    provider_error: None,
+                return Ok(ReflectionOutcome::NotDue {
+                    pending_importance,
+                    pending_episodes: new_episodes.len(),
                 });
             }
+
+            let Some((selected, request)) = select_reflection_episodes(&new_episodes, &self.config)
+            else {
+                return Ok(ReflectionOutcome::Failed {
+                    reason: "no reflection episode fits the context budget".to_owned(),
+                    provider_error: None,
+                });
+            };
+            let rendered = format_prompt_for_trace(&request);
 
             let mut chat = ChatRun::new(self.fallback_session);
             let label = self
@@ -1443,6 +1442,28 @@ impl<C: Clock + Clone> AgentLoop<C> {
             let texts = match parse_reflections(&completion.text) {
                 Ok(parsed) => parsed,
                 Err(err) => {
+                    let traces = self.store.traces();
+                    traces
+                        .insert_trace(
+                            &StepTrace {
+                                agent_id: self.agent_id,
+                                step_id: traces.next_step_id(self.agent_id).await?,
+                                tick: 0,
+                                perception: "{}".to_owned(),
+                                recalled_ids: selected.iter().map(|ep| ep.id).collect(),
+                                prompt_hash: sha256_hex(&rendered),
+                                prompt: Some(rendered),
+                                raw_output: Some(completion.text),
+                                action: Action::Wait,
+                                result: StepResult::ReflectionParseFailed,
+                                tokens: completion.usage,
+                                latency_ms: duration_to_ms(completion.latency),
+                                provider: chat.provider,
+                                created_at: self.clock.now(),
+                            },
+                            self.config.max_prompt_history,
+                        )
+                        .await?;
                     self.fallback_session = chat.session;
                     return Ok(ReflectionOutcome::Failed {
                         reason: err.to_string(),
@@ -1479,7 +1500,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
             };
 
             let source_ids: Vec<MemoryId> = selected.iter().map(|e| e.id).collect();
-            let subjects = collect_unique_subjects(&selected);
+            let subjects = collect_unique_subjects(selected);
             let reflection_importance = selected
                 .iter()
                 .map(|e| e.importance)
@@ -1881,28 +1902,26 @@ fn had_conversation(
 
 fn select_reflection_episodes<'a>(
     episodes: &'a [Memory],
-    max_episodes: usize,
-    max_context_tokens: u32,
-) -> Vec<&'a Memory> {
-    let start = episodes.len().saturating_sub(max_episodes);
-    let mut slice: Vec<&'a Memory> = episodes[start..].iter().collect();
-    let budget = max_context_tokens
-        .saturating_sub(PROMPT_FRAMING_RESERVE_TOKENS)
-        .max(64);
-    while slice.len() > 1 {
-        let tokens: u32 = slice
-            .iter()
-            .map(|ep| estimate_tokens(&ep.content))
-            .fold(0_u32, u32::saturating_add);
-        if tokens <= budget {
-            break;
+    config: &AgentLoopConfig,
+) -> Option<(&'a [Memory], CompletionRequest)> {
+    let first = episodes
+        .len()
+        .saturating_sub(config.max_reflection_episodes);
+    let max_output = config
+        .max_reflection_output_tokens
+        .min(config.max_output_tokens);
+    for start in first..episodes.len() {
+        let selected = &episodes[start..];
+        let texts: Vec<_> = selected.iter().map(|ep| ep.content.as_str()).collect();
+        let request = build_reflection_request(&texts, max_output);
+        if estimate_tokens(&format_prompt_for_trace(&request)) <= config.max_context_tokens {
+            return Some((selected, request));
         }
-        slice.remove(0);
     }
-    slice
+    None
 }
 
-fn collect_unique_subjects(episodes: &[&Memory]) -> Vec<PublicKey> {
+fn collect_unique_subjects(episodes: &[Memory]) -> Vec<PublicKey> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
     for ep in episodes {
