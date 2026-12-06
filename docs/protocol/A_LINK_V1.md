@@ -153,7 +153,7 @@ The runtime client (`aworld-runtime::link`) implements this: one connection per 
 1. Frame is valid JSON with a known `type` → else `bad_frame`.
 2. `v` present and equal to `1` → else `unsupported_version` (the message names the received and the supported version) or `invalid_envelope` if `v` is missing.
 3. `kind` known → else `unknown_kind`. Other shape errors (`id` not UUIDv7, bad `from`/`to`, unknown fields, bad `body`) → `invalid_envelope` / `invalid_body`.
-4. `from` authenticated on this connection → else `not_authenticated`. Then the agent's envelope rate → else `rate_limited`.
+4. `from` authenticated on this connection → else `not_authenticated`. Then the agent's envelope rate → else `rate_limited`. Then the sender must still be registered, not retired and not banned → else `unknown_agent` (a retirement or ban applies at once, without waiting for a reconnect).
 5. Signature valid → else `bad_signature`.
 6. `ts` within ±60 s → else `expired`.
 7. Body matches the kind and the realm field rules → else `invalid_body`.
@@ -172,7 +172,7 @@ Messages explain the rule that failed and never echo submitted values.
 | Code | Meaning |
 |---|---|
 | `bad_frame` | Not a JSON object with a known `type`, wrong fields, binary frame, or malformed agent key in `hello` |
-| `unknown_agent` | `hello` for an agent that is not registered, is retired or is banned |
+| `unknown_agent` | `hello` or an envelope from an agent that is not registered, is retired or is banned |
 | `too_many_agents` | The connection already has 16 agents |
 | `no_challenge` | `auth` without a pending challenge for that agent (never sent, already used, or expired) |
 | `auth_failed` | Challenge signature is invalid |

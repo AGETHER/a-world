@@ -851,3 +851,23 @@ async fn gateway_reports_presence_changes() {
         Some(PresenceSignal::Disconnected(ada.public_key()))
     );
 }
+
+#[tokio::test]
+async fn retired_or_banned_sender_is_cut_off_without_reconnecting() {
+    let ada = key(1);
+    let mut h = start(&[&ada]).await;
+    let mut client = connect(h.addr).await;
+    authenticate(&mut client, &ada).await;
+    let first = say(&ada, "still here", now());
+    assert_eq!(
+        send(&mut client, frame(&first)).await,
+        ServerFrame::Ack { id: first.id }
+    );
+    assert!(h.accepted.recv().await.is_some());
+
+    // The registry retires (or bans) Ada while her connection stays open.
+    h.store.active.lock().unwrap().remove(&ada.public_key().0);
+    let reply = send(&mut client, frame(&say(&ada, "and now?", now()))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::UnknownAgent));
+    assert!(h.accepted.try_recv().is_err());
+}
