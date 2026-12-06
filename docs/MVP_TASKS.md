@@ -272,18 +272,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Select a small, relevant memory set for each step instead of sending history to the LLM ([PROJECT_RULES §6](../PROJECT_RULES.md#6-memory-management)).
 - **Dependencies:** MVP-08, MVP-09, MVP-10
 - **Tasks:**
-  - [ ] Scoring `w_r·recency + w_i·importance + w_v·cosine` with spec defaults; weights configurable
-  - [ ] Retrieval takes a query embedding as input (caller computes it) — no provider dependency
-  - [ ] Top-k (default 8) plus relationship memories for agents currently present
-  - [ ] Exclude low-importance, never-accessed episodes older than 30 days from candidates
-  - [ ] Context builder: persona + goals + drives + memories + perception within a token budget (default 8,000 context), dropping lowest-scored memories first
-  - [ ] Update `last_accessed_at` for retrieved memories
+  - [x] Scoring `w_r·recency + w_i·importance + w_v·cosine` with spec defaults; weights configurable
+  - [x] Retrieval takes a query embedding as input (caller computes it) — no provider dependency
+  - [x] Top-k (default 8) plus relationship memories for agents currently present
+  - [x] Exclude low-importance, never-accessed episodes older than 30 days from candidates
+  - [x] Context builder: persona + goals + drives + memories + perception within a token budget (default 8,000 context), dropping lowest-scored memories first
+  - [x] Update `last_accessed_at` for retrieved memories
 - **Acceptance criteria:**
-  - [ ] Context never exceeds the configured budget
-  - [ ] Retrieval over 10,000 memories completes in < 100 ms
-  - [ ] Deleted memories never appear in context
+  - [x] Context never exceeds the configured budget
+  - [x] Retrieval over 10,000 memories completes in < 100 ms
+  - [x] Deleted memories never appear in context
 - **Test / verification:** Unit tests with fixed embeddings asserting ranking order; budget tests; deletion test; benchmark for 10k memories.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-12 · Agent lifecycle and state management
 - **ID:** MVP-12

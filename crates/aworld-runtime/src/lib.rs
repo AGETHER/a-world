@@ -5,20 +5,34 @@
 //! retrieval) and the A-LINK client. It renders no UI.
 
 pub mod config;
+pub mod context;
 pub mod identity;
 pub mod lifecycle;
 pub mod memory_store;
 pub mod recovery;
 pub mod reembed;
+pub mod retrieval;
 pub mod soul_transfer;
 pub mod store;
 pub mod telemetry;
 
 pub use config::{Budgets, ConfigError, RuntimeConfig};
+pub use context::{
+    AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
+    build_context_with_cache, build_context_with_persona, estimate_tokens,
+};
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use reembed::{
     BatchOutcome, EmbedError, EmbedFuture, Embedder, ReembedConfig, ReembedError, ReembedHandle,
     ReembedJob, ReembedProgress,
+};
+pub use retrieval::{
+    Clock, DEFAULT_IMPORTANCE_WEIGHT, DEFAULT_LOW_IMPORTANCE_THRESHOLD, DEFAULT_RECENCY_WEIGHT,
+    DEFAULT_RELEVANCE_WEIGHT, DEFAULT_STALE_EPISODE_MAX_AGE, DEFAULT_TOP_K, FixedClock,
+    MemoryRetriever, RECENCY_DECAY_PER_HOUR, RecallError, RetrievalConfig, RetrievalError,
+    RetrievedMemories, ScoreBreakdown, ScoredMemory, ScoringWeights, SystemClock,
+    cosine_similarity, importance_norm, is_stale_low_importance_episode, recency_score,
+    score_memory,
 };
 pub use store::{Store, StoreError};
 
