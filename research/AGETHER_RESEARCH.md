@@ -296,7 +296,7 @@ The most useful competitive signal in 2026 is **maintenance and governance state
 | Actively maintained | MCP (2026-12-03), A2A (2026-12-04), goose (2026-12-04), Google ADK (2026-12-04), OpenShell (2026-12-05), mem0 (2026-12-04), Rig (2026-12-06) |
 | Governance signals | AGNTCY and ANS under LF; AAIF with 10 projects and 300+ members; MCP mid-transition from MIT to Apache-2.0 with non-relicensed legacy contributions explicitly retained |
 
-*Analysis:* a lab choosing dependencies should prefer **actively pushed + governance-backed** projects over larger but stalled ones, and should design so that **no single dependency can strand the project** (the AutoGen→MAF migration (Microsoft publishes official migration guides for both AutoGen and Semantic Kernel) is the cautionary tale).
+*Analysis:* a lab choosing dependencies should prefer **actively pushed + governance-backed** projects over larger but stalled ones, and should design so that **no single dependency can strand the project** (the AutoGen→MAF migration is the cautionary tale — Microsoft publishes official migration guides for both AutoGen and Semantic Kernel).
 
 ---
 
