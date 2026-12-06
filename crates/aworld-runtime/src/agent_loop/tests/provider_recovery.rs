@@ -423,7 +423,7 @@ async fn fallback_retry_also_requires_a_budget_slot() {
 }
 
 #[tokio::test]
-async fn trace_write_failure_rolls_back_the_provider_pause() {
+async fn trace_write_failure_prevents_provider_pause_and_dispatch() {
     let mut h = Harness::new([Err(ProviderError::Auth)], [], [embedded()]).await;
     sqlx::query(
         "CREATE TRIGGER fail_trace BEFORE INSERT ON step_traces
@@ -443,6 +443,7 @@ async fn trace_write_failure_rolls_back_the_provider_pause() {
         h.store.agent_state(id).await.unwrap(),
         Some(AgentState::Awake)
     );
+    assert!(h.sink.actions().is_empty());
     assert_eq!(h.store.get_soul(id).await.unwrap().unwrap(), h.soul);
     assert!(h.store.traces().list_traces(id).await.unwrap().is_empty());
     assert_eq!(h.usage().await.calls_this_hour, 1);

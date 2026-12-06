@@ -1,8 +1,8 @@
 //! Per-step execution traces and prompt retention (docs/AGENT_LIFECYCLE.md §2, MVP-17).
 //!
-//! Every agent step writes a [`StepTrace`] record inside the step's `Store::begin_step`
-//! transaction. Full prompt text is kept only for the last `max_prompt_history` steps per agent
-//! (default [`DEFAULT_MAX_PROMPT_HISTORY`] = 200); older rows keep their SHA-256 `prompt_hash`
+//! Steps that dispatch an action commit a [`StepTrace`] intent before dispatch and
+//! finalize its result afterwards. Full prompt text is kept only for the last
+//! `max_prompt_history` steps per agent (default [`DEFAULT_MAX_PROMPT_HISTORY`] = 200); older rows keep their SHA-256 `prompt_hash`
 //! while their `prompt` column is cleared to `NULL` (and zeroed on disk under SQLite's
 //! `PRAGMA secure_delete = ON`).
 
@@ -30,6 +30,16 @@ pub const DEFAULT_MAX_PROMPT_HISTORY: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StepResult {
+    /// Intent committed before dispatch; the outcome is not recorded. A row left in this state
+    /// (crash, cancelled step or failed final write) means the action may or may not have
+    /// reached the realm. Startup recovery keeps it and never dispatches it again.
+    DispatchPending,
+    /// The agent left `Awake` while the step was running, so the step stopped without
+    /// dispatching. [`StepTrace::action`] holds the action that was withheld.
+    Aborted {
+        /// Lifecycle state found right before dispatch or before recording the stop.
+        state: String,
+    },
     /// Skip rule fired: nothing new was perceived and no goal was due (0 LLM / embed calls).
     Skipped,
     /// Action was accepted by the [`crate::ActionSink`] / realm.
@@ -379,6 +389,27 @@ impl TraceStore {
         .map_err(|err| map_fk_error(err, trace.agent_id))?;
 
         Self::prune_prompts_on(tx, trace.agent_id, max_prompt_history).await?;
+        Ok(())
+    }
+
+    /// Replaces the [`StepResult::DispatchPending`] result of a committed intent.
+    pub(crate) async fn finish_dispatch_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        trace: &StepTrace,
+    ) -> Result<(), TraceStoreError> {
+        let result = sqlx::query(
+            "UPDATE step_traces SET result = ?
+             WHERE agent_id = ? AND step_id = ?
+               AND json_extract(result, '$.status') = 'dispatch_pending'",
+        )
+        .bind(serde_json::to_string(&trace.result)?)
+        .bind(trace.agent_id.to_string())
+        .bind(u64_to_i64("trace.step_id", trace.step_id)?)
+        .execute(&mut **tx)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound.into());
+        }
         Ok(())
     }
 

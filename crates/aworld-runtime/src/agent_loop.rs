@@ -19,17 +19,30 @@
 //! # Step persistence boundary
 //!
 //! All LLM calls, embedding calls, and [`ActionSink::dispatch`] I/O run outside SQLite write
-//! transactions. Local writes (memory access timestamps, new episode memory, relationship
-//! upserts, drive/goal updates on the soul, and step trace + prompt pruning) commit atomically
-//! inside one [`Store::begin_step`] transaction. In-memory loop state (idle-tick counter and
-//! visited locations) is updated only after commit succeeds.
+//! transactions. A step that dispatches uses two transactions:
+//!
+//! 1. **Intent**, right before dispatch: re-read the lifecycle state. If the agent is still
+//!    `Awake`, commit the trace as [`StepResult::DispatchPending`] together with step usage,
+//!    memory access timestamps and prompt pruning. Otherwise commit the trace as
+//!    [`StepResult::Aborted`] and do not dispatch. A state change after this commit does not
+//!    recall the action.
+//! 2. **Result**, after dispatch: finalize the trace and write the episode, relationships, and
+//!    drive/goal updates (or the provider pause) atomically.
+//!
+//! The result transaction applies only loop-owned changes to a soul read under its write lock:
+//! drive events as deltas, and a goal progress note only if that goal is unchanged since the
+//! step began. Concurrent owner edits are therefore kept. A user pause or sleep during dispatch
+//! still records the executed action; a retired (read-only) agent only gets its trace
+//! finalized. In-memory loop state (idle-tick counter and visited locations) is updated only
+//! after commit succeeds.
 //!
 //! # Failure handling
 //!
 //! Model parsing/validation failures trigger at most **one** corrective retry via
 //! [`aworld_mind::think::build_retry_request`], then fall back to [`Action::Wait`]. Provider
 //! errors during recall or think trigger bounded retries and optional consented chat fallback.
-//! If recovery fails, the loop dispatches [`Action::Wait`] and commits the failure trace and pause.
+//! If recovery fails, the loop dispatches [`Action::Wait`] under the same two transactions and
+//! commits the failure trace result and pause together.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -62,7 +75,7 @@ use crate::context::{
     AgentContext, ContextBudget, ContextError, build_context_with_persona, estimate_tokens,
 };
 use crate::lifecycle::{
-    AgentState, LifecycleError, record_budget_pause_on, record_provider_pause_on,
+    AgentState, LifecycleError, current_state, record_budget_pause_on, record_provider_pause_on,
 };
 use crate::memory_store::{MemoryStore, MemoryStoreError};
 use crate::retrieval::{Clock, MemoryRetriever, RetrievalConfig, RetrievalError, SystemClock};
@@ -700,9 +713,10 @@ pub struct StepOutcome {
     pub skipped: bool,
     /// Private thought returned by the model, if any.
     pub thought: Option<String>,
-    /// Final action for this step. A budget-blocked reasoning step reports `Wait`.
+    /// Final action for this step. A budget-blocked or aborted step reports `Wait`.
     pub action: Action,
-    /// Dispatch outcome, or a local rejection when the budget stops the step before dispatch.
+    /// Dispatch outcome, or a local rejection when the step stops before dispatch (exhausted
+    /// budget, embedding mismatch, or the agent leaving `Awake`).
     pub action_outcome: ActionOutcome,
     /// Persisted step trace record (always present for every executed step).
     pub trace: StepTrace,
@@ -895,7 +909,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
     /// or realm action rejections; all such conditions produce [`Action::Wait`] (or the rejected
     /// outcome) and a persisted [`StepTrace`].
     pub async fn step(&mut self, input: StepInput) -> Result<StepOutcome, LoopError> {
-        let mut soul = self
+        let soul = self
             .store
             .get_soul(self.agent_id)
             .await?
@@ -940,15 +954,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
             // SKIP RULE: nothing new perceived and no goal is due -> Wait with 0 LLM & 0 embed calls.
             if !perception.has_new_observations() && !perception.goal_due {
                 tracing::debug!(tick = input.tick, "skip rule fired; taking wait with zero LLM calls");
-                let action_outcome = self
-                    .dispatch_action(input.tick, Action::Wait)
-                    .await;
-                let alone = other_present.is_empty();
-                soul.motivation
-                    .drives
-                    .apply(DriveEvent::Tick { alone, active: false });
-
-                let trace = StepTrace {
+                let mut trace = StepTrace {
                     agent_id: self.agent_id,
                     step_id,
                     tick: input.tick,
@@ -965,10 +971,26 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     created_at: now,
                 };
 
-                let mut tx = self.store.begin_step(self.agent_id).await?;
-                Store::update_soul_on_at(&mut tx, &soul, now).await?;
-                TraceStore::insert_trace_on(&mut tx, &trace, self.config.max_prompt_history)
-                    .await?;
+                if !self.commit_dispatch_intent(&mut trace, 0).await? {
+                    return Ok(StepOutcome {
+                        skipped: true,
+                        ..aborted_outcome(trace, 0, 0)
+                    });
+                }
+                let action_outcome = self.dispatch_action(input.tick, Action::Wait).await;
+
+                trace.result = StepResult::Skipped;
+                let mut tx = self.begin_write().await?;
+                if current_state(&mut tx, self.agent_id).await? != Some(AgentState::Retired) {
+                    let mut latest = Store::get_soul_on(&mut tx, self.agent_id).await?
+                        .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+                    latest.motivation.drives.apply(DriveEvent::Tick {
+                        alone: other_present.is_empty(),
+                        active: false,
+                    });
+                    Store::update_soul_on_at(&mut tx, &latest, self.clock.now()).await?;
+                }
+                TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
                 tx.commit().await.map_err(StoreError::from)?;
 
                 // Publish in-memory updates only after commit.
@@ -1060,11 +1082,19 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     let reason = "embedding_dimension_mismatch";
                     trace.result = StepResult::EmbeddingDimensionMismatch { expected, found };
                     embedding_label.clone_into(&mut trace.provider);
-                    let mut tx = self.store.begin_step(self.agent_id).await?;
-                    record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), reason).await?;
+                    let mut tx = self.begin_write().await?;
+                    let state = self.state_on(&mut tx).await?;
+                    if state == AgentState::Awake {
+                        record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), reason).await?;
+                    } else {
+                        trace.result = aborted_result(state);
+                    }
                     self.persist_step_trace(&mut tx, &trace, 0).await?;
                     tx.commit().await.map_err(StoreError::from)?;
                     self.fallback_session = None;
+                    if state != AgentState::Awake {
+                        return Ok(aborted_outcome(trace, 0, embed_calls));
+                    }
                     return Ok(StepOutcome {
                         step_id,
                         tick: input.tick,
@@ -1187,6 +1217,14 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     return Ok(outcome);
                 }
             };
+            trace.action = chosen_action.clone();
+            if !self.commit_dispatch_intent(&mut trace, chat.calls).await? {
+                self.fallback_session = chat.session;
+                return Ok(StepOutcome {
+                    thought,
+                    ..aborted_outcome(trace, chat.calls, embed_calls)
+                });
+            }
             let action_outcome = self
                 .dispatch_action(input.tick, chosen_action.clone())
                 .await;
@@ -1216,50 +1254,6 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             };
 
-            // 5. REMEMBER (compute updates outside TX, commit atomically inside Store::begin_step)
-            let alone = other_present.is_empty();
-            let active = !matches!(chosen_action, Action::Wait)
-                && matches!(action_outcome, ActionOutcome::Accepted { .. });
-            soul.motivation
-                .drives
-                .apply(DriveEvent::Tick { alone, active });
-
-            if had_conversation(&soul.identity.public_key, &perception, &chosen_action, &action_outcome) {
-                soul.motivation.drives.apply(DriveEvent::Conversation);
-            }
-
-            let moved_to_new_place = match (&chosen_action, &action_outcome) {
-                (Action::Move { location }, ActionOutcome::Accepted { .. })
-                    if location != &input.location && !self.visited_locations.contains(location) =>
-                {
-                    soul.motivation.drives.apply(DriveEvent::NewPlace);
-                    Some(location.clone())
-                }
-                _ => None,
-            };
-
-            let goal_updates = self.goal_progress_updater.compute_updates(
-                &soul,
-                &perception,
-                thought.as_deref(),
-                &chosen_action,
-                &action_outcome,
-            );
-            let mut applied_goal_progress = false;
-            for update in goal_updates {
-                let clamped = truncate_chars(&update.progress_note, soul_limits::PROGRESS_NOTE);
-                match soul.motivation.set_progress_note(update.goal_id, &clamped) {
-                    Ok(()) => applied_goal_progress = true,
-                    Err(err) => {
-                        tracing::warn!(
-                            goal_id = %update.goal_id,
-                            error = %err,
-                            "ignoring invalid goal progress update"
-                        );
-                    }
-                }
-            }
-
             let peers = involved_peers(&soul.identity.public_key, &perception, &chosen_action);
             let existing_relationships = if peers.is_empty() {
                 Vec::new()
@@ -1281,6 +1275,60 @@ impl<C: Clock + Clone> AgentLoop<C> {
             };
             let relationship_updates = self.relationship_updater.compute_updates(&rel_ctx);
 
+            // 5. REMEMBER. Apply step updates to the latest soul under the write lock.
+            let mut tx = self.begin_write().await?;
+            let state = self.state_on(&mut tx).await?;
+            let mut latest = Store::get_soul_on(&mut tx, self.agent_id).await?
+                .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+            let alone = other_present.is_empty();
+            let active = !matches!(chosen_action, Action::Wait)
+                && matches!(action_outcome, ActionOutcome::Accepted { .. });
+            latest.motivation
+                .drives
+                .apply(DriveEvent::Tick { alone, active });
+
+            if had_conversation(&soul.identity.public_key, &perception, &chosen_action, &action_outcome) {
+                latest.motivation.drives.apply(DriveEvent::Conversation);
+            }
+
+            let moved_to_new_place = match (&chosen_action, &action_outcome) {
+                (Action::Move { location }, ActionOutcome::Accepted { .. })
+                    if location != &input.location && !self.visited_locations.contains(location) =>
+                {
+                    latest.motivation.drives.apply(DriveEvent::NewPlace);
+                    Some(location.clone())
+                }
+                _ => None,
+            };
+
+            let goal_updates = self.goal_progress_updater.compute_updates(
+                &soul,
+                &perception,
+                thought.as_deref(),
+                &chosen_action,
+                &action_outcome,
+            );
+            let mut applied_goal_progress = false;
+            for update in goal_updates {
+                // A goal edited during the step may no longer match the thought.
+                let original_goal = soul.motivation.goals.iter().find(|g| g.id == update.goal_id);
+                let current_goal = latest.motivation.goals.iter().find(|g| g.id == update.goal_id);
+                if current_goal != original_goal {
+                    continue;
+                }
+                let clamped = truncate_chars(&update.progress_note, soul_limits::PROGRESS_NOTE);
+                match latest.motivation.set_progress_note(update.goal_id, &clamped) {
+                    Ok(()) => applied_goal_progress = true,
+                    Err(err) => {
+                        tracing::warn!(
+                            goal_id = %update.goal_id,
+                            error = %err,
+                            "ignoring invalid goal progress update"
+                        );
+                    }
+                }
+            }
+
             let episode_content = format_episode_content(&perception, &chosen_action, Some(&action_outcome));
             let episode_importance = fallback_importance(&chosen_action, applied_goal_progress);
             let episode = Memory {
@@ -1295,16 +1343,17 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 subjects: peers,
                 source_ids: Vec::new(),
             };
-            let episode_id = episode.id;
-
-            trace.action = chosen_action.clone();
-            let mut tx = self.store.begin_step(self.agent_id).await?;
-            MemoryStore::insert_memory_on(&mut tx, &episode).await?;
-            for rel in &relationship_updates {
-                MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
-            }
-            Store::update_soul_on_at(&mut tx, &soul, now).await?;
-            self.persist_step_trace(&mut tx, &trace, chat.calls).await?;
+            let episode_id = if state == AgentState::Retired {
+                None
+            } else {
+                MemoryStore::insert_memory_on(&mut tx, &episode).await?;
+                for rel in &relationship_updates {
+                    MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
+                }
+                Store::update_soul_on_at(&mut tx, &latest, self.clock.now()).await?;
+                Some(episode.id)
+            };
+            TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
             tx.commit().await.map_err(StoreError::from)?;
 
             // Publish in-memory updates only after transaction commit succeeds.
@@ -1341,7 +1390,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 action: chosen_action,
                 action_outcome,
                 trace,
-                episode_id: Some(episode_id),
+                episode_id,
                 llm_calls: chat.calls,
                 embed_calls,
                 provider_error: None,
@@ -1590,6 +1639,43 @@ impl<C: Clock + Clone> AgentLoop<C> {
         })
     }
 
+    /// Starts a write transaction that, unlike [`Store::begin_step`], also accepts an agent
+    /// that has left `Awake`, so that its step can still be recorded.
+    async fn begin_write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, LoopError> {
+        Ok(self
+            .store
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StoreError::from)?)
+    }
+
+    async fn state_on(&self, conn: &mut sqlx::SqliteConnection) -> Result<AgentState, LoopError> {
+        current_state(conn, self.agent_id)
+            .await?
+            .ok_or(LoopError::AgentNotFound(self.agent_id))
+    }
+
+    /// Re-reads the lifecycle state and commits the trace before anything reaches the sink.
+    /// Returns `false`, after recording [`StepResult::Aborted`], if dispatch is not allowed.
+    async fn commit_dispatch_intent(
+        &self,
+        trace: &mut StepTrace,
+        llm_calls: u32,
+    ) -> Result<bool, LoopError> {
+        let mut tx = self.begin_write().await?;
+        let state = self.state_on(&mut tx).await?;
+        let allowed = state == AgentState::Awake;
+        trace.result = if allowed {
+            StepResult::DispatchPending
+        } else {
+            aborted_result(state)
+        };
+        self.persist_step_trace(&mut tx, trace, llm_calls).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(allowed)
+    }
+
     async fn pause_step_for_provider(
         &self,
         mut trace: StepTrace,
@@ -1597,12 +1683,21 @@ impl<C: Clock + Clone> AgentLoop<C> {
         embed_calls: u32,
         failure: ProviderFailure,
     ) -> Result<StepOutcome, LoopError> {
+        if !self.commit_dispatch_intent(&mut trace, llm_calls).await? {
+            return Ok(StepOutcome {
+                provider_error: Some(failure.error),
+                ..aborted_outcome(trace, llm_calls, embed_calls)
+            });
+        }
         let action_outcome = self.dispatch_action(trace.tick, Action::Wait).await;
         trace.result = failure.trace_result();
-        let mut tx = self.store.begin_step(self.agent_id).await?;
-        record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), &failure.reason())
-            .await?;
-        self.persist_step_trace(&mut tx, &trace, llm_calls).await?;
+        let mut tx = self.begin_write().await?;
+        // A user pause or sleep during dispatch keeps its own reason.
+        if self.state_on(&mut tx).await? == AgentState::Awake {
+            record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), &failure.reason())
+                .await?;
+        }
+        TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
         tx.commit().await.map_err(StoreError::from)?;
         Ok(StepOutcome {
             step_id: trace.step_id,
@@ -1637,15 +1732,23 @@ impl<C: Clock + Clone> AgentLoop<C> {
 
     async fn pause_step_for_budget(
         &self,
-        trace: StepTrace,
+        mut trace: StepTrace,
         llm_calls: u32,
         embed_calls: u32,
         at: OffsetDateTime,
     ) -> Result<StepOutcome, LoopError> {
-        let mut tx = self.store.begin_step(self.agent_id).await?;
-        record_budget_pause_on(&mut tx, self.agent_id, at).await?;
+        let mut tx = self.begin_write().await?;
+        let state = self.state_on(&mut tx).await?;
+        if state == AgentState::Awake {
+            record_budget_pause_on(&mut tx, self.agent_id, at).await?;
+        } else {
+            trace.result = aborted_result(state);
+        }
         self.persist_step_trace(&mut tx, &trace, llm_calls).await?;
         tx.commit().await.map_err(StoreError::from)?;
+        if state != AgentState::Awake {
+            return Ok(aborted_outcome(trace, llm_calls, embed_calls));
+        }
         tracing::info!("reasoning step stopped by hourly call budget");
         Ok(StepOutcome {
             step_id: trace.step_id,
@@ -1696,6 +1799,33 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             }
         }
+    }
+}
+
+fn aborted_result(state: AgentState) -> StepResult {
+    StepResult::Aborted {
+        state: state.as_str().to_owned(),
+    }
+}
+
+/// Outcome of a step stopped because the agent left `Awake`: nothing was dispatched.
+fn aborted_outcome(trace: StepTrace, llm_calls: u32, embed_calls: u32) -> StepOutcome {
+    StepOutcome {
+        step_id: trace.step_id,
+        tick: trace.tick,
+        skipped: false,
+        thought: None,
+        action: Action::Wait,
+        action_outcome: ActionOutcome::Rejected {
+            reason: "agent_not_awake".to_owned(),
+        },
+        trace,
+        episode_id: None,
+        llm_calls,
+        embed_calls,
+        provider_error: None,
+        paused_by_budget: false,
+        reflections_created: Vec::new(),
     }
 }
 

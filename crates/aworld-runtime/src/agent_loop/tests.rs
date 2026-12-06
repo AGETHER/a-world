@@ -487,6 +487,7 @@ async fn invalid_twice_falls_back_to_wait_without_crashing() {
     assert_eq!(second.trace.result, StepResult::Accepted { detail: None });
 }
 
+mod dispatch;
 mod provider_recovery;
 
 #[tokio::test]
