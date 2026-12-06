@@ -607,6 +607,56 @@ impl crate::events::EventLog for Registry {
     }
 }
 
+impl crate::world::PresenceStore for Registry {
+    async fn load(&self) -> Result<Vec<crate::world::PresenceRow>, ()> {
+        let rows: Vec<(String, Option<String>, String)> =
+            sqlx::query_as("SELECT public_key, location, state FROM agent_presence")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|err| {
+                    tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "presence load failed");
+                })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(key, location, state)| {
+                let state = match state.as_str() {
+                    "awake" => aworld_realm::PresenceState::Awake,
+                    "paused" => aworld_realm::PresenceState::Paused,
+                    "asleep" => aworld_realm::PresenceState::Asleep,
+                    _ => return None,
+                };
+                Some(crate::world::PresenceRow {
+                    agent: PublicKey(key),
+                    location,
+                    state,
+                })
+            })
+            .collect())
+    }
+
+    async fn save(&self, row: &crate::world::PresenceRow) -> Result<(), ()> {
+        let state = match row.state {
+            aworld_realm::PresenceState::Awake => "awake",
+            aworld_realm::PresenceState::Paused => "paused",
+            aworld_realm::PresenceState::Asleep => "asleep",
+        };
+        sqlx::query(
+            "INSERT INTO agent_presence (public_key, location, state) VALUES ($1, $2, $3)
+             ON CONFLICT (public_key) DO UPDATE
+             SET location = excluded.location, state = excluded.state, updated_at = now()",
+        )
+        .bind(&row.agent.0)
+        .bind(row.location.as_deref())
+        .bind(state)
+        .execute(&self.pool)
+        .await
+        .map(|_| ())
+        .map_err(|err| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "presence save failed");
+        })
+    }
+}
+
 async fn expire_queue(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     recipient: &PublicKey,

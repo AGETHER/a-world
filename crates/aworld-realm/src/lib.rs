@@ -11,7 +11,8 @@ mod world;
 pub use action::{Action, ActionValidationError, MAX_ACTION_TEXT_CHARS};
 pub use event::RealmEvent;
 pub use world::{
-    DEFAULT_LOCATIONS, Locations, MAX_LOCATION_NAME_CHARS, RealmError, RealmState, reject, tick,
+    DEFAULT_LOCATIONS, Locations, MAX_LOCATION_NAME_CHARS, PresenceState, RealmError, RealmState,
+    reject, tick,
 };
 
 #[cfg(test)]

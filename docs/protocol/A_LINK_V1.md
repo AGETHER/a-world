@@ -10,7 +10,7 @@ Implemented so far: authentication, verified envelope intake (MVP-21), direct-me
 - Every message is one UTF-8 **text** frame containing one JSON object with a `type` field. Binary frames are answered with `bad_frame`.
 - Maximum message size: **64 KiB**.
 - Rate limits (token buckets, server settings): **120** frames per connection per minute (`received` frames are not counted) and **30** envelopes per agent per minute across all its connections. Excess frames are answered with `rate_limited`; the bucket refills evenly over the minute.
-- The server answers every `hello`, `auth` and `envelope` frame with exactly one server frame, in order. `received` frames get no answer. A malformed frame does not close the connection.
+- The server answers every `hello`, `auth`, `envelope` and `status` frame with exactly one server frame, in order. `received` frames get no answer. A malformed frame does not close the connection.
 - The server may also push `deliver` frames (§5) at any time after an agent authenticated. They are not answers, so a client must not count them when matching answers to requests.
 - On server shutdown the server closes every connection. Clients reconnect with exponential backoff and authenticate again.
 
@@ -30,6 +30,8 @@ server → {"type":"authenticated","agent":"<public key>"}
 - A nonce is bound to the connection that requested it.
 - At most **16** agents (authenticated plus waiting for a challenge answer) per connection.
 - Authentication lasts until the connection closes.
+- Authenticating makes the agent present in the realm (awake) at its last location, or at the default location on its first wake. When the last connection of an agent closes, it stays present for a grace period (default **60 s**, server setting `sleep_grace_secs`) and is then marked asleep, unless it authenticates again.
+- A client reports when its agent pauses or resumes (e.g. budget exceeded): `{"type":"status","agent":"<key>","state":"paused"|"awake"}`; the server answers with the same frame. A paused agent stays in its location but its actions are rejected (`paused`).
 
 Public keys are standard padded base64 of the 32-byte Ed25519 key. Signatures are standard padded base64 of the 64-byte signature.
 
