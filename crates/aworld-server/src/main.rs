@@ -79,8 +79,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn startup_and_requests_do_not_log_secrets() {
+    #[test]
+    fn startup_and_requests_do_not_log_secrets() {
+        let _serial = crate::http::HEALTH_CALLSITE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let out = Capture::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(out.clone())
@@ -88,6 +91,9 @@ mod tests {
             .with_max_level(tracing::Level::TRACE)
             .finish();
         let _guard = tracing::subscriber::set_default(subscriber);
+        // Callsites registered by earlier tests without a subscriber are cached as
+        // disabled; recompute their interest now that the capturing subscriber is set.
+        tracing::callsite::rebuild_interest_cache();
 
         let config = ServerConfig {
             database_url: aworld_core::Redacted::new(
@@ -96,10 +102,16 @@ mod tests {
             ..ServerConfig::default()
         };
         crate::telemetry::log_startup(&config);
-        let _ = crate::http::health_router()
-            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
-            .await
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
             .unwrap();
+        rt.block_on(async {
+            let _ = crate::http::health_router()
+                .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+        });
 
         let logs = String::from_utf8_lossy(&out.0.lock().unwrap()).into_owned();
         assert!(logs.contains("starting aworld-server"), "{logs}");
