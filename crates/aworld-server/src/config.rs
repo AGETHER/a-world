@@ -43,6 +43,10 @@ pub struct ServerConfig {
     pub message_queue_max: u32,
     /// Lifetime of an undelivered direct message in seconds.
     pub message_queue_ttl_secs: u64,
+    /// A-LINK envelopes one agent may send per minute, across its connections.
+    pub rate_limit_agent_per_minute: u32,
+    /// A-LINK frames one connection may send per minute.
+    pub rate_limit_connection_per_minute: u32,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
     pub database_url: Redacted<String>,
@@ -59,6 +63,8 @@ impl Default for ServerConfig {
             banned_public_keys: Vec::new(),
             message_queue_max: 100,
             message_queue_ttl_secs: 24 * 60 * 60,
+            rate_limit_agent_per_minute: 30,
+            rate_limit_connection_per_minute: 120,
             database_url: Redacted::default(),
         }
     }
@@ -147,6 +153,20 @@ impl ServerConfig {
                 "must be between 60 and 2592000 (30 days)",
             ));
         }
+        for (field, value) in [
+            (
+                "rate_limit_agent_per_minute",
+                self.rate_limit_agent_per_minute,
+            ),
+            (
+                "rate_limit_connection_per_minute",
+                self.rate_limit_connection_per_minute,
+            ),
+        ] {
+            if value == 0 {
+                return Err(ValidationError::new(field, "must be greater than 0"));
+            }
+        }
         for (i, key) in self.banned_public_keys.iter().enumerate() {
             aworld_core::crypto::validate_public_key(key).map_err(|err| {
                 ValidationError::new(format!("banned_public_keys[{i}]"), err.to_string())
@@ -230,6 +250,8 @@ mod tests {
             let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
             assert_eq!(config.message_queue_max, 100);
             assert_eq!(config.message_queue_ttl_secs, 86_400);
+            assert_eq!(config.rate_limit_agent_per_minute, 30);
+            assert_eq!(config.rate_limit_connection_per_minute, 120);
             jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_MAX", "0");
             let msg = load_err(None);
             assert!(msg.contains("message_queue_max"), "{msg}");

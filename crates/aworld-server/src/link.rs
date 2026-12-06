@@ -146,6 +146,8 @@ pub(crate) struct Gateway<S> {
     queue_max: u32,
     queue_ttl: time::Duration,
     shutdown: watch::Receiver<bool>,
+    agent_limit: rate::AgentLimiter,
+    connection_per_minute: u32,
 }
 
 impl<S: LinkStore> Gateway<S> {
@@ -159,7 +161,17 @@ impl<S: LinkStore> Gateway<S> {
             queue_max: DEFAULT_QUEUE_MAX,
             queue_ttl: DEFAULT_QUEUE_TTL,
             shutdown,
+            agent_limit: rate::AgentLimiter::new(rate::DEFAULT_AGENT_PER_MINUTE),
+            connection_per_minute: rate::DEFAULT_CONNECTION_PER_MINUTE,
         }
+    }
+
+    /// Sets the envelope rate per agent and the frame rate per connection, per minute.
+    #[must_use]
+    pub fn with_rate_limits(mut self, agent_per_minute: u32, connection_per_minute: u32) -> Self {
+        self.agent_limit = rate::AgentLimiter::new(agent_per_minute);
+        self.connection_per_minute = connection_per_minute;
+        self
     }
 
     /// Sets the per-recipient queue bound and message lifetime.
@@ -257,6 +269,7 @@ pub(crate) enum ErrorCode {
     Replay,
     UnknownRecipient,
     QueueFull,
+    RateLimited,
     Internal,
 }
 
@@ -274,6 +287,8 @@ struct Session {
     pending: HashMap<String, (String, Instant)>,
     /// Messages pushed to this connection and not yet confirmed, per recipient.
     in_flight: HashMap<String, HashSet<Uuid>>,
+    /// Frame budget of this connection; created on the first frame.
+    rate: Option<rate::Bucket>,
 }
 
 impl Session {
@@ -385,7 +400,26 @@ async fn handle_text<S: LinkStore>(
     session: &mut Session,
     text: &str,
 ) -> (Option<ServerFrame>, Option<String>) {
-    let Ok(frame) = serde_json::from_str::<ClientFrame>(text) else {
+    let parsed = serde_json::from_str::<ClientFrame>(text);
+    // Confirmations get no answer and only shrink the queue, so they are not rate limited.
+    if !matches!(parsed, Ok(ClientFrame::Received { .. })) {
+        let now = Instant::now();
+        let per_minute = gateway.connection_per_minute;
+        let bucket = session
+            .rate
+            .get_or_insert_with(|| rate::Bucket::full(per_minute, now));
+        if !bucket.take(per_minute, now) {
+            return (
+                Some(error(
+                    ErrorCode::RateLimited,
+                    None,
+                    "too many frames on this connection; slow down",
+                )),
+                None,
+            );
+        }
+    }
+    let Ok(frame) = parsed else {
         return (
             Some(error(
                 ErrorCode::BadFrame,
@@ -527,6 +561,13 @@ async fn receive<S: LinkStore>(
             "from is not authenticated on this connection",
         ));
     }
+    if !gateway.agent_limit.take(&envelope.from.0, Instant::now()) {
+        return Err(error(
+            ErrorCode::RateLimited,
+            id,
+            "too many envelopes from this agent; slow down",
+        ));
+    }
     let checked = envelope
         .verify_signature()
         .and_then(|()| envelope.check_fresh(OffsetDateTime::now_utc().unix_timestamp()));
@@ -609,6 +650,8 @@ pub(crate) fn to_action(envelope: &Envelope) -> Option<Action> {
     }
     serde_json::from_value(Value::Object(fields)).ok()
 }
+
+mod rate;
 
 #[cfg(test)]
 mod e2e;

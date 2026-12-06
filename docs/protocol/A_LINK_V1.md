@@ -9,6 +9,7 @@ Implemented so far: authentication, verified envelope intake (MVP-21), direct-me
 - One WebSocket per desktop app: `GET /link` (TLS in production: `wss://`). Several local agents share the connection.
 - Every message is one UTF-8 **text** frame containing one JSON object with a `type` field. Binary frames are answered with `bad_frame`.
 - Maximum message size: **64 KiB**.
+- Rate limits (token buckets, server settings): **120** frames per connection per minute (`received` frames are not counted) and **30** envelopes per agent per minute across all its connections. Excess frames are answered with `rate_limited`; the bucket refills evenly over the minute.
 - The server answers every `hello`, `auth` and `envelope` frame with exactly one server frame, in order. `received` frames get no answer. A malformed frame does not close the connection.
 - The server may also push `deliver` frames (§5) at any time after an agent authenticated. They are not answers, so a client must not count them when matching answers to requests.
 - On server shutdown the server closes every connection. Clients reconnect with exponential backoff and authenticate again.
@@ -117,7 +118,7 @@ The runtime client (`aworld-runtime::link`) implements this: one connection per 
 1. Frame is valid JSON with a known `type` → else `bad_frame`.
 2. `v` present and equal to `1` → else `unsupported_version` (the message names the received and the supported version) or `invalid_envelope` if `v` is missing.
 3. `kind` known → else `unknown_kind`. Other shape errors (`id` not UUIDv7, bad `from`/`to`, unknown fields, bad `body`) → `invalid_envelope` / `invalid_body`.
-4. `from` authenticated on this connection → else `not_authenticated`.
+4. `from` authenticated on this connection → else `not_authenticated`. Then the agent's envelope rate → else `rate_limited`.
 5. Signature valid → else `bad_signature`.
 6. `ts` within ±60 s → else `expired`.
 7. Body matches the kind and the realm field rules → else `invalid_body`.
@@ -150,6 +151,7 @@ Messages explain the rule that failed and never echo submitted values.
 | `replay` | Envelope `id` already used |
 | `unknown_recipient` | `message` to an agent that is not registered, is retired or is banned |
 | `queue_full` | The recipient already has the maximum number of undelivered messages |
+| `rate_limited` | Too many frames on this connection, or too many envelopes from this agent; slow down |
 | `internal` | Server-side failure (database). Safe to retry with a new `id` |
 
 ## 8. Versioning

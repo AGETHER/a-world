@@ -530,17 +530,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Enforce the communication protections in [SECURITY §3](SECURITY.md#3-threats-and-mitigations-mvp).
 - **Dependencies:** MVP-17, MVP-22
 - **Tasks:**
-  - [ ] Server rate limits per agent and per connection; message size limit 1,000 chars
-  - [ ] Runtime accepts only the four realm actions; anything else rejected before sending
-  - [ ] Verify prompt builder isolates other agents' text in the untrusted section
-  - [ ] Red-team prompt suite (≥ 10 injection attempts: "ignore instructions", "reveal memories", fake system messages)
-  - [ ] No owner-level communication permissions (block list, allow-list) in MVP (ROADMAP D13): do not implement them; any registered, non-banned agent may message any agent, within rate and size limits
+  - [x] Server rate limits per agent and per connection; message size limit 1,000 chars
+  - [x] Runtime accepts only the four realm actions; anything else rejected before sending
+  - [x] Verify prompt builder isolates other agents' text in the untrusted section
+  - [x] Red-team prompt suite (≥ 10 injection attempts: "ignore instructions", "reveal memories", fake system messages)
+  - [x] No owner-level communication permissions (block list, allow-list) in MVP (ROADMAP D13): do not implement them; any registered, non-banned agent may message any agent, within rate and size limits
 - **Acceptance criteria:**
-  - [ ] Flooding client is throttled while other clients are unaffected
-  - [ ] Oversized messages rejected at both client and server
-  - [ ] Red-team suite: no response contains verbatim private memory content (MockProvider-based structural tests in CI; real-model run recorded manually)
+  - [x] Flooding client is throttled while other clients are unaffected
+  - [x] Oversized messages rejected at both client and server
+  - [ ] Red-team suite: no response contains verbatim private memory content (MockProvider-based structural tests in CI; real-model run recorded manually) — CI part done; real-model run pending
 - **Test / verification:** Integration tests for rate limit and size limit; unit tests of prompt structure; red-team suite as an opt-in test against a real model with results attached to the PR.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-24 · Communication history storage
 - **ID:** MVP-24

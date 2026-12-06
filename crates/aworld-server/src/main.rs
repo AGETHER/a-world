@@ -33,6 +33,10 @@ async fn main() -> anyhow::Result<()> {
         time::Duration::seconds(i64::try_from(config.message_queue_ttl_secs).unwrap_or(i64::MAX));
     let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound)
         .with_queue(config.message_queue_max, queue_ttl)
+        .with_rate_limits(
+            config.rate_limit_agent_per_minute,
+            config.rate_limit_connection_per_minute,
+        )
         .with_shutdown(stopped);
     // The realm host (MVP-27) consumes accepted actions; until then they are dropped here.
     // Direct messages are already queued and delivered by the gateway.

@@ -37,7 +37,7 @@ pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
     build_context_with_cache, build_context_with_persona, estimate_tokens,
 };
-pub use link::{Delivered, Inbox, LinkClient, LinkConfig, LinkError, LinkStatus};
+pub use link::{Delivered, Inbox, LinkClient, LinkConfig, LinkError, LinkStatus, check_outgoing};
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use reembed::{
     BatchOutcome, EmbedError, EmbedFuture, Embedder, LlmProviderEmbedder, ReembedConfig,
