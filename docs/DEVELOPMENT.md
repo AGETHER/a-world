@@ -148,7 +148,16 @@ first. The handshake, envelope format, signing bytes and error codes are specifi
 in PostgreSQL (`alink_envelope_ids`) for 180 seconds. Direct messages wait in
 `alink_message_queue` until the recipient confirms them: set `message_queue_max` (default 100)
 and `message_queue_ttl_secs` (default 86400) in the server TOML or as `AWORLD_SERVER_*`
-variables.
+variables. Rate limits: `rate_limit_agent_per_minute` (default 30) and
+`rate_limit_connection_per_minute` (default 120).
+
+The prompt-injection red-team suite runs in CI with the mock provider. To record a run against a
+real local model (results go into the PR):
+
+```bash
+AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
+  cargo test -p aworld-runtime --test redteam_live -- --nocapture
+```
 
 ### Server container
 

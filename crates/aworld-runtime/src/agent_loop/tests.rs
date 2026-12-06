@@ -489,6 +489,7 @@ async fn invalid_twice_falls_back_to_wait_without_crashing() {
 
 mod dispatch;
 mod provider_recovery;
+mod redteam;
 
 #[tokio::test]
 async fn rejected_action_records_couldnt_episode_and_continues() {

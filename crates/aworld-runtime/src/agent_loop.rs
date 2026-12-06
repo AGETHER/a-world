@@ -1200,6 +1200,21 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 invalid_output_error.get_or_insert_with(|| val_err.to_string());
                 chosen_action = Action::Wait;
             }
+            // Never publish recalled private memory verbatim (SECURITY §3).
+            let recalled_text = retrieved
+                .memories
+                .iter()
+                .map(|scored| scored.memory.content.as_str())
+                .chain(retrieved.relationship_memories.iter().map(|m| m.content.as_str()));
+            if crate::leak::outgoing_text(&chosen_action)
+                .is_some_and(|text| crate::leak::leaks_private_text(text, recalled_text))
+            {
+                tracing::warn!("outgoing speech repeated a private memory verbatim; replaced with wait");
+                invalid_output_error.get_or_insert_with(|| {
+                    "outgoing speech repeated a private memory verbatim".to_owned()
+                });
+                chosen_action = Action::Wait;
+            }
             // Embed the perception and intended action before dispatch so a provider failure
             // can still replace the action with Wait. The episode includes the actual result.
             let episode_query = format_episode_content(&perception, &chosen_action, None);

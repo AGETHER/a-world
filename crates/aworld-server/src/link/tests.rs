@@ -122,6 +122,15 @@ async fn start(registered: &[&AgentSecretKey]) -> Harness {
 }
 
 async fn start_with_queue(registered: &[&AgentSecretKey], queue_max: u32) -> Harness {
+    start_with(registered, queue_max, 1_000, 1_000).await
+}
+
+async fn start_with(
+    registered: &[&AgentSecretKey],
+    queue_max: u32,
+    agent_per_minute: u32,
+    connection_per_minute: u32,
+) -> Harness {
     let store = MemoryStore::default();
     for k in registered {
         store.active.lock().unwrap().insert(k.public_key().0);
@@ -130,6 +139,7 @@ async fn start_with_queue(registered: &[&AgentSecretKey], queue_max: u32) -> Har
     let (stop, stopped) = watch::channel(false);
     let gateway = Gateway::new(store.clone(), vec!["Plaza".into(), "Library".into()], tx)
         .with_queue(queue_max, DEFAULT_QUEUE_TTL)
+        .with_rate_limits(agent_per_minute, connection_per_minute)
         .with_shutdown(stopped);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -719,4 +729,70 @@ async fn shutdown_closes_connections() {
     })
     .await;
     assert!(closed.is_ok());
+}
+
+#[tokio::test]
+async fn flooding_agent_is_throttled_while_others_are_not() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start_with(&[&ada, &mira], DEFAULT_QUEUE_MAX, 5, 1_000).await;
+    let mut flooder = connect(h.addr).await;
+    let mut neighbour = connect(h.addr).await;
+    authenticate(&mut flooder, &ada).await;
+    authenticate(&mut neighbour, &mira).await;
+
+    let mut limited = 0;
+    for i in 0..20 {
+        let reply = send(&mut flooder, frame(&say(&ada, &format!("spam {i}"), now()))).await;
+        if code(&reply) == Some(ErrorCode::RateLimited) {
+            limited += 1;
+        }
+    }
+    assert_eq!(limited, 15, "a burst of 5 passes, the rest is throttled");
+
+    // Another agent on another connection is unaffected.
+    for i in 0..5 {
+        let envelope = say(&mira, &format!("hello {i}"), now());
+        assert_eq!(
+            send(&mut neighbour, frame(&envelope)).await,
+            ServerFrame::Ack { id: envelope.id }
+        );
+    }
+    // The throttled agent cannot dodge the limit by opening a new connection.
+    let mut second = connect(h.addr).await;
+    authenticate(&mut second, &ada).await;
+    let reply = send(&mut second, frame(&say(&ada, "again", now()))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::RateLimited));
+}
+
+#[tokio::test]
+async fn flooding_connection_is_throttled() {
+    let ada = key(1);
+    let h = start_with(&[&ada], DEFAULT_QUEUE_MAX, 1_000, 4).await;
+    let mut client = connect(h.addr).await;
+    authenticate(&mut client, &ada).await; // hello + auth: 2 of 4 frames
+    for _ in 0..2 {
+        assert_eq!(
+            code(&send(&mut client, json!({"type": "nope"})).await),
+            Some(ErrorCode::BadFrame)
+        );
+    }
+    assert_eq!(
+        code(&send(&mut client, json!({"type": "nope"})).await),
+        Some(ErrorCode::RateLimited)
+    );
+    let mut other = connect(h.addr).await;
+    authenticate(&mut other, &ada).await;
+}
+
+#[tokio::test]
+async fn oversized_text_is_rejected_by_the_server() {
+    let ada = key(1);
+    let h = start(&[&ada]).await;
+    let mut client = connect(h.addr).await;
+    authenticate(&mut client, &ada).await;
+    let reply = send(&mut client, frame(&say(&ada, &"x".repeat(1_001), now()))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::InvalidBody));
+    let reply = send(&mut client, frame(&say(&ada, &"x".repeat(1_000), now()))).await;
+    assert!(matches!(reply, ServerFrame::Ack { .. }));
 }

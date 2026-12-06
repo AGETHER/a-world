@@ -121,3 +121,50 @@ async fn tls_urls_are_supported_without_panicking() {
         "connection task must keep retrying"
     );
 }
+
+#[test]
+fn outgoing_actions_are_checked_before_sending() {
+    let to = key(2).public_key();
+    let body = |v: Value| v.as_object().cloned().unwrap_or_default();
+    assert!(check_outgoing(Kind::Say, None, &body(json!({"text": "hi"}))).is_ok());
+    assert!(check_outgoing(Kind::Message, Some(&to), &body(json!({"text": "hi"}))).is_ok());
+    assert!(check_outgoing(Kind::Move, None, &body(json!({"location": "Plaza"}))).is_ok());
+    assert!(check_outgoing(Kind::Wait, None, &Map::new()).is_ok());
+
+    let oversized = body(json!({"text": "x".repeat(1_001)}));
+    assert!(matches!(
+        check_outgoing(Kind::Say, None, &oversized),
+        Err(LinkError::InvalidAction(_))
+    ));
+    for (kind, value) in [
+        (Kind::Say, json!({"text": "  "})),
+        (Kind::Say, json!({"words": "hi"})),
+        (Kind::Say, json!({"text": "hi", "type": "move"})),
+        (Kind::Wait, json!({"x": 1})),
+        (Kind::Move, json!({"location": ""})),
+    ] {
+        assert!(
+            check_outgoing(kind, None, &body(value)).is_err(),
+            "{kind:?}"
+        );
+    }
+    assert!(check_outgoing(Kind::Message, None, &body(json!({"text": "hi"}))).is_err());
+}
+
+#[tokio::test]
+async fn oversized_text_is_rejected_before_sending() {
+    let agent = key(1);
+    let (client, _delivered) =
+        LinkClient::start(unreachable("ws://127.0.0.1:9/link"), vec![agent.clone()]);
+    let body = json!({"text": "x".repeat(1_001)})
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let result = client
+        .send(&agent.public_key(), Kind::Say, None, body)
+        .await;
+    assert!(
+        matches!(result, Err(LinkError::InvalidAction(_))),
+        "{result:?}"
+    );
+}

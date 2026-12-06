@@ -98,6 +98,38 @@ pub enum LinkError {
     /// The envelope could not be built.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
+    /// The body is not one of the four realm actions or breaks a field rule (e.g. text
+    /// longer than 1,000 characters). Nothing was sent.
+    #[error("invalid action: {0}")]
+    InvalidAction(String),
+}
+
+/// Checks that `kind`, `to` and `body` form one of the four realm actions with valid fields,
+/// mirroring the server's check, so invalid speech never leaves the device.
+pub fn check_outgoing(
+    kind: Kind,
+    to: Option<&PublicKey>,
+    body: &Map<String, Value>,
+) -> Result<(), LinkError> {
+    let invalid = || LinkError::InvalidAction("body does not match the kind".into());
+    if body.contains_key("type") || body.contains_key("to") {
+        return Err(invalid());
+    }
+    let mut fields = body.clone();
+    fields.insert("type".into(), Value::String(kind.as_str().into()));
+    if kind == Kind::Message {
+        fields.insert("to".into(), json!(to.ok_or_else(invalid)?));
+    }
+    let action: aworld_realm::Action =
+        serde_json::from_value(Value::Object(fields)).map_err(|_| invalid())?;
+    // The client does not know the realm's locations; the server checks the name.
+    let locations: Vec<&str> = match &action {
+        aworld_realm::Action::Move { location } => vec![location.as_str()],
+        _ => Vec::new(),
+    };
+    action
+        .validate(&locations)
+        .map_err(|err| LinkError::InvalidAction(err.to_string()))
 }
 
 /// A verified envelope delivered to one of this client's agents.
@@ -262,6 +294,7 @@ impl LinkClient {
         body: Map<String, Value>,
     ) -> Result<Uuid, LinkError> {
         let key = self.keys.get(from).ok_or(LinkError::NotAuthenticated)?;
+        check_outgoing(kind, to.as_ref(), &body)?;
         let envelope = UnsignedEnvelope {
             id: Uuid::now_v7(),
             from: from.clone(),
