@@ -214,9 +214,17 @@ impl Store {
 
     /// Returns the soul with this ID, if any.
     pub async fn get_soul(&self, id: AgentId) -> Result<Option<Soul>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::get_soul_on(&mut conn, id).await
+    }
+
+    pub(crate) async fn get_soul_on(
+        conn: &mut SqliteConnection,
+        id: AgentId,
+    ) -> Result<Option<Soul>, StoreError> {
         let row = sqlx::query("SELECT data FROM souls WHERE agent_id = ?")
             .bind(id.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(conn)
             .await?;
         match row {
             Some(row) => Ok(Some(serde_json::from_str(row.try_get::<&str, _>("data")?)?)),
@@ -304,6 +312,12 @@ impl Store {
                 expected: found,
                 found: found + 1,
             });
+        }
+        if stored.meta.mind.fallback != next.meta.mind.fallback {
+            sqlx::query("DELETE FROM fallback_consents WHERE agent_id = ?")
+                .bind(id.to_string())
+                .execute(conn)
+                .await?;
         }
         Ok(next)
     }

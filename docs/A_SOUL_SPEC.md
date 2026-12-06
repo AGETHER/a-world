@@ -85,6 +85,8 @@ Top-k (default 8) plus all `relationship` memories for agents currently present.
 **Forgetting:** MVP does not auto-delete. Low-importance, never-accessed episodes older than 30 days are excluded from retrieval candidates (still visible to the user).
 
 **User deletion** is hard delete, including the embedding and any reference in reflections' `source_ids`.
+The same transaction redacts referencing traces and removes matching text from
+the agent’s other traces.
 
 ### 2.4 Motivation
 

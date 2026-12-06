@@ -16,6 +16,8 @@ pub struct PromptInput<'a> {
     pub persona: &'a str,
     /// Rendered active goals.
     pub goals: &'a str,
+    /// Progress notes which may contain earlier model-generated text.
+    pub goal_progress: &'a [&'a str],
     /// Rendered simulated drive levels.
     pub drives: &'a str,
     /// Selected memories, potentially containing recalled external content.
@@ -41,13 +43,17 @@ pub fn build_think_request(input: &PromptInput<'_>, max_tokens: u32) -> Completi
     let system = include_str!("../prompts/think.txt")
         .replace("{thought_limit}", &MAX_THOUGHT_CHARS.to_string())
         .replace("{text_limit}", &MAX_ACTION_TEXT_CHARS.to_string());
-    let untrusted = untrusted_block(json!({
+    let mut untrusted = json!({
         "allowed_locations": input.allowed_locations,
         "memories": input.memories,
         "relationships": input.relationships,
         "perception": input.perception,
         "incoming": input.untrusted,
-    }));
+    });
+    if !input.goal_progress.is_empty() {
+        untrusted["goal_progress"] = json!(input.goal_progress);
+    }
+    let untrusted = untrusted_block(untrusted);
     let user = format!(
         "[Persona]\n{}\n\n[Goals]\n{}\n\n[Simulated drives]\n{}\n\n{untrusted}",
         input.persona, input.goals, input.drives,
@@ -149,6 +155,7 @@ mod tests {
         PromptInput {
             persona: "Ada is a simulated archivist.",
             goals: "Find a map of the realm.",
+            goal_progress: &[],
             drives: "Curiosity: 70.",
             memories: &["Mira catalogued the old maps."],
             relationships: &["Mira is a frequent collaborator."],

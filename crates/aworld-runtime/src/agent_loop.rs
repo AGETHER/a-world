@@ -19,18 +19,30 @@
 //! # Step persistence boundary
 //!
 //! All LLM calls, embedding calls, and [`ActionSink::dispatch`] I/O run outside SQLite write
-//! transactions. Local writes (memory access timestamps, new episode memory, relationship
-//! upserts, drive/goal updates on the soul, and step trace + prompt pruning) commit atomically
-//! inside one [`Store::begin_step`] transaction. In-memory loop state (idle-tick counter and
-//! visited locations) is updated only after commit succeeds.
+//! transactions. A step that dispatches uses two transactions:
+//!
+//! 1. **Intent**, right before dispatch: re-read the lifecycle state. If the agent is still
+//!    `Awake`, commit the trace as [`StepResult::DispatchPending`] together with step usage,
+//!    memory access timestamps and prompt pruning. Otherwise commit the trace as
+//!    [`StepResult::Aborted`] and do not dispatch. A state change after this commit does not
+//!    recall the action.
+//! 2. **Result**, after dispatch: finalize the trace and write the episode, relationships, and
+//!    drive/goal updates (or the provider pause) atomically.
+//!
+//! The result transaction applies only loop-owned changes to a soul read under its write lock:
+//! drive events as deltas, and a goal progress note only if that goal is unchanged since the
+//! step began. Concurrent owner edits are therefore kept. A user pause or sleep during dispatch
+//! still records the executed action; a retired (read-only) agent only gets its trace
+//! finalized. In-memory loop state (idle-tick counter and visited locations) is updated only
+//! after commit succeeds.
 //!
 //! # Failure handling
 //!
 //! Model parsing/validation failures trigger at most **one** corrective retry via
 //! [`aworld_mind::think::build_retry_request`], then fall back to [`Action::Wait`]. Provider
-//! errors during recall or think never crash or panic the loop: they fall back to
-//! [`Action::Wait`], record a failed [`StepTrace`], and allow the loop to continue (MVP-19
-//! adds backoff and consented fallback providers on top of this boundary).
+//! errors during recall or think trigger bounded retries and optional consented chat fallback.
+//! If recovery fails, the loop dispatches [`Action::Wait`] under the same two transactions and
+//! commits the failure trace result and pause together.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -50,25 +62,34 @@ use aworld_mind::reflection::{build_reflection_request, fallback_importance, par
 use aworld_mind::think::{
     PromptInput, build_retry_request, build_think_request, parse_think_output,
 };
-use aworld_mind::{CompletionRequest, LlmProvider, ProviderError, Role, TokenUsage};
+use aworld_mind::{Completion, CompletionRequest, LlmProvider, ProviderError, Role, TokenUsage};
 use aworld_realm::{Action, RealmEvent};
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
 use tracing::Instrument;
 use uuid::Uuid;
 
+use crate::budget::{BudgetCheck, BudgetError, BudgetStore};
 use crate::config::Budgets;
 use crate::context::{
-    ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context_with_cache,
-    estimate_tokens,
+    AgentContext, ContextBudget, ContextError, build_context_with_persona, estimate_tokens,
 };
-use crate::lifecycle::{AgentState, LifecycleError};
+use crate::lifecycle::{
+    AgentState, LifecycleError, current_state, record_budget_pause_on, record_provider_pause_on,
+};
 use crate::memory_store::{MemoryStore, MemoryStoreError};
 use crate::retrieval::{Clock, MemoryRetriever, RetrievalConfig, RetrievalError, SystemClock};
 use crate::store::{Store, StoreError};
 use crate::telemetry;
 use crate::trace::{
     DEFAULT_MAX_PROMPT_HISTORY, StepResult, StepTrace, TraceStore, TraceStoreError, sha256_hex,
+};
+
+mod provider_recovery;
+
+pub use provider_recovery::SleepFuture;
+use provider_recovery::{
+    ChatAttempt, ChatRun, ConfiguredFallback, FallbackSession, ProviderFailure,
 };
 
 /// Default consecutive idle ticks before an active goal is considered due (60 s at 10 s/tick).
@@ -91,9 +112,7 @@ pub const DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS: u32 = 512;
 /// Default maximum number of recent unreflected episodes included in one reflection prompt.
 pub const DEFAULT_MAX_REFLECTION_EPISODES: usize = 50;
 
-/// Estimated token allowance reserved for system instructions and JSON framing inside the
-/// think prompt when budgeting recalled memories.
-const PROMPT_FRAMING_RESERVE_TOKENS: u32 = 250;
+const MAX_PROMPT_INCOMING_LINES: usize = 64;
 
 /// A direct message delivered to the agent since the last step (A-LINK, MVP-22).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,28 +184,30 @@ impl Perception {
 
     /// Renders incoming realm events and direct messages as strings for the `<UNTRUSTED>` block.
     pub fn render_incoming(&self) -> Vec<String> {
-        let mut lines = Vec::with_capacity(self.events.len() + self.messages.len());
-        for event in &self.events {
-            lines.push(render_realm_event(event));
-        }
-        for message in &self.messages {
-            lines.push(format!(
-                "Direct message from {}: {}",
-                message.from.0, message.text
-            ));
-        }
-        lines
+        self.incoming_lines().collect()
+    }
+
+    fn incoming_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.events.iter().map(render_realm_event).chain(
+            self.messages
+                .iter()
+                .map(|message| format!("Direct message from {}: {}", message.from.0, message.text)),
+        )
     }
 
     /// Builds a concise query string for embedding-based memory retrieval.
     fn retrieval_query(&self, soul: &Soul) -> String {
-        let incoming = self.render_incoming();
-        if !incoming.is_empty() {
-            let joined = incoming.join(" ");
-            return truncate_chars(
-                &format!("Location: {}. {}", self.location, joined),
-                memory_limits::CONTENT,
-            );
+        let mut incoming = self.incoming_lines();
+        if let Some(first) = incoming.next() {
+            let mut query = format!("Location: {}. {first}", self.location);
+            for line in incoming {
+                if query.chars().count() >= memory_limits::CONTENT {
+                    break;
+                }
+                query.push(' ');
+                query.push_str(&line);
+            }
+            return truncate_chars(&query, memory_limits::CONTENT);
         }
         let goals = soul
             .motivation
@@ -489,11 +510,14 @@ impl GoalProgressUpdater for DefaultGoalProgressUpdater {
 /// Configuration for [`AgentLoop`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct AgentLoopConfig {
+    /// Maximum chat LLM calls per agent per UTC hour (default: 120, docs/PRODUCT_SPEC.md).
+    pub calls_per_hour: u32,
     /// Maximum context tokens per step (default: 8,000).
     pub max_context_tokens: u32,
-    /// Maximum output tokens per think completion (default: 2,000).
+    /// Maximum output tokens across think calls in a step (default: 2,000).
     pub max_output_tokens: u32,
-    /// Maximum output tokens for a reflection completion (default: 512).
+    /// Maximum output tokens for a reflection completion (default: 512, clamped to
+    /// `max_output_tokens`).
     pub max_reflection_output_tokens: u32,
     /// Number of recent steps per agent whose full prompt text is kept (default: 200).
     pub max_prompt_history: usize,
@@ -517,13 +541,19 @@ pub struct AgentLoopConfig {
     /// Optional provider label recorded in [`StepTrace::provider`]. Defaults to
     /// `soul.meta.mind.provider` when `None`.
     pub provider_label: Option<String>,
+    /// Label for embedding-only failures in the trace. Defaults to `"embedding"`.
+    pub embedding_provider_label: Option<String>,
+    /// Minimum time between single-call primary recovery probes (default: 10 minutes).
+    pub primary_retry_interval: Duration,
 }
 
 impl Default for AgentLoopConfig {
     fn default() -> Self {
+        let budgets = Budgets::default();
         Self {
-            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
-            max_output_tokens: DEFAULT_THINK_MAX_OUTPUT_TOKENS,
+            calls_per_hour: budgets.calls_per_hour,
+            max_context_tokens: budgets.max_context_tokens,
+            max_output_tokens: budgets.max_output_tokens_per_step,
             max_reflection_output_tokens: DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS,
             max_prompt_history: DEFAULT_MAX_PROMPT_HISTORY,
             retrieval: RetrievalConfig::default(),
@@ -533,34 +563,35 @@ impl Default for AgentLoopConfig {
             max_reflection_episodes: DEFAULT_MAX_REFLECTION_EPISODES,
             auto_reflect: true,
             provider_label: None,
+            embedding_provider_label: None,
+            primary_retry_interval: Duration::minutes(10),
         }
     }
 }
 
 impl AgentLoopConfig {
-    /// Builds a default loop config adopting token budgets from [`Budgets`].
+    /// Builds a default loop config adopting call and token budgets from [`Budgets`].
     pub fn from_budgets(budgets: &Budgets) -> Self {
         Self {
+            calls_per_hour: budgets.calls_per_hour,
             max_context_tokens: budgets.max_context_tokens,
             max_output_tokens: budgets.max_output_tokens_per_step,
             ..Self::default()
         }
     }
 
+    /// Returns the effective [`Budgets`] configured on this loop.
+    pub fn budgets(&self) -> Budgets {
+        Budgets {
+            calls_per_hour: self.calls_per_hour,
+            max_output_tokens_per_step: self.max_output_tokens,
+            max_context_tokens: self.max_context_tokens,
+        }
+    }
+
     /// Validates all configuration parameters.
     pub fn validate(&self) -> Result<(), ValidationError> {
-        if self.max_context_tokens == 0 {
-            return Err(ValidationError::new(
-                "loop.max_context_tokens",
-                "must be greater than 0",
-            ));
-        }
-        if self.max_output_tokens == 0 {
-            return Err(ValidationError::new(
-                "loop.max_output_tokens",
-                "must be greater than 0",
-            ));
-        }
+        self.budgets().validate()?;
         if self.max_reflection_output_tokens == 0 {
             return Err(ValidationError::new(
                 "loop.max_reflection_output_tokens",
@@ -591,12 +622,21 @@ impl AgentLoopConfig {
                 "must be at least 1",
             ));
         }
-        if let Some(label) = &self.provider_label
-            && label.trim().is_empty()
-        {
+        for (field, label) in [
+            ("loop.provider_label", self.provider_label.as_deref()),
+            (
+                "loop.embedding_provider_label",
+                self.embedding_provider_label.as_deref(),
+            ),
+        ] {
+            if label.is_some_and(|label| label.trim().is_empty()) {
+                return Err(ValidationError::new(field, "must not be blank"));
+            }
+        }
+        if self.primary_retry_interval <= Duration::ZERO {
             return Err(ValidationError::new(
-                "loop.provider_label",
-                "must not be blank",
+                "loop.primary_retry_interval",
+                "must be positive",
             ));
         }
         self.retrieval.validate()
@@ -652,6 +692,14 @@ pub enum ReflectionOutcome {
         /// Provider error class when the failure came from [`LlmProvider::complete`].
         provider_error: Option<ProviderError>,
     },
+    /// Reflection was due, but calling the provider would exceed the hourly chat call budget;
+    /// no call was made and the agent transitioned `Awake -> Paused` (`budget_exceeded`).
+    BudgetExceeded {
+        /// Chat calls already consumed in the current hourly window.
+        calls_used: u32,
+        /// Configured hourly chat call limit.
+        calls_limit: u32,
+    },
 }
 
 /// Result returned by [`AgentLoop::step`].
@@ -665,20 +713,24 @@ pub struct StepOutcome {
     pub skipped: bool,
     /// Private thought returned by the model, if any.
     pub thought: Option<String>,
-    /// Final action selected and dispatched for this step.
+    /// Final action for this step. A budget-blocked or aborted step reports `Wait`.
     pub action: Action,
-    /// Outcome reported by the [`ActionSink`].
+    /// Dispatch outcome, or a local rejection when the step stops before dispatch (exhausted
+    /// budget, embedding mismatch, or the agent leaving `Awake`).
     pub action_outcome: ActionOutcome,
     /// Persisted step trace record (always present for every executed step).
     pub trace: StepTrace,
     /// ID of the newly persisted episode memory, if one was written (skipped steps write none).
     pub episode_id: Option<MemoryId>,
-    /// Number of chat `complete()` calls made in this step (0, 1, or 2; excludes reflection).
+    /// Number of chat `complete()` calls, including retries and fallback (excludes reflection).
     pub llm_calls: u32,
     /// Number of `embed()` calls made in this step (0 when skipped).
     pub embed_calls: u32,
-    /// Typed provider error when recall or think failed (MVP-19 hook).
+    /// Final provider error when recall, think or episode embedding failed.
     pub provider_error: Option<ProviderError>,
+    /// `true` when this step (or its automatic reflection) paused the agent with
+    /// `TransitionReason::BudgetExceeded`.
+    pub paused_by_budget: bool,
     /// IDs of any reflections persisted when `auto_reflect` ran after the step.
     pub reflections_created: Vec<MemoryId>,
 }
@@ -710,6 +762,9 @@ pub enum LoopError {
     /// Local trace store error.
     #[error(transparent)]
     Trace(#[from] TraceStoreError),
+    /// Local usage/budget store error.
+    #[error(transparent)]
+    Budget(#[from] BudgetError),
     /// JSON serialization error for trace payload.
     #[error("failed to serialize step data: {0}")]
     Json(#[from] serde_json::Error),
@@ -722,6 +777,9 @@ pub struct AgentLoop<C = SystemClock> {
     store: Store,
     chat_provider: Arc<dyn LlmProvider>,
     embedding_provider: Arc<dyn LlmProvider>,
+    fallback: Option<ConfiguredFallback>,
+    fallback_session: Option<FallbackSession>,
+    retry_sleep: Arc<dyn Fn(StdDuration) -> SleepFuture + Send + Sync>,
     action_sink: Arc<dyn ActionSink>,
     relationship_updater: Arc<dyn RelationshipUpdater>,
     goal_progress_updater: Arc<dyn GoalProgressUpdater>,
@@ -771,6 +829,9 @@ impl<C: Clock + Clone> AgentLoop<C> {
             store,
             chat_provider,
             embedding_provider,
+            fallback: None,
+            fallback_session: None,
+            retry_sleep: Arc::new(|delay| Box::pin(tokio::time::sleep(delay))),
             action_sink,
             relationship_updater: Arc::new(DefaultRelationshipUpdater),
             goal_progress_updater: Arc::new(DefaultGoalProgressUpdater),
@@ -812,8 +873,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
         &mut self.config
     }
 
-    /// Replaces the active chat provider and updates [`AgentLoopConfig::provider_label`]
-    /// (extension seam for MVP-19 primary/fallback switching).
+    /// Replaces the primary chat provider and clears the current fallback session.
     pub fn set_chat_provider(
         &mut self,
         provider: Arc<dyn LlmProvider>,
@@ -828,6 +888,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
             ));
         }
         self.chat_provider = provider;
+        self.fallback_session = None;
         self.config.provider_label = label;
         Ok(())
     }
@@ -848,7 +909,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
     /// or realm action rejections; all such conditions produce [`Action::Wait`] (or the rejected
     /// outcome) and a persisted [`StepTrace`].
     pub async fn step(&mut self, input: StepInput) -> Result<StepOutcome, LoopError> {
-        let mut soul = self
+        let soul = self
             .store
             .get_soul(self.agent_id)
             .await?
@@ -893,15 +954,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
             // SKIP RULE: nothing new perceived and no goal is due -> Wait with 0 LLM & 0 embed calls.
             if !perception.has_new_observations() && !perception.goal_due {
                 tracing::debug!(tick = input.tick, "skip rule fired; taking wait with zero LLM calls");
-                let action_outcome = self
-                    .dispatch_action(input.tick, Action::Wait)
-                    .await;
-                let alone = other_present.is_empty();
-                soul.motivation
-                    .drives
-                    .apply(DriveEvent::Tick { alone, active: false });
-
-                let trace = StepTrace {
+                let mut trace = StepTrace {
                     agent_id: self.agent_id,
                     step_id,
                     tick: input.tick,
@@ -918,10 +971,26 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     created_at: now,
                 };
 
-                let mut tx = self.store.begin_step(self.agent_id).await?;
-                Store::update_soul_on_at(&mut tx, &soul, now).await?;
-                TraceStore::insert_trace_on(&mut tx, &trace, self.config.max_prompt_history)
-                    .await?;
+                if !self.commit_dispatch_intent(&mut trace, 0).await? {
+                    return Ok(StepOutcome {
+                        skipped: true,
+                        ..aborted_outcome(trace, 0, 0)
+                    });
+                }
+                let action_outcome = self.dispatch_action(input.tick, Action::Wait).await;
+
+                trace.result = StepResult::Skipped;
+                let mut tx = self.begin_write().await?;
+                if current_state(&mut tx, self.agent_id).await? != Some(AgentState::Retired) {
+                    let mut latest = Store::get_soul_on(&mut tx, self.agent_id).await?
+                        .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+                    latest.motivation.drives.apply(DriveEvent::Tick {
+                        alone: other_present.is_empty(),
+                        active: false,
+                    });
+                    Store::update_soul_on_at(&mut tx, &latest, self.clock.now()).await?;
+                }
+                TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
                 tx.commit().await.map_err(StoreError::from)?;
 
                 // Publish in-memory updates only after commit.
@@ -940,6 +1009,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     llm_calls: 0,
                     embed_calls: 0,
                     provider_error: None,
+                    paused_by_budget: false,
                     reflections_created: Vec::new(),
                 });
             }
@@ -955,187 +1025,168 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 .map(String::as_str)
                 .collect();
 
-            let mut llm_calls = 0_u32;
+            let embedding_label = self.config.embedding_provider_label.as_deref().unwrap_or("embedding");
+            let mut chat = ChatRun::new(self.fallback_session);
             let mut embed_calls = 0_u32;
-            let mut total_tokens = TokenUsage::default();
-            let mut total_latency_ms = 0_u64;
-            let mut recalled_ids: Vec<MemoryId> = Vec::new();
-            let mut prompt_hash = String::new();
-            let mut full_prompt: Option<String> = None;
-            let mut raw_output: Option<String> = None;
-            let mut thought: Option<String> = None;
+            let mut trace = StepTrace {
+                agent_id: self.agent_id,
+                step_id,
+                tick: input.tick,
+                perception: perception_json,
+                recalled_ids: Vec::new(),
+                prompt_hash: String::new(),
+                prompt: None,
+                raw_output: None,
+                action: Action::Wait,
+                result: StepResult::Skipped,
+                tokens: TokenUsage::default(),
+                latency_ms: 0,
+                provider: "none".to_owned(),
+                created_at: now,
+            };
+            let mut thought = None;
             let mut chosen_action = Action::Wait;
-            let mut provider_error: Option<ProviderError> = None;
-            let mut invalid_output_error: Option<String> = None;
-            let mut budget_exceeded: Option<(u32, u32)> = None;
+            let mut invalid_output_error = None;
+            let mut context_exceeded = None;
+
+            // Avoid recall when we already know there is no chat slot. The actual call still
+            // reserves atomically, since another loop can consume a slot after this read.
+            if let BudgetCheck::Exhausted { calls_used, calls_limit, .. } = self.store.budgets()
+                .check_chat_budget(self.agent_id, now, self.config.calls_per_hour)
+                .await?
+            {
+                trace.result = StepResult::BudgetExceeded { calls_used, calls_limit };
+                return self.pause_step_for_budget(trace, 0, 0, now).await;
+            }
 
             // 2. RECALL (outside DB transaction)
             let query_text = perception.retrieval_query(&soul);
-            embed_calls += 1;
-            let query_embedding = match self.embed_one(&query_text, &soul.meta.mind.embedding_model).await {
-                Ok(emb) => Some(emb),
-                Err(err) => {
-                    tracing::warn!(error = %err, "embedding provider failed during recall; falling back to wait");
-                    provider_error = Some(err);
-                    None
+            let query_emb = match self.embed_one(&query_text, &soul.meta.mind.embedding_model, &mut embed_calls).await? {
+                Ok(embedding) => embedding,
+                Err(error) => {
+                    embedding_label.clone_into(&mut trace.provider);
+                    let outcome = self.pause_step_for_provider(trace, chat.calls, embed_calls, error.into()).await?;
+                    self.fallback_session = None;
+                    return Ok(outcome);
                 }
             };
 
-            let incoming_lines = perception.render_incoming();
-            let step_context = if let Some(ref query_emb) = query_embedding {
-                let retriever = MemoryRetriever::with_config_and_clock(
-                    self.store.memories(),
-                    self.config.retrieval.clone(),
-                    self.clock.clone(),
-                )?;
-                let retrieved = retriever
-                    .retrieve(self.agent_id, query_emb, &other_present)
-                    .await?;
-
-                let overhead_tokens = estimate_prompt_overhead(&incoming_lines, &allowed_loc_refs);
-                let budget_tokens = if self.config.max_context_tokens > overhead_tokens {
-                    self.config.max_context_tokens - overhead_tokens
-                } else {
-                    self.config.max_context_tokens
-                };
-
-                match build_context_with_cache(
-                    &soul,
-                    &mut self.persona_cache,
-                    &retrieved,
-                    &perception.situation_summary(),
-                    ContextBudget::new(budget_tokens),
-                ) {
-                    Ok(ctx) => {
-                        recalled_ids = ctx.included_memory_ids();
-                        Some(ctx)
+            let retriever = MemoryRetriever::with_config_and_clock(
+                self.store.memories(),
+                self.config.retrieval.clone(),
+                self.clock.clone(),
+            )?;
+            let retrieved = match retriever.retrieve(self.agent_id, &query_emb, &other_present).await {
+                Ok(retrieved) => retrieved,
+                Err(RetrievalError::QueryDimensionMismatch { expected, found, .. }) => {
+                    let reason = "embedding_dimension_mismatch";
+                    trace.result = StepResult::EmbeddingDimensionMismatch { expected, found };
+                    embedding_label.clone_into(&mut trace.provider);
+                    let mut tx = self.begin_write().await?;
+                    let state = self.state_on(&mut tx).await?;
+                    if state == AgentState::Awake {
+                        record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), reason).await?;
+                    } else {
+                        trace.result = aborted_result(state);
                     }
-                    Err(ContextError::BudgetExceeded {
-                        required_tokens,
-                        budget_tokens,
-                    }) => {
-                        tracing::warn!(
-                            required_tokens,
-                            budget_tokens,
-                            "mandatory context exceeded budget; falling back to wait"
-                        );
-                        budget_exceeded = Some((required_tokens, budget_tokens));
-                        None
+                    self.persist_step_trace(&mut tx, &trace, 0).await?;
+                    tx.commit().await.map_err(StoreError::from)?;
+                    self.fallback_session = None;
+                    if state != AgentState::Awake {
+                        return Ok(aborted_outcome(trace, 0, embed_calls));
                     }
-                    Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
+                    return Ok(StepOutcome {
+                        step_id,
+                        tick: input.tick,
+                        skipped: false,
+                        thought: None,
+                        action: Action::Wait,
+                        action_outcome: ActionOutcome::Rejected { reason: reason.to_owned() },
+                        trace,
+                        episode_id: None,
+                        llm_calls: 0,
+                        embed_calls,
+                        provider_error: None,
+                        paused_by_budget: false,
+                        reflections_created: Vec::new(),
+                    });
                 }
-            } else {
-                None
+                Err(error) => return Err(error.into()),
             };
+            // Progress notes can contain prior model output. Keep them out of the
+            // trusted goal text, including notes already stored on disk.
+            let mut motivation = soul.motivation.clone();
+            for goal in &mut motivation.goals {
+                goal.progress_note.clear();
+            }
+            let persona = self.persona_cache.get(&soul.identity.name, &soul.personality);
+            let step_context = build_context_with_persona(
+                persona.to_owned(),
+                &motivation,
+                &retrieved,
+                &perception.situation_summary(),
+                ContextBudget::new(self.config.max_context_tokens),
+            );
 
             // 3. THINK (outside DB transaction)
-            if let Some(ref ctx) = step_context {
-                let memory_strings: Vec<String> = ctx
-                    .memories
-                    .iter()
-                    .map(|s| format!("[{}] {}", s.memory.kind, s.memory.content))
-                    .collect();
-                let memory_refs: Vec<&str> = memory_strings.iter().map(String::as_str).collect();
-
-                let mut relationship_strings: Vec<String> = ctx
-                    .relationships
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "Peer {} (simulated sentiment {:+.2}): {}",
-                            r.peer_public_key.0, r.sentiment, r.summary
-                        )
-                    })
-                    .collect();
-                for mem in &ctx.relationship_memories {
-                    relationship_strings.push(format!("[relationship] {}", mem.content));
-                }
-                let relationship_refs: Vec<&str> =
-                    relationship_strings.iter().map(String::as_str).collect();
-                let incoming_refs: Vec<&str> = incoming_lines.iter().map(String::as_str).collect();
-
-                let prompt_input = PromptInput {
-                    persona: &ctx.persona,
-                    goals: &ctx.goals,
-                    drives: &ctx.drives,
-                    memories: &memory_refs,
-                    relationships: &relationship_refs,
-                    perception: &ctx.perception,
-                    untrusted: &incoming_refs,
-                    allowed_locations: &allowed_loc_refs,
-                };
-
-                let request = build_think_request(&prompt_input, self.config.max_output_tokens);
-                let rendered_prompt = format_prompt_for_trace(&request);
-                prompt_hash = sha256_hex(&rendered_prompt);
-                full_prompt = Some(rendered_prompt);
-
-                llm_calls += 1;
-                match self.chat_provider.complete(request.clone()).await {
-                    Ok(completion) => {
-                        total_tokens = total_tokens.saturating_add(completion.usage);
-                        total_latency_ms =
-                            total_latency_ms.saturating_add(duration_to_ms(completion.latency));
-                        raw_output = Some(completion.text.clone());
-
-                        match parse_think_output(&completion.text, &allowed_loc_refs) {
-                            Ok(parsed) => {
-                                thought = Some(parsed.thought);
-                                chosen_action = parsed.action;
-                            }
-                            Err(first_err) => {
-                                tracing::debug!(
-                                    validation_error = %first_err,
-                                    "first think output invalid; issuing single retry"
-                                );
-                                let retry_req = build_retry_request(&request, first_err);
-                                llm_calls += 1;
-                                match self.chat_provider.complete(retry_req).await {
-                                    Ok(retry_completion) => {
-                                        total_tokens =
-                                            total_tokens.saturating_add(retry_completion.usage);
-                                        total_latency_ms = total_latency_ms.saturating_add(
-                                            duration_to_ms(retry_completion.latency),
-                                        );
-                                        raw_output = Some(retry_completion.text.clone());
-
-                                        match parse_think_output(
-                                            &retry_completion.text,
-                                            &allowed_loc_refs,
-                                        ) {
-                                            Ok(parsed) => {
-                                                thought = Some(parsed.thought);
-                                                chosen_action = parsed.action;
-                                            }
-                                            Err(second_err) => {
-                                                tracing::warn!(
-                                                    validation_error = %second_err,
-                                                    "retry think output invalid; falling back to wait"
-                                                );
-                                                invalid_output_error = Some(second_err.to_string());
-                                                chosen_action = Action::Wait;
-                                            }
-                                        }
-                                    }
-                                    Err(err) => {
-                                        tracing::warn!(
-                                            error = %err,
-                                            "chat provider failed on retry; falling back to wait"
-                                        );
-                                        provider_error = Some(err);
-                                        chosen_action = Action::Wait;
-                                    }
-                                }
-                            }
-                        }
+            let prepared = match step_context {
+                Ok(ctx) => fit_think_request(ctx, &soul, &perception, &allowed_loc_refs, &self.config),
+                Err(ContextError::BudgetExceeded { required_tokens, .. }) => Err(required_tokens),
+                Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
+            };
+            if let Err(required_tokens) = prepared {
+                context_exceeded = Some((required_tokens, self.config.max_context_tokens));
+            }
+            if let Ok((original, recalled_ids)) = prepared {
+                let mut request = original.clone();
+                for attempt in 0..2 {
+                    let rendered = format_prompt_for_trace(&request);
+                    let required_tokens = estimate_tokens(&rendered);
+                    if required_tokens > self.config.max_context_tokens {
+                        context_exceeded = Some((required_tokens, self.config.max_context_tokens));
+                        break;
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            error = %err,
-                            "chat provider failed; falling back to wait"
-                        );
-                        provider_error = Some(err);
-                        chosen_action = Action::Wait;
+                    let result = self.route_chat(request, &provider_label, &mut chat).await?;
+                    trace.provider.clone_from(&chat.provider);
+                    if attempt == 0 && chat.calls > 0 {
+                        trace.recalled_ids = recalled_ids.clone();
+                        trace.prompt_hash = sha256_hex(&rendered);
+                        trace.prompt = Some(rendered);
+                    }
+                    let completion = match result {
+                        ChatAttempt::BudgetDenied { calls_used, calls_limit, at } => {
+                            trace.result = StepResult::BudgetExceeded { calls_used, calls_limit };
+                            let outcome = self.pause_step_for_budget(trace, chat.calls, embed_calls, at).await?;
+                            self.fallback_session = chat.session;
+                            return Ok(outcome);
+                        }
+                        ChatAttempt::Failed(failure) => {
+                            let outcome = self.pause_step_for_provider(trace, chat.calls, embed_calls, failure).await?;
+                            self.fallback_session = None;
+                            return Ok(outcome);
+                        }
+                        ChatAttempt::Completed(completion) => completion,
+                    };
+                    trace.tokens = trace.tokens.saturating_add(completion.usage);
+                    trace.latency_ms = trace.latency_ms.saturating_add(duration_to_ms(completion.latency));
+                    match parse_think_output(&completion.text, &allowed_loc_refs) {
+                        Ok(parsed) => {
+                            trace.raw_output = Some(completion.text);
+                            thought = Some(parsed.thought);
+                            chosen_action = parsed.action;
+                            break;
+                        }
+                        Err(error) => {
+                            trace.raw_output = Some(completion.text);
+                            let remaining = self.config.max_output_tokens
+                                .saturating_sub(trace.tokens.output_tokens);
+                            if attempt == 1 || remaining == 0 {
+                                invalid_output_error = Some(error.to_string());
+                                break;
+                            }
+                            request = build_retry_request(&original, error);
+                            request.max_tokens = remaining;
+                        }
                     }
                 }
             }
@@ -1149,13 +1200,36 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 invalid_output_error.get_or_insert_with(|| val_err.to_string());
                 chosen_action = Action::Wait;
             }
+            // Embed the perception and intended action before dispatch so a provider failure
+            // can still replace the action with Wait. The episode includes the actual result.
+            let episode_query = format_episode_content(&perception, &chosen_action, None);
+            let episode_embedding = match self
+                .embed_one(&episode_query, &soul.meta.mind.embedding_model, &mut embed_calls)
+                .await?
+            {
+                Ok(embedding) => embedding,
+                Err(error) => {
+                    if chat.calls == 0 {
+                        embedding_label.clone_into(&mut trace.provider);
+                    }
+                    let outcome = self.pause_step_for_provider(trace, chat.calls, embed_calls, error.into()).await?;
+                    self.fallback_session = None;
+                    return Ok(outcome);
+                }
+            };
+            trace.action = chosen_action.clone();
+            if !self.commit_dispatch_intent(&mut trace, chat.calls).await? {
+                self.fallback_session = chat.session;
+                return Ok(StepOutcome {
+                    thought,
+                    ..aborted_outcome(trace, chat.calls, embed_calls)
+                });
+            }
             let action_outcome = self
                 .dispatch_action(input.tick, chosen_action.clone())
                 .await;
 
-            let trace_result = if let Some(err) = provider_error {
-                StepResult::ProviderError { error: err }
-            } else if let Some((required_tokens, budget_tokens)) = budget_exceeded {
+            trace.result = if let Some((required_tokens, budget_tokens)) = context_exceeded {
                 StepResult::ContextBudgetExceeded {
                     required_tokens,
                     budget_tokens,
@@ -1180,50 +1254,6 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             };
 
-            // 5. REMEMBER (compute updates outside TX, commit atomically inside Store::begin_step)
-            let alone = other_present.is_empty();
-            let active = !matches!(chosen_action, Action::Wait)
-                && matches!(action_outcome, ActionOutcome::Accepted { .. });
-            soul.motivation
-                .drives
-                .apply(DriveEvent::Tick { alone, active });
-
-            if had_conversation(&soul.identity.public_key, &perception, &chosen_action, &action_outcome) {
-                soul.motivation.drives.apply(DriveEvent::Conversation);
-            }
-
-            let moved_to_new_place = match (&chosen_action, &action_outcome) {
-                (Action::Move { location }, ActionOutcome::Accepted { .. })
-                    if location != &input.location && !self.visited_locations.contains(location) =>
-                {
-                    soul.motivation.drives.apply(DriveEvent::NewPlace);
-                    Some(location.clone())
-                }
-                _ => None,
-            };
-
-            let goal_updates = self.goal_progress_updater.compute_updates(
-                &soul,
-                &perception,
-                thought.as_deref(),
-                &chosen_action,
-                &action_outcome,
-            );
-            let mut applied_goal_progress = false;
-            for update in goal_updates {
-                let clamped = truncate_chars(&update.progress_note, soul_limits::PROGRESS_NOTE);
-                match soul.motivation.set_progress_note(update.goal_id, &clamped) {
-                    Ok(()) => applied_goal_progress = true,
-                    Err(err) => {
-                        tracing::warn!(
-                            goal_id = %update.goal_id,
-                            error = %err,
-                            "ignoring invalid goal progress update"
-                        );
-                    }
-                }
-            }
-
             let peers = involved_peers(&soul.identity.public_key, &perception, &chosen_action);
             let existing_relationships = if peers.is_empty() {
                 Vec::new()
@@ -1245,68 +1275,89 @@ impl<C: Clock + Clone> AgentLoop<C> {
             };
             let relationship_updates = self.relationship_updater.compute_updates(&rel_ctx);
 
-            let episode_content = format_episode_content(&perception, &chosen_action, &action_outcome);
-            let episode_importance = fallback_importance(&chosen_action, applied_goal_progress);
-            let episode_embedding = if provider_error.is_none() {
-                embed_calls += 1;
-                match self
-                    .embed_one(&episode_content, &soul.meta.mind.embedding_model)
-                    .await
+            // 5. REMEMBER. Apply step updates to the latest soul under the write lock.
+            let mut tx = self.begin_write().await?;
+            let state = self.state_on(&mut tx).await?;
+            let mut latest = Store::get_soul_on(&mut tx, self.agent_id).await?
+                .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+            let alone = other_present.is_empty();
+            let active = !matches!(chosen_action, Action::Wait)
+                && matches!(action_outcome, ActionOutcome::Accepted { .. });
+            latest.motivation
+                .drives
+                .apply(DriveEvent::Tick { alone, active });
+
+            if had_conversation(&soul.identity.public_key, &perception, &chosen_action, &action_outcome) {
+                latest.motivation.drives.apply(DriveEvent::Conversation);
+            }
+
+            let moved_to_new_place = match (&chosen_action, &action_outcome) {
+                (Action::Move { location }, ActionOutcome::Accepted { .. })
+                    if location != &input.location && !self.visited_locations.contains(location) =>
                 {
-                    Ok(emb) => Some(emb),
+                    latest.motivation.drives.apply(DriveEvent::NewPlace);
+                    Some(location.clone())
+                }
+                _ => None,
+            };
+
+            let goal_updates = self.goal_progress_updater.compute_updates(
+                &soul,
+                &perception,
+                thought.as_deref(),
+                &chosen_action,
+                &action_outcome,
+            );
+            let mut applied_goal_progress = false;
+            for update in goal_updates {
+                // A goal edited during the step may no longer match the thought.
+                let original_goal = soul.motivation.goals.iter().find(|g| g.id == update.goal_id);
+                let current_goal = latest.motivation.goals.iter().find(|g| g.id == update.goal_id);
+                if current_goal != original_goal {
+                    continue;
+                }
+                let clamped = truncate_chars(&update.progress_note, soul_limits::PROGRESS_NOTE);
+                match latest.motivation.set_progress_note(update.goal_id, &clamped) {
+                    Ok(()) => applied_goal_progress = true,
                     Err(err) => {
                         tracing::warn!(
+                            goal_id = %update.goal_id,
                             error = %err,
-                            "embedding provider failed for episode memory; storing without embedding"
+                            "ignoring invalid goal progress update"
                         );
-                        None
                     }
                 }
-            } else {
-                None
-            };
+            }
+
+            let episode_content = format_episode_content(&perception, &chosen_action, Some(&action_outcome));
+            let episode_importance = fallback_importance(&chosen_action, applied_goal_progress);
             let episode = Memory {
                 id: MemoryId::new(),
                 agent_id: self.agent_id,
                 kind: MemoryKind::Episode,
                 content: episode_content,
-                embedding: episode_embedding,
+                embedding: Some(episode_embedding),
                 importance: episode_importance,
                 created_at: now,
                 last_accessed_at: None,
                 subjects: peers,
                 source_ids: Vec::new(),
             };
-            let episode_id = episode.id;
-
-            let trace = StepTrace {
-                agent_id: self.agent_id,
-                step_id,
-                tick: input.tick,
-                perception: perception_json,
-                recalled_ids: recalled_ids.clone(),
-                prompt_hash,
-                prompt: full_prompt,
-                raw_output,
-                action: chosen_action.clone(),
-                result: trace_result,
-                tokens: total_tokens,
-                latency_ms: total_latency_ms,
-                provider: provider_label,
-                created_at: now,
+            let episode_id = if state == AgentState::Retired {
+                None
+            } else {
+                MemoryStore::insert_memory_on(&mut tx, &episode).await?;
+                for rel in &relationship_updates {
+                    MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
+                }
+                Store::update_soul_on_at(&mut tx, &latest, self.clock.now()).await?;
+                Some(episode.id)
             };
-
-            let mut tx = self.store.begin_step(self.agent_id).await?;
-            MemoryStore::touch_memories_on(&mut tx, &recalled_ids, now).await?;
-            MemoryStore::insert_memory_on(&mut tx, &episode).await?;
-            for rel in &relationship_updates {
-                MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
-            }
-            Store::update_soul_on_at(&mut tx, &soul, now).await?;
-            TraceStore::insert_trace_on(&mut tx, &trace, self.config.max_prompt_history).await?;
+            TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
             tx.commit().await.map_err(StoreError::from)?;
 
             // Publish in-memory updates only after transaction commit succeeds.
+            self.fallback_session = chat.session;
             self.consecutive_idle_ticks = 0;
             self.visited_locations.insert(input.location);
             if let Some(new_loc) = moved_to_new_place {
@@ -1314,12 +1365,14 @@ impl<C: Clock + Clone> AgentLoop<C> {
             }
 
             let mut reflections_created = Vec::new();
-            if self.config.auto_reflect && provider_error.is_none() {
+            let mut paused_by_budget = false;
+            if self.config.auto_reflect {
                 match self.maybe_reflect().await {
                     Ok(ReflectionOutcome::Reflected { reflections, .. }) => {
                         reflections_created = reflections.into_iter().map(|m| m.id).collect();
                     }
                     Ok(ReflectionOutcome::NotDue { .. }) => {}
+                    Ok(ReflectionOutcome::BudgetExceeded { .. }) => paused_by_budget = true,
                     Ok(ReflectionOutcome::Failed { reason, .. }) => {
                         tracing::warn!(reason = %reason, "automatic reflection failed; continuing loop");
                     }
@@ -1337,10 +1390,11 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 action: chosen_action,
                 action_outcome,
                 trace,
-                episode_id: Some(episode_id),
-                llm_calls,
+                episode_id,
+                llm_calls: chat.calls,
                 embed_calls,
-                provider_error,
+                provider_error: None,
+                paused_by_budget,
                 reflections_created,
             })
         }
@@ -1377,10 +1431,8 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 });
             }
 
-            let pending_importance: u32 = new_episodes
-                .iter()
-                .map(|ep| u32::from(ep.importance))
-                .sum();
+            let pending_importance: u32 =
+                new_episodes.iter().map(|ep| u32::from(ep.importance)).sum();
             let threshold = self.config.reflection_importance_threshold;
             let threshold_due = pending_importance >= threshold;
             let reference_time = last_reflection
@@ -1407,21 +1459,57 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 },
             };
 
-            let selected = select_reflection_episodes(
-                &new_episodes,
-                self.config.max_reflection_episodes,
-                self.config.max_context_tokens,
-            );
-            let episode_texts: Vec<&str> = selected.iter().map(|e| e.content.as_str()).collect();
-            let request =
-                build_reflection_request(&episode_texts, self.config.max_reflection_output_tokens);
+            if self
+                .store
+                .traces()
+                .last_failed_reflection_at(self.agent_id)
+                .await?
+                .is_some_and(|at| now - at < self.config.reflection_interval)
+            {
+                return Ok(ReflectionOutcome::NotDue {
+                    pending_importance,
+                    pending_episodes: new_episodes.len(),
+                });
+            }
 
-            let completion = match self.chat_provider.complete(request).await {
-                Ok(c) => c,
-                Err(err) => {
-                    return Ok(ReflectionOutcome::Failed {
-                        reason: err.to_string(),
-                        provider_error: Some(err),
+            let Some((selected, request)) = select_reflection_episodes(&new_episodes, &self.config)
+            else {
+                return Ok(ReflectionOutcome::Failed {
+                    reason: "no reflection episode fits the context budget".to_owned(),
+                    provider_error: None,
+                });
+            };
+            let rendered = format_prompt_for_trace(&request);
+
+            let mut chat = ChatRun::new(self.fallback_session);
+            let label = self
+                .config
+                .provider_label
+                .as_deref()
+                .unwrap_or(&soul.meta.mind.provider);
+            let completion = match self.route_chat(request, label, &mut chat).await? {
+                ChatAttempt::Completed(completion) => completion,
+                ChatAttempt::Failed(failure) => {
+                    return self.pause_reflection_for_provider(failure).await;
+                }
+                ChatAttempt::BudgetDenied {
+                    calls_used,
+                    calls_limit,
+                    at,
+                } => {
+                    self.store
+                        .budgets()
+                        .pause_for_budget_exceeded(self.agent_id, at)
+                        .await?;
+                    self.fallback_session = chat.session;
+                    tracing::info!(
+                        calls_used,
+                        calls_limit,
+                        "reflection blocked by hourly call budget"
+                    );
+                    return Ok(ReflectionOutcome::BudgetExceeded {
+                        calls_used,
+                        calls_limit,
                     });
                 }
             };
@@ -1429,6 +1517,29 @@ impl<C: Clock + Clone> AgentLoop<C> {
             let texts = match parse_reflections(&completion.text) {
                 Ok(parsed) => parsed,
                 Err(err) => {
+                    let traces = self.store.traces();
+                    traces
+                        .insert_trace(
+                            &StepTrace {
+                                agent_id: self.agent_id,
+                                step_id: traces.next_step_id(self.agent_id).await?,
+                                tick: 0,
+                                perception: "{}".to_owned(),
+                                recalled_ids: selected.iter().map(|ep| ep.id).collect(),
+                                prompt_hash: sha256_hex(&rendered),
+                                prompt: Some(rendered),
+                                raw_output: Some(completion.text),
+                                action: Action::Wait,
+                                result: StepResult::ReflectionParseFailed,
+                                tokens: completion.usage,
+                                latency_ms: duration_to_ms(completion.latency),
+                                provider: chat.provider,
+                                created_at: self.clock.now(),
+                            },
+                            self.config.max_prompt_history,
+                        )
+                        .await?;
+                    self.fallback_session = chat.session;
                     return Ok(ReflectionOutcome::Failed {
                         reason: err.to_string(),
                         provider_error: None,
@@ -1437,28 +1548,34 @@ impl<C: Clock + Clone> AgentLoop<C> {
             };
 
             // Embed all 1-3 reflections in one batch outside the write transaction.
-            let embeddings = match self.embedding_provider.embed(&texts).await {
-                Ok(vectors) if vectors.len() == texts.len() => vectors
-                    .into_iter()
-                    .map(|vec| MemoryEmbedding::new(&soul.meta.mind.embedding_model, vec).ok())
-                    .collect::<Vec<_>>(),
+            let mut embed_calls = 0;
+            let embeddings = match self.tracked_embed(&texts, &mut embed_calls).await? {
+                Ok(vectors) if vectors.len() == texts.len() => {
+                    let embeddings: Result<Vec<_>, _> = vectors
+                        .into_iter()
+                        .map(|vec| MemoryEmbedding::new(&soul.meta.mind.embedding_model, vec))
+                        .collect();
+                    match embeddings {
+                        Ok(embeddings) => embeddings,
+                        Err(_) => {
+                            return self
+                                .pause_reflection_for_provider(
+                                    ProviderError::InvalidResponse.into(),
+                                )
+                                .await;
+                        }
+                    }
+                }
                 Ok(_) => {
-                    tracing::warn!(
-                        "reflection embedding batch length mismatch; storing reflections without embeddings"
-                    );
-                    vec![None; texts.len()]
+                    return self
+                        .pause_reflection_for_provider(ProviderError::InvalidResponse.into())
+                        .await;
                 }
-                Err(err) => {
-                    tracing::warn!(
-                        error = %err,
-                        "embedding provider failed for reflections; storing without embeddings"
-                    );
-                    vec![None; texts.len()]
-                }
+                Err(error) => return self.pause_reflection_for_provider(error.into()).await,
             };
 
             let source_ids: Vec<MemoryId> = selected.iter().map(|e| e.id).collect();
-            let subjects = collect_unique_subjects(&selected);
+            let subjects = collect_unique_subjects(selected);
             let reflection_importance = selected
                 .iter()
                 .map(|e| e.importance)
@@ -1474,7 +1591,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     agent_id: self.agent_id,
                     kind: MemoryKind::Reflection,
                     content,
-                    embedding,
+                    embedding: Some(embedding),
                     importance: reflection_importance,
                     created_at: now,
                     last_accessed_at: None,
@@ -1489,6 +1606,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
             }
             tx.commit().await.map_err(StoreError::from)?;
 
+            self.fallback_session = chat.session;
             tracing::info!(
                 reflections = reflections.len(),
                 source_episodes = source_ids.len(),
@@ -1506,18 +1624,169 @@ impl<C: Clock + Clone> AgentLoop<C> {
         .await
     }
 
+    async fn pause_reflection_for_provider(
+        &mut self,
+        failure: ProviderFailure,
+    ) -> Result<ReflectionOutcome, LoopError> {
+        let reason = failure.reason();
+        let mut tx = self.store.begin_step(self.agent_id).await?;
+        record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), &reason).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        self.fallback_session = None;
+        Ok(ReflectionOutcome::Failed {
+            reason,
+            provider_error: Some(failure.error),
+        })
+    }
+
+    /// Starts a write transaction that, unlike [`Store::begin_step`], also accepts an agent
+    /// that has left `Awake`, so that its step can still be recorded.
+    async fn begin_write(&self) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, LoopError> {
+        Ok(self
+            .store
+            .pool()
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(StoreError::from)?)
+    }
+
+    async fn state_on(&self, conn: &mut sqlx::SqliteConnection) -> Result<AgentState, LoopError> {
+        current_state(conn, self.agent_id)
+            .await?
+            .ok_or(LoopError::AgentNotFound(self.agent_id))
+    }
+
+    /// Re-reads the lifecycle state and commits the trace before anything reaches the sink.
+    /// Returns `false`, after recording [`StepResult::Aborted`], if dispatch is not allowed.
+    async fn commit_dispatch_intent(
+        &self,
+        trace: &mut StepTrace,
+        llm_calls: u32,
+    ) -> Result<bool, LoopError> {
+        let mut tx = self.begin_write().await?;
+        let state = self.state_on(&mut tx).await?;
+        let allowed = state == AgentState::Awake;
+        trace.result = if allowed {
+            StepResult::DispatchPending
+        } else {
+            aborted_result(state)
+        };
+        self.persist_step_trace(&mut tx, trace, llm_calls).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(allowed)
+    }
+
+    async fn pause_step_for_provider(
+        &self,
+        mut trace: StepTrace,
+        llm_calls: u32,
+        embed_calls: u32,
+        failure: ProviderFailure,
+    ) -> Result<StepOutcome, LoopError> {
+        if !self.commit_dispatch_intent(&mut trace, llm_calls).await? {
+            return Ok(StepOutcome {
+                provider_error: Some(failure.error),
+                ..aborted_outcome(trace, llm_calls, embed_calls)
+            });
+        }
+        let action_outcome = self.dispatch_action(trace.tick, Action::Wait).await;
+        trace.result = failure.trace_result();
+        let mut tx = self.begin_write().await?;
+        // A user pause or sleep during dispatch keeps its own reason.
+        if self.state_on(&mut tx).await? == AgentState::Awake {
+            record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), &failure.reason())
+                .await?;
+        }
+        TraceStore::finish_dispatch_on(&mut tx, &trace).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        Ok(StepOutcome {
+            step_id: trace.step_id,
+            tick: trace.tick,
+            skipped: false,
+            thought: None,
+            action: Action::Wait,
+            action_outcome,
+            trace,
+            episode_id: None,
+            llm_calls,
+            embed_calls,
+            provider_error: Some(failure.error),
+            paused_by_budget: false,
+            reflections_created: Vec::new(),
+        })
+    }
+
+    async fn persist_step_trace(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        trace: &StepTrace,
+        llm_calls: u32,
+    ) -> Result<(), LoopError> {
+        if llm_calls > 0 {
+            BudgetStore::record_step_on(tx, self.agent_id, trace.created_at, trace.tokens).await?;
+        }
+        MemoryStore::touch_memories_on(tx, &trace.recalled_ids, trace.created_at).await?;
+        TraceStore::insert_trace_on(tx, trace, self.config.max_prompt_history).await?;
+        Ok(())
+    }
+
+    async fn pause_step_for_budget(
+        &self,
+        mut trace: StepTrace,
+        llm_calls: u32,
+        embed_calls: u32,
+        at: OffsetDateTime,
+    ) -> Result<StepOutcome, LoopError> {
+        let mut tx = self.begin_write().await?;
+        let state = self.state_on(&mut tx).await?;
+        if state == AgentState::Awake {
+            record_budget_pause_on(&mut tx, self.agent_id, at).await?;
+        } else {
+            trace.result = aborted_result(state);
+        }
+        self.persist_step_trace(&mut tx, &trace, llm_calls).await?;
+        tx.commit().await.map_err(StoreError::from)?;
+        if state != AgentState::Awake {
+            return Ok(aborted_outcome(trace, llm_calls, embed_calls));
+        }
+        tracing::info!("reasoning step stopped by hourly call budget");
+        Ok(StepOutcome {
+            step_id: trace.step_id,
+            tick: trace.tick,
+            skipped: false,
+            thought: None,
+            action: Action::Wait,
+            action_outcome: ActionOutcome::Rejected {
+                reason: "budget_exceeded".to_owned(),
+            },
+            trace,
+            episode_id: None,
+            llm_calls,
+            embed_calls,
+            provider_error: None,
+            paused_by_budget: true,
+            reflections_created: Vec::new(),
+        })
+    }
+
     async fn embed_one(
         &self,
         text: &str,
         embedding_model: &str,
-    ) -> Result<MemoryEmbedding, ProviderError> {
+        calls: &mut u32,
+    ) -> Result<Result<MemoryEmbedding, ProviderError>, BudgetError> {
         let inputs = [text.to_owned()];
-        let mut vectors = self.embedding_provider.embed(&inputs).await?;
-        if vectors.len() != 1 {
-            return Err(ProviderError::InvalidResponse);
-        }
-        let values = vectors.swap_remove(0);
-        MemoryEmbedding::new(embedding_model, values).map_err(|_| ProviderError::InvalidResponse)
+        Ok(self
+            .tracked_embed(&inputs, calls)
+            .await?
+            .and_then(|mut vectors| {
+                if vectors.len() != 1 {
+                    return Err(ProviderError::InvalidResponse);
+                }
+                let values = vectors.swap_remove(0);
+                MemoryEmbedding::new(embedding_model, values)
+                    .map_err(|_| ProviderError::InvalidResponse)
+            }))
     }
 
     async fn dispatch_action(&self, tick: u64, action: Action) -> ActionOutcome {
@@ -1530,6 +1799,33 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             }
         }
+    }
+}
+
+fn aborted_result(state: AgentState) -> StepResult {
+    StepResult::Aborted {
+        state: state.as_str().to_owned(),
+    }
+}
+
+/// Outcome of a step stopped because the agent left `Awake`: nothing was dispatched.
+fn aborted_outcome(trace: StepTrace, llm_calls: u32, embed_calls: u32) -> StepOutcome {
+    StepOutcome {
+        step_id: trace.step_id,
+        tick: trace.tick,
+        skipped: false,
+        thought: None,
+        action: Action::Wait,
+        action_outcome: ActionOutcome::Rejected {
+            reason: "agent_not_awake".to_owned(),
+        },
+        trace,
+        episode_id: None,
+        llm_calls,
+        embed_calls,
+        provider_error: None,
+        paused_by_budget: false,
+        reflections_created: Vec::new(),
     }
 }
 
@@ -1553,18 +1849,81 @@ fn format_prompt_for_trace(request: &CompletionRequest) -> String {
         .join("\n\n")
 }
 
-fn estimate_prompt_overhead(incoming: &[String], allowed_locations: &[&str]) -> u32 {
-    let incoming_tokens: u32 = incoming
+fn fit_think_request(
+    mut ctx: AgentContext,
+    soul: &Soul,
+    perception: &Perception,
+    allowed_locations: &[&str],
+    config: &AgentLoopConfig,
+) -> Result<(CompletionRequest, Vec<MemoryId>), u32> {
+    let mut incoming: Vec<_> = perception
+        .incoming_lines()
+        .take(MAX_PROMPT_INCOMING_LINES)
+        .map(|line| truncate_chars(&line, memory_limits::CONTENT))
+        .collect();
+    let mut goal_progress: Vec<_> = soul
+        .motivation
+        .active_goals()
         .iter()
-        .map(|line| estimate_tokens(line))
-        .fold(0_u32, u32::saturating_add);
-    let location_tokens: u32 = allowed_locations
-        .iter()
-        .map(|loc| estimate_tokens(loc))
-        .fold(0_u32, u32::saturating_add);
-    PROMPT_FRAMING_RESERVE_TOKENS
-        .saturating_add(incoming_tokens)
-        .saturating_add(location_tokens)
+        .filter(|goal| !goal.progress_note.trim().is_empty())
+        .map(|goal| format!("{} — progress: {}", goal.text, goal.progress_note))
+        .collect();
+    loop {
+        let memories: Vec<_> = ctx
+            .memories
+            .iter()
+            .map(|entry| format!("[{}] {}", entry.memory.kind, entry.memory.content))
+            .collect();
+        let relationships: Vec<_> = ctx
+            .relationships
+            .iter()
+            .map(|r| {
+                format!(
+                    "Peer {} (simulated sentiment {:+.2}): {}",
+                    r.peer_public_key.0, r.sentiment, r.summary
+                )
+            })
+            .chain(
+                ctx.relationship_memories
+                    .iter()
+                    .map(|m| format!("[relationship] {}", m.content)),
+            )
+            .collect();
+        let request = build_think_request(
+            &PromptInput {
+                persona: &ctx.persona,
+                goals: &ctx.goals,
+                goal_progress: &goal_progress.iter().map(String::as_str).collect::<Vec<_>>(),
+                drives: &ctx.drives,
+                memories: &memories.iter().map(String::as_str).collect::<Vec<_>>(),
+                relationships: &relationships.iter().map(String::as_str).collect::<Vec<_>>(),
+                perception: &ctx.perception,
+                untrusted: &incoming.iter().map(String::as_str).collect::<Vec<_>>(),
+                allowed_locations,
+            },
+            config.max_output_tokens,
+        );
+        let required = estimate_tokens(&format_prompt_for_trace(&request));
+        if required <= config.max_context_tokens {
+            return Ok((request, ctx.included_memory_ids()));
+        }
+        if ctx.memories.pop().is_some()
+            || ctx.relationship_memories.pop().is_some()
+            || ctx.relationships.pop().is_some()
+            || goal_progress.pop().is_some()
+        {
+            continue;
+        }
+        match incoming.as_mut_slice() {
+            [line] if line.chars().count() > 1 => {
+                *line = truncate_chars(line, line.chars().count() / 2)
+            }
+            [] => return Err(required),
+            _ => {
+                incoming.pop();
+            }
+        }
+    }
 }
 
 fn render_realm_event(event: &RealmEvent) -> String {
@@ -1609,29 +1968,38 @@ fn describe_action(action: &Action) -> String {
 fn format_episode_content(
     perception: &Perception,
     action: &Action,
-    outcome: &ActionOutcome,
+    outcome: Option<&ActionOutcome>,
 ) -> String {
-    let mut parts = Vec::new();
-    let incoming = perception.render_incoming();
-    if !incoming.is_empty() {
-        parts.push(incoming.join(" "));
-    }
     let act_sentence = match outcome {
-        ActionOutcome::Accepted { .. } => match action {
+        None => format!("Intended action: {}.", describe_action(action)),
+        Some(ActionOutcome::Accepted { .. }) => match action {
             Action::Move { location } => format!("I moved to {location}."),
             Action::Say { text } => format!("I said: {text}"),
             Action::Message { to, text } => format!("I messaged {}: {text}", to.0),
             Action::Wait => "I waited.".to_owned(),
         },
-        ActionOutcome::Rejected { reason } => {
-            format!("I couldn't {} ({reason}).", describe_action(action))
+        Some(ActionOutcome::Rejected { reason }) => {
+            format!(
+                "I couldn't {} ({}).",
+                truncate_chars(&describe_action(action), memory_limits::CONTENT * 3 / 4),
+                truncate_chars(reason, memory_limits::CONTENT / 8),
+            )
         }
     };
-    parts.push(act_sentence);
-    truncate_chars(
-        &format!("In {}: {}", perception.location, parts.join(" ")),
-        memory_limits::CONTENT,
-    )
+    let mut action = truncate_chars(&act_sentence, memory_limits::CONTENT);
+    let remaining = memory_limits::CONTENT - action.chars().count();
+    if remaining > 1 {
+        let mut context = format!("In {}:", perception.location);
+        for line in perception.incoming_lines() {
+            if context.chars().count() >= remaining - 1 {
+                break;
+            }
+            context.push(' ');
+            context.push_str(&line);
+        }
+        action = format!("{} {action}", truncate_chars(&context, remaining - 1));
+    }
+    action
 }
 
 fn involved_peers(
@@ -1690,28 +2058,26 @@ fn had_conversation(
 
 fn select_reflection_episodes<'a>(
     episodes: &'a [Memory],
-    max_episodes: usize,
-    max_context_tokens: u32,
-) -> Vec<&'a Memory> {
-    let start = episodes.len().saturating_sub(max_episodes);
-    let mut slice: Vec<&'a Memory> = episodes[start..].iter().collect();
-    let budget = max_context_tokens
-        .saturating_sub(PROMPT_FRAMING_RESERVE_TOKENS)
-        .max(64);
-    while slice.len() > 1 {
-        let tokens: u32 = slice
-            .iter()
-            .map(|ep| estimate_tokens(&ep.content))
-            .fold(0_u32, u32::saturating_add);
-        if tokens <= budget {
-            break;
+    config: &AgentLoopConfig,
+) -> Option<(&'a [Memory], CompletionRequest)> {
+    let first = episodes
+        .len()
+        .saturating_sub(config.max_reflection_episodes);
+    let max_output = config
+        .max_reflection_output_tokens
+        .min(config.max_output_tokens);
+    for start in first..episodes.len() {
+        let selected = &episodes[start..];
+        let texts: Vec<_> = selected.iter().map(|ep| ep.content.as_str()).collect();
+        let request = build_reflection_request(&texts, max_output);
+        if estimate_tokens(&format_prompt_for_trace(&request)) <= config.max_context_tokens {
+            return Some((selected, request));
         }
-        slice.remove(0);
     }
-    slice
+    None
 }
 
-fn collect_unique_subjects(episodes: &[&Memory]) -> Vec<PublicKey> {
+fn collect_unique_subjects(episodes: &[Memory]) -> Vec<PublicKey> {
     let mut seen: HashSet<&str> = HashSet::new();
     let mut out = Vec::new();
     for ep in episodes {

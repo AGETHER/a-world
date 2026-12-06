@@ -423,16 +423,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Keep LLM usage bounded and visible ([PROJECT_RULES §7](../PROJECT_RULES.md#7-cost-awareness)).
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [ ] Per-agent counters: calls/hour, input/output tokens per step and per day
-  - [ ] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
-  - [ ] Exceeding a budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
-  - [ ] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
-  - [ ] Usage summary API for the desktop app
+  - [x] Per-agent counters: persisted calls/hour, input/output tokens per step and per day, separate embedding call counts
+  - [x] Budgets (defaults: 120 calls/hour, 2,000 output / 8,000 context tokens per step)
+  - [x] Exceeding the hourly chat call budget moves the agent to Paused with reason `budget_exceeded`; hourly window reset resumes it
+  - [x] Optional user-entered price per 1k tokens for cost estimates (no built-in price list)
+  - [x] Usage summary API for the desktop app
 - **Acceptance criteria:**
-  - [ ] An agent can never exceed its call budget within a window
-  - [ ] Usage numbers match provider-reported usage in tests
+  - [x] An agent can never exceed its call budget within a window
+  - [x] Usage numbers match provider-reported usage in tests
 - **Test / verification:** Tests with MockProvider and a controllable clock: exceed budget → Paused; window reset → Awake; usage aggregation correctness.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-19 · Provider error handling and fallback
 - **ID:** MVP-19
@@ -441,23 +441,23 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Survive provider failures predictably without losing state.
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [ ] Retry with backoff 2 s / 4 s / 8 s for timeout, rate limit and unavailable errors
-  - [ ] No retry for auth and model-not-found errors; pause immediately with reason
-  - [ ] After 3 failed attempts: agent → Paused with reason and error class
-  - [ ] Fallback within a step: `wait` action, step recorded as failed in trace
-  - [ ] Optional fallback chat provider per [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider): used only when the primary would pause the agent and the user has consented
-  - [ ] Fallback is refused if `consented_at` is missing or the fallback config changed after consent
-  - [ ] Embedding failures never fall back
-  - [ ] While on fallback, retry primary at most every 10 min (configurable) and switch back on success
-  - [ ] Fallback failure → Paused with both errors recorded; no chained fallbacks
-  - [ ] Trace records the provider used per step; runtime exposes "on fallback" state for the UI
+  - [x] Retry with backoff 2 s / 4 s / 8 s for timeout, rate limit and unavailable errors
+  - [x] No retry for auth and model-not-found errors; pause immediately with reason
+  - [x] After 3 failed attempts: agent → Paused with reason and error class
+  - [x] Fallback within a step: `wait` action, step recorded as failed in trace
+  - [x] Optional fallback chat provider per [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider): used only when the primary would pause the agent and the user has consented
+  - [x] Fallback is refused if `consented_at` is missing or the fallback config changed after consent
+  - [x] Embedding failures never fall back
+  - [x] While on fallback, retry primary at most every 10 min (configurable) and switch back on success
+  - [x] Fallback failure → Paused with both errors recorded; no chained fallbacks
+  - [x] Trace records the provider used per step; runtime exposes "on fallback" state for the UI
 - **Acceptance criteria:**
-  - [ ] Each error class follows the documented behavior
-  - [ ] Provider failure never corrupts soul, memory or state
-  - [ ] Without valid consent, no request is ever sent to the fallback provider
-  - [ ] Fallback calls count against the same agent budget
-- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back.
-- **Status:** `NOT STARTED`
+  - [x] Each error class follows the documented behavior
+  - [x] Provider failure never corrupts soul, memory or state
+  - [x] Without valid consent, no request is ever sent to the fallback provider
+  - [x] Fallback calls count against the same agent budget
+- **Test / verification:** MockProvider injecting each error class with a controllable clock; assert retries, delays, final state and trace entries. Two MockProviders (primary, fallback): consented fallback used, unconsented fallback never called (zero requests), config change invalidates consent, return to primary after recovery, both failing → Paused, embedding failure does not fall back, and budget denial blocks provider calls.
+- **Status:** `IN REVIEW`
 
 ---
 
