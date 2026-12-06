@@ -107,7 +107,10 @@ pause was for an exhausted budget in an earlier UTC hour. User pauses require us
 action.
 
 The MVP-11 context builder budgets prompt content (8,000 estimated tokens by
-default). The runtime also checks the assembled prompt, including on a retry.
+default). The runtime measures the final think prompt after JSON escaping,
+including on a retry. It drops lowest-scored memories first, then relationships,
+then trims incoming text. At most 64 incoming lines of 1,000 characters each enter
+prompt fitting. Only memories sent to a chat provider have their access times updated.
 The output limit (2,000 tokens by default) is sent as `max_tokens`, with corrective
 retries limited to the remaining output tokens for the step.
 
