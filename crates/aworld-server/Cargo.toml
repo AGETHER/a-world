@@ -34,6 +34,7 @@ tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
 # End-to-end tests drive the real runtime link client against the gateway (test-only).
 aworld-runtime = { workspace = true }
+aworld-mind = { workspace = true }
 
 [lints]
 workspace = true

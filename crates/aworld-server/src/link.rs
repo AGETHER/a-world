@@ -316,6 +316,14 @@ pub(crate) enum ServerFrame {
         tick: u64,
         event: aworld_realm::RealmEvent,
     },
+    /// Where `agent` is and who is there, pushed when it wakes and after it moves.
+    Presence {
+        agent: PublicKey,
+        tick: u64,
+        location: String,
+        locations: Vec<String>,
+        present: Vec<PublicKey>,
+    },
     /// The realm's decision on one of `agent`'s actions (pushed after the tick).
     Outcome {
         agent: PublicKey,
@@ -398,6 +406,12 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
                         let mut frames: Vec<ServerFrame> = reply.into_iter().collect();
                         if let Some(agent) = flush {
                             gateway.hub.register(&agent, connection, notify_tx.clone());
+                            // After registering, so the realm host can push to the new route.
+                            gateway
+                                .signal(crate::world::PresenceSignal::Connected(PublicKey(
+                                    agent.clone(),
+                                )))
+                                .await;
                             frames.extend(flush_queue(&gateway, &mut session, &agent).await);
                         }
                         frames
@@ -528,12 +542,7 @@ async fn handle_text<S: LinkStore>(
         ClientFrame::Auth { agent, sig } => {
             let reply = auth(session, agent, &sig);
             let flush = match &reply {
-                ServerFrame::Authenticated { agent } => {
-                    gateway
-                        .signal(crate::world::PresenceSignal::Connected(agent.clone()))
-                        .await;
-                    Some(agent.0.clone())
-                }
+                ServerFrame::Authenticated { agent } => Some(agent.0.clone()),
                 _ => None,
             };
             (Some(reply), flush)

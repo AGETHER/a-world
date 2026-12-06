@@ -1,5 +1,6 @@
 //! End-to-end realm host tests: gateway + realm host + the runtime's `LinkClient`.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -97,9 +98,11 @@ async fn expect(agent: &mut Agent, want: impl Fn(&RealmEvent) -> bool) -> RealmE
     tokio::time::timeout(WAIT, async {
         loop {
             let update = agent.events.recv().await.unwrap();
-            assert_eq!(update.agent, agent.key);
-            if want(&update.event) {
-                return update.event;
+            assert_eq!(update.agent(), &agent.key);
+            if let RealmUpdate::Event { event, .. } = update
+                && want(&event)
+            {
+                return event;
             }
         }
     })
@@ -111,7 +114,9 @@ async fn expect(agent: &mut Agent, want: impl Fn(&RealmEvent) -> bool) -> RealmE
 async fn silent(agent: &mut Agent, window: Duration, unwanted: impl Fn(&RealmEvent) -> bool) {
     let deadline = tokio::time::Instant::now() + window;
     while let Ok(Some(update)) = tokio::time::timeout_at(deadline, agent.events.recv()).await {
-        assert!(!unwanted(&update.event), "unexpected {:?}", update.event);
+        if let RealmUpdate::Event { event, .. } = update {
+            assert!(!unwanted(&event), "unexpected {event:?}");
+        }
     }
 }
 
@@ -274,4 +279,256 @@ async fn tick_interval_is_honoured_within_ten_percent() {
     let expected = started.elapsed().as_secs_f64() / interval.as_secs_f64();
     let error = (ticks as f64 - expected).abs() / expected;
     assert!(error <= 0.10, "{ticks} ticks, expected about {expected:.1}");
+}
+
+mod conversation {
+    //! MVP-28 server scenario: the runtime's `Runner` drives three agents over A-LINK.
+
+    use std::time::Duration as StdDuration;
+
+    use aworld_core::soul::*;
+    use aworld_mind::{
+        Completion, CompletionRequest, Embedding, LlmProvider, MockProvider, ProviderError,
+        ProviderFuture, TokenUsage,
+    };
+    use aworld_runtime::identity::{MemoryKeychain, load_secret_key};
+    use aworld_runtime::lifecycle::{AgentState, TransitionReason};
+    use aworld_runtime::{
+        AgentLoop, AgentLoopConfig, LinkRealm, RealmPort, Runner, RunnerAgent, RuntimeConfig, Store,
+    };
+    use time::OffsetDateTime;
+    use uuid::Uuid;
+
+    use super::*;
+
+    struct ConstEmbedder;
+
+    impl LlmProvider for ConstEmbedder {
+        fn complete(&self, _: CompletionRequest) -> ProviderFuture<'_, Completion> {
+            Box::pin(async { Err(ProviderError::Unsupported) })
+        }
+
+        fn embed<'a>(&'a self, texts: &'a [String]) -> ProviderFuture<'a, Vec<Embedding>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
+
+    fn reply(action: serde_json::Value) -> Result<Completion, ProviderError> {
+        Ok(Completion {
+            text: serde_json::json!({"thought": "ok", "action": action}).to_string(),
+            usage: TokenUsage {
+                input_tokens: 50,
+                output_tokens: 10,
+            },
+            latency: StdDuration::from_millis(1),
+        })
+    }
+
+    fn say(text: &str) -> Result<Completion, ProviderError> {
+        reply(serde_json::json!({"type": "say", "text": text}))
+    }
+
+    fn wait() -> Result<Completion, ProviderError> {
+        reply(serde_json::json!({"type": "wait"}))
+    }
+
+    fn template(n: u128) -> Soul {
+        let t = OffsetDateTime::now_utc();
+        Soul {
+            schema: SOUL_SCHEMA.to_owned(),
+            identity: Identity {
+                agent_id: AgentId::from(Uuid::from_u128(n)),
+                public_key: PublicKey(String::new()),
+                name: format!("Agent {n}"),
+                bio: String::new(),
+                avatar: None,
+                born_at: t,
+                owner_label: None,
+            },
+            personality: Personality {
+                big_five: BigFive {
+                    openness: 50,
+                    conscientiousness: 50,
+                    extraversion: 50,
+                    agreeableness: 50,
+                    neuroticism: 50,
+                },
+                values: vec![],
+                style: String::new(),
+                quirks: vec![],
+            },
+            motivation: Motivation {
+                goals: vec![Goal {
+                    id: Uuid::now_v7(),
+                    text: "Meet someone new".to_owned(),
+                    origin: GoalOrigin::User,
+                    parent_id: None,
+                    priority: Priority::Medium,
+                    status: GoalStatus::Active,
+                    progress_note: String::new(),
+                }],
+                drives: Drives {
+                    social: 50,
+                    curiosity: 50,
+                    rest: 0,
+                },
+            },
+            meta: Meta {
+                soul_version: 1,
+                created_at: t,
+                updated_at: t,
+                mind: MindConfig {
+                    provider: "mock".to_owned(),
+                    chat_model: "chat".to_owned(),
+                    embedding_model: "embed".to_owned(),
+                    fallback: None,
+                },
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn two_agents_converse_through_the_server_while_a_third_elsewhere_hears_nothing() {
+        // One desktop app with three local agents.
+        let store = Store::open_in_memory().await.unwrap();
+        let keychain = MemoryKeychain::default();
+        let mut ids = Vec::new();
+        let mut secrets = Vec::new();
+        for n in 1..=3 {
+            let soul = store
+                .birth_agent(None, template(n), &keychain, &RuntimeConfig::default())
+                .await
+                .unwrap();
+            let id = soul.identity.agent_id;
+            store
+                .transition_agent(
+                    id,
+                    AgentState::Awake,
+                    TransitionReason::FirstWake,
+                    &keychain,
+                )
+                .await
+                .unwrap();
+            ids.push(id);
+            secrets.push(Arc::new(load_secret_key(&keychain, id).unwrap()));
+        }
+        let keys: Vec<PublicKey> = secrets.iter().map(|s| s.public_key()).collect();
+        let refs: Vec<&Arc<AgentSecretKey>> = secrets.iter().collect();
+        let (addr, view) = start_realm(&refs, Duration::from_millis(40)).await;
+
+        let config = LinkConfig {
+            url: format!("ws://{addr}/link"),
+            outcome_timeout: Duration::from_secs(5),
+            ..LinkConfig::default()
+        };
+        let (client, mut delivered) = LinkClient::start(config, secrets.clone());
+        let client = Arc::new(client);
+        let realm = Arc::new(LinkRealm::default());
+        tokio::spawn(LinkRealm::clone(&realm).follow(client.take_realm_events().unwrap()));
+        let inbox_realm = LinkRealm::clone(&realm);
+        tokio::spawn(async move {
+            while let Some(message) = delivered.recv().await {
+                inbox_realm.inbox().push(&message);
+            }
+        });
+        tokio::time::timeout(WAIT, async {
+            while keys.iter().any(|k| realm.view(k).is_none()) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("all three agents are present");
+
+        let sink = Arc::new(LinkActionSink::new(
+            client.clone(),
+            ids.iter().copied().zip(keys.iter().cloned()),
+        ));
+        let config = AgentLoopConfig {
+            auto_reflect: false,
+            goal_due_interval_ticks: None,
+            ..AgentLoopConfig::default()
+        };
+        let scripts = [
+            // Cyd goes to the Library first, then has nothing to react to.
+            vec![reply(
+                serde_json::json!({"type": "move", "location": "Library"}),
+            )],
+            vec![
+                say("Hello Bob!"),
+                say("The Plaza is busy today."),
+                say("See you."),
+                wait(),
+            ],
+            vec![say("Hi Ada!"), say("It really is."), say("Bye!"), wait()],
+        ];
+        let mut agents = Vec::new();
+        // Cyd acts first so she has left before anyone speaks.
+        for (i, script) in [(2usize, &scripts[0]), (0, &scripts[1]), (1, &scripts[2])] {
+            let mut chat = script.clone();
+            chat.extend(std::iter::repeat_with(wait).take(10));
+            let agent_loop = AgentLoop::new(
+                ids[i],
+                store.clone(),
+                Arc::new(MockProvider::with_completions(chat)),
+                Arc::new(ConstEmbedder),
+                sink.clone(),
+                config.clone(),
+            )
+            .unwrap();
+            agents.push(RunnerAgent::new(ids[i], keys[i].clone(), agent_loop));
+        }
+        let mut runner = Runner::new(realm.clone(), store.clone(), agents);
+        runner.goal_due_on = Some(1);
+
+        let mut heard: HashMap<PublicKey, Vec<RealmEvent>> = HashMap::new();
+        let mut spoken: Vec<(PublicKey, String)> = Vec::new();
+        for tick in 1..=10 {
+            for step in runner.tick(tick).await.unwrap() {
+                let key = keys[ids.iter().position(|id| *id == step.agent_id).unwrap()].clone();
+                heard
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(step.input.events.iter().filter(|e| said(e)).cloned());
+                if let Action::Say { text } = step.outcome.action {
+                    assert_eq!(
+                        step.outcome.action_outcome,
+                        ActionOutcome::Accepted { detail: None }
+                    );
+                    spoken.push((key, text));
+                }
+            }
+            // Let the server tick and push events before the next local tick.
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+
+        let (ada, bob, cyd) = (&keys[0], &keys[1], &keys[2]);
+        assert_eq!(view.snapshot().unwrap().location_of(cyd), Some("Library"));
+        assert!(spoken.iter().filter(|(k, _)| k == ada).count() >= 2);
+        assert!(spoken.iter().filter(|(k, _)| k == bob).count() >= 2);
+        let heard_from = |listener: &PublicKey, speaker: &PublicKey| {
+            heard.get(listener).map_or(0, |events| {
+                events
+                    .iter()
+                    .filter(|e| matches!(e, RealmEvent::Said { agent, .. } if agent == speaker))
+                    .count()
+            })
+        };
+        assert!(heard_from(ada, bob) >= 2, "Ada heard Bob");
+        assert!(heard_from(bob, ada) >= 2, "Bob heard Ada");
+        assert_eq!(heard.get(cyd).map_or(0, Vec::len), 0, "Cyd heard nothing");
+
+        // Ada and Bob remember each other.
+        for (me, other) in [(ids[0], bob), (ids[1], ada)] {
+            let memories = store.memories().list_memories(me, None).await.unwrap();
+            assert!(memories.iter().any(
+                |m| m.kind == aworld_core::MemoryKind::Episode && m.content.contains(&other.0)
+            ));
+            assert!(
+                memories
+                    .iter()
+                    .any(|m| m.kind == aworld_core::MemoryKind::Relationship
+                        && m.subjects.contains(other))
+            );
+        }
+    }
 }

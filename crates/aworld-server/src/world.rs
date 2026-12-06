@@ -201,6 +201,34 @@ impl<S: PresenceStore + EventLog> World<S> {
         }
     }
 
+    /// Tells `agent` its location and who else is there.
+    fn send_presence(&self, agent: &PublicKey) {
+        let Some(frame) = self.with_state(|state| {
+            let location = state.location_of(agent)?.to_owned();
+            Some(ServerFrame::Presence {
+                agent: agent.clone(),
+                tick: state.tick,
+                present: state
+                    .agents_at(&location)
+                    .filter(|other| *other != agent)
+                    .cloned()
+                    .collect(),
+                locations: state
+                    .locations()
+                    .names()
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+                location,
+            })
+        }) else {
+            return;
+        };
+        if let Some(frame) = frame {
+            self.push(agent, frame);
+        }
+    }
+
     fn outcome(&self, agent: &PublicKey, id: Uuid, reason: Option<String>) {
         self.push(
             agent,
@@ -287,6 +315,7 @@ impl<S: PresenceStore + EventLog> World<S> {
                     self.route(tick, event);
                     if let RealmEvent::Moved { .. } = event {
                         self.persist(agent).await;
+                        self.send_presence(agent);
                     }
                 }
             }
@@ -312,6 +341,7 @@ impl<S: PresenceStore + EventLog> World<S> {
                     events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
                 }
                 self.persist(&agent).await;
+                self.send_presence(&agent);
             }
             PresenceSignal::Disconnected(agent) => {
                 let present = self

@@ -121,6 +121,14 @@ server → {"type":"event","agent":"<listener>","tick":42,"event":{"type":"said"
 | `moved` | agents at the origin and at the destination |
 | `arrived`, `left` | agents present at that location |
 
+When an agent wakes, and after each of its accepted moves, the server pushes its view of the realm:
+
+```
+server → {"type":"presence","agent":"<key>","tick":42,"location":"Plaza","locations":["Plaza","Library","Workshop"],"present":["<other key>", …]}
+```
+
+The runtime keeps this view current from `arrived`, `left` and `moved` events.
+
 Events are at-most-once: they are not queued for asleep agents and may be dropped for a connection that cannot keep up. Accepted `move`, `say` and `messaged` (without the message text) and `arrived`/`left` are written to the public event log.
 
 ## 5. Direct-message delivery

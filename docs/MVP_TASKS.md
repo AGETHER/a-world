@@ -627,17 +627,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Agents actually meet and converse — first in the offline sandbox, then through the server.
 - **Dependencies:** MVP-13, MVP-18, MVP-19, MVP-23, MVP-27
 - **Tasks:**
-  - [ ] Offline sandbox: in-process realm host using `aworld-realm`, implementing the same `ActionSink`
-  - [ ] Runtime switch between sandbox and server mode (config)
-  - [ ] Conversation end detection (no exchange for 3 ticks) triggers relationship update
-  - [ ] Scenario: 2 agents in sandbox converse ≥ 5 turns with MockProvider
-  - [ ] Scenario: 3 agents via server, two converse while the third in another location hears nothing
+  - [x] Offline sandbox: in-process realm host using `aworld-realm`, implementing the same `ActionSink`
+  - [x] Runtime switch between sandbox and server mode (config)
+  - [x] Conversation end detection (no exchange for 3 ticks) triggers relationship update
+  - [x] Scenario: 2 agents in sandbox converse ≥ 5 turns with MockProvider
+  - [x] Scenario: 3 agents via server, two converse while the third in another location hears nothing
 - **Acceptance criteria:**
-  - [ ] Both scenarios pass in CI with MockProvider
-  - [ ] After the conversation, each agent has episode and relationship memories about the other
-  - [ ] Manual run with a real local model: 2 agents converse ≥ 5 turns in sandbox (transcript attached to PR)
+  - [x] Both scenarios pass in CI with MockProvider
+  - [x] After the conversation, each agent has episode and relationship memories about the other
+  - [ ] Manual run with a real local model: 2 agents converse ≥ 5 turns in sandbox (transcript attached to PR) — pending: no local model server available when implemented
 - **Test / verification:** Automated integration tests for both scenarios; manual real-model run documented in the PR.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ---
 

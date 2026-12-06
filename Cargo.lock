@@ -290,6 +290,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "aworld-core",
+ "aworld-mind",
  "aworld-realm",
  "aworld-runtime",
  "axum",

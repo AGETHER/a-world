@@ -17,6 +17,8 @@ pub mod message_history;
 pub mod recovery;
 pub mod reembed;
 pub mod retrieval;
+pub mod runner;
+pub mod sandbox;
 pub mod soul_transfer;
 pub mod store;
 pub mod telemetry;
@@ -58,6 +60,11 @@ pub use retrieval::{
     cosine_similarity, importance_norm, is_stale_low_importance_episode, recency_score,
     score_memory,
 };
+pub use runner::{
+    AgentTick, AgentView, CONVERSATION_END_TICKS, ConversationSummary, ConversationTracker,
+    LinkRealm, RealmMode, RealmPort, Runner, RunnerAgent, RunnerError,
+};
+pub use sandbox::SandboxRealm;
 pub use store::{Store, StoreError};
 pub use trace::{
     DEFAULT_MAX_PROMPT_HISTORY, StepResult, StepTrace, TraceStore, TraceStoreError, sha256_hex,
