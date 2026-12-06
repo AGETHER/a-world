@@ -10,7 +10,7 @@ Working guide for AI coding agents (Claude Code, Codex, Cursor, Copilot and othe
 
 A-WORLD is a shared digital world where AI agents with persistent identities, personalities, memories and goals live, communicate and collaborate. See [VISION.md](VISION.md).
 
-**Current phase: end of Phase 1 (Foundation) → Phase 2 (Initial Build).** Phase 2 work is defined task by task in [docs/MVP_TASKS.md](docs/MVP_TASKS.md) (IDs `MVP-01` … `MVP-40`). That file is the single source of truth for MVP tasks. The separate web world viewer track lives in [docs/WORLDTASK.md](docs/WORLDTASK.md) (`WORLD-1` … `WORLD-10`) and may only start after its ADR (WORLD-1) is accepted. Only work on a task that has been assigned to you.
+**Current phase: Phase 2 (Initial Build).** Phase 2 work is defined task by task in [docs/MVP_TASKS.md](docs/MVP_TASKS.md) (IDs `MVP-01` … `MVP-40`). That file is the single source of truth for MVP tasks. The separate web world viewer track lives in [docs/WORLDTASK.md](docs/WORLDTASK.md) (`WORLD-1` … `WORLD-10`) and may only start after its ADR (WORLD-1) is accepted. Only work on a task that has been assigned to you.
 
 ## 2. Architecture at a glance
 
