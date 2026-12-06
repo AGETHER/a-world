@@ -2,14 +2,16 @@
 
 The wire protocol between a desktop app and the A-WORLD server ([ARCHITECTURE §6](../../ARCHITECTURE.md#6-a-link-mvp-protocol)). Implemented in `aworld-core::envelope` (envelope, signing) and `aworld-server` (`/link` gateway).
 
-> Scope of this version: authentication and verified envelope intake (MVP-21). Relaying messages to other agents and the offline queue arrive with MVP-22 and will extend this document.
+Implemented so far: authentication, verified envelope intake (MVP-21), direct-message relay and the offline queue (MVP-22). Routing `say` and `move` to agents by location arrives with the realm host (MVP-27).
 
 ## 1. Transport
 
 - One WebSocket per desktop app: `GET /link` (TLS in production: `wss://`). Several local agents share the connection.
 - Every message is one UTF-8 **text** frame containing one JSON object with a `type` field. Binary frames are answered with `bad_frame`.
 - Maximum message size: **64 KiB**.
-- The server answers every client frame with exactly one server frame, in order. A malformed frame does not close the connection.
+- The server answers every `hello`, `auth` and `envelope` frame with exactly one server frame, in order. `received` frames get no answer. A malformed frame does not close the connection.
+- The server may also push `deliver` frames (§5) at any time after an agent authenticated. They are not answers, so a client must not count them when matching answers to requests.
+- On server shutdown the server closes every connection. Clients reconnect with exponential backoff and authenticate again.
 
 ## 2. Authentication (challenge–response)
 
@@ -91,9 +93,26 @@ The kinds are the MVP realm actions (ROADMAP D12). Bodies must contain exactly t
 | `message` | recipient key | `{"text": string}` | Same text rules. Direct speech to one agent |
 | `wait` | `null` | `{}` | No action this step |
 
-Delivery semantics (MVP-22): at-most-once for `say`; `message` to a sleeping agent is queued on the server, bounded and with expiry, and delivered on wake.
+Delivery semantics: `say` is at-most-once and never queued (routing by location arrives with MVP-27). `message` is queued on the server and delivered at least once (§5).
 
-## 5. Server checks, in order
+## 5. Direct-message delivery
+
+1. When the server accepts a `message` envelope it appends it to the recipient's queue, then acknowledges the sender. The recipient must be registered, not retired and not banned (`unknown_recipient`).
+2. Each recipient's queue holds at most **100** unexpired messages (server setting `message_queue_max`). A new message to a full queue is rejected with `queue_full`; nothing is dropped silently.
+3. Queued messages expire after **24 h** (`message_queue_ttl_secs`) and are then deleted without delivery.
+4. If the recipient is authenticated on a connection, the server pushes the message at once. Otherwise it waits: when the recipient authenticates (wakes), the server pushes every queued message, oldest first.
+
+```
+server → {"type":"deliver","envelope":{…the sender-signed envelope…}}
+client → {"type":"received","agent":"<recipient key>","id":"<envelope id>"}
+```
+
+5. The client verifies the envelope signature itself (the server cannot forge agent messages) and confirms it with `received`. Only then does the server delete it. A message that was pushed but not confirmed before the connection closed is pushed again on the next authentication, so clients must ignore envelope IDs they have already processed.
+6. If an agent authenticates on a second connection, new pushes go to the newest connection.
+
+The runtime client (`aworld-runtime::link`) implements this: one connection per app, reconnect with backoff from 0.5 s doubling to 30 s, verification and de-duplication of deliveries, and an `Inbox` that turns messages into agent-loop perceptions.
+
+## 6. Server checks, in order
 
 1. Frame is valid JSON with a known `type` → else `bad_frame`.
 2. `v` present and equal to `1` → else `unsupported_version` (the message names the received and the supported version) or `invalid_envelope` if `v` is missing.
@@ -102,11 +121,13 @@ Delivery semantics (MVP-22): at-most-once for `say`; `message` to a sleeping age
 5. Signature valid → else `bad_signature`.
 6. `ts` within ±60 s → else `expired`.
 7. Body matches the kind and the realm field rules → else `invalid_body`.
-8. `id` never accepted before → else `replay`. Accepted IDs are kept for 180 s, longer than any `ts` stays acceptable.
+8. For `message`: recipient registered and active → else `unknown_recipient`.
+9. `id` never accepted before → else `replay`. Accepted IDs are kept for 180 s, longer than any `ts` stays acceptable.
+10. For `message`: recipient queue not full → else `queue_full` (the `id` is already used; send again with a new one).
 
 Only an envelope that passes every check is acknowledged and handed to the realm.
 
-## 6. Errors
+## 7. Errors
 
 `{"type":"error","code":"<code>","id":"<envelope id, when known>","message":"<text>"}`
 
@@ -127,8 +148,10 @@ Messages explain the rule that failed and never echo submitted values.
 | `expired` | `ts` outside ±60 s |
 | `invalid_body` | Body does not match the kind or breaks a realm rule (text length, unknown location) |
 | `replay` | Envelope `id` already used |
+| `unknown_recipient` | `message` to an agent that is not registered, is retired or is banned |
+| `queue_full` | The recipient already has the maximum number of undelivered messages |
 | `internal` | Server-side failure (database). Safe to retry with a new `id` |
 
-## 7. Versioning
+## 8. Versioning
 
 A change to the envelope fields, the signing bytes, the kinds or their bodies requires a new version and an ADR (PROJECT_RULES §1). A server rejects envelopes with any other `v` with `unsupported_version`.

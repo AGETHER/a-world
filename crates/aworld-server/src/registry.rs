@@ -443,6 +443,102 @@ impl crate::link::LinkStore for Registry {
         tx.commit().await.map_err(log)?;
         Ok(inserted)
     }
+
+    async fn enqueue(
+        &self,
+        recipient: &PublicKey,
+        envelope: &aworld_core::Envelope,
+        max: u32,
+        ttl: time::Duration,
+    ) -> Result<crate::link::Enqueued, ()> {
+        let log = |err: sqlx::Error| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "a-link enqueue failed");
+        };
+        let json = serde_json::to_string(envelope).map_err(|_| ())?;
+        let mut tx = self.pool.begin().await.map_err(log)?;
+        // Serialise writers per recipient so the bound holds under concurrency.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(&recipient.0)
+            .execute(&mut *tx)
+            .await
+            .map_err(log)?;
+        expire_queue(&mut tx, recipient, ttl).await.map_err(log)?;
+        let queued: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM alink_message_queue WHERE recipient = $1")
+                .bind(&recipient.0)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(log)?;
+        if queued >= i64::from(max) {
+            return Ok(crate::link::Enqueued::Full);
+        }
+        sqlx::query(
+            "INSERT INTO alink_message_queue (recipient, id, envelope) VALUES ($1, $2, $3)",
+        )
+        .bind(&recipient.0)
+        .bind(envelope.id)
+        .bind(json)
+        .execute(&mut *tx)
+        .await
+        .map_err(log)?;
+        tx.commit().await.map_err(log)?;
+        Ok(crate::link::Enqueued::Queued)
+    }
+
+    async fn pending(
+        &self,
+        recipient: &PublicKey,
+        limit: u32,
+        ttl: time::Duration,
+    ) -> Result<Vec<aworld_core::Envelope>, ()> {
+        let log = |err: sqlx::Error| {
+            tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "a-link queue read failed");
+        };
+        let mut tx = self.pool.begin().await.map_err(log)?;
+        expire_queue(&mut tx, recipient, ttl).await.map_err(log)?;
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT envelope FROM alink_message_queue WHERE recipient = $1 ORDER BY seq LIMIT $2",
+        )
+        .bind(&recipient.0)
+        .bind(i64::from(limit))
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(log)?;
+        tx.commit().await.map_err(log)?;
+        Ok(rows
+            .iter()
+            .filter_map(|json| serde_json::from_str(json).ok())
+            .filter_map(|value| aworld_core::Envelope::from_value(value).ok())
+            .collect())
+    }
+
+    async fn remove(&self, recipient: &PublicKey, id: Uuid) -> Result<(), ()> {
+        sqlx::query("DELETE FROM alink_message_queue WHERE recipient = $1 AND id = $2")
+            .bind(&recipient.0)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map(|_| ())
+            .map_err(|err| {
+                tracing::error!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "a-link queue removal failed");
+            })
+    }
+}
+
+async fn expire_queue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    recipient: &PublicKey,
+    ttl: time::Duration,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM alink_message_queue
+         WHERE recipient = $1 AND enqueued_at < now() - make_interval(secs => $2)",
+    )
+    .bind(&recipient.0)
+    .bind(ttl.as_seconds_f64())
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
 }
 
 #[cfg(test)]

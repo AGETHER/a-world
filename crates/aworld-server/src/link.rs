@@ -2,12 +2,18 @@
 //!
 //! One connection per desktop app; several local agents authenticate on it with
 //! challenge–response. Every inbound envelope is checked in this order: shape and version,
-//! sender authenticated on this connection, signature, timestamp window, body, replay. Accepted
-//! envelopes go to an internal channel; relaying them is MVP-22.
+//! sender authenticated on this connection, signature, timestamp window, body, replay.
+//!
+//! Direct messages (`kind = message`) are stored in a bounded per-recipient queue with expiry
+//! and pushed to the recipient's connection as soon as it is online; queued messages are
+//! delivered in order when the recipient authenticates (wakes). A message leaves the queue only
+//! when the recipient's client confirms it with `received`. Every accepted envelope is also
+//! handed to the realm channel (`say`, `move`, `wait` are applied by the realm host, MVP-27).
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aworld_core::crypto::{AgentSignature, validate_public_key, verify};
@@ -24,7 +30,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 /// Largest accepted WebSocket message.
@@ -37,6 +43,19 @@ pub(crate) const MAX_AGENTS_PER_CONNECTION: usize = 16;
 const NONCE_BYTES: usize = 32;
 /// Capacity of the accepted-envelope channel.
 pub(crate) const INBOUND_CAPACITY: usize = 1_024;
+/// Default maximum queued direct messages per recipient.
+pub(crate) const DEFAULT_QUEUE_MAX: u32 = 100;
+/// Default lifetime of a queued direct message.
+pub(crate) const DEFAULT_QUEUE_TTL: time::Duration = time::Duration::hours(24);
+/// Capacity of a connection's delivery-notification channel.
+const NOTIFY_CAPACITY: usize = 64;
+
+/// Result of adding a message to a recipient's queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Enqueued {
+    Queued,
+    Full,
+}
 
 /// Storage the gateway needs: registry lookups and replay protection.
 pub(crate) trait LinkStore: Clone + Send + Sync + 'static {
@@ -44,6 +63,70 @@ pub(crate) trait LinkStore: Clone + Send + Sync + 'static {
     fn is_active_agent(&self, key: &PublicKey) -> impl Future<Output = Result<bool, ()>> + Send;
     /// Records `id`; returns `false` if it was seen before.
     fn claim_envelope_id(&self, id: Uuid) -> impl Future<Output = Result<bool, ()>> + Send;
+    /// Appends a direct message to its recipient's queue unless the recipient already has
+    /// `max` unexpired messages. Expired messages (older than `ttl`) are removed first.
+    fn enqueue(
+        &self,
+        recipient: &PublicKey,
+        envelope: &Envelope,
+        max: u32,
+        ttl: time::Duration,
+    ) -> impl Future<Output = Result<Enqueued, ()>> + Send;
+    /// Unexpired queued messages for `recipient`, oldest first, at most `limit`.
+    /// Expired messages are removed.
+    fn pending(
+        &self,
+        recipient: &PublicKey,
+        limit: u32,
+        ttl: time::Duration,
+    ) -> impl Future<Output = Result<Vec<Envelope>, ()>> + Send;
+    /// Removes a delivered message from `recipient`'s queue. Unknown IDs are ignored.
+    fn remove(
+        &self,
+        recipient: &PublicKey,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), ()>> + Send;
+}
+
+/// Agent key → (connection ID, that connection's flush channel).
+type Routes = HashMap<String, (u64, mpsc::Sender<String>)>;
+
+/// Routes delivery notifications to the connection where an agent last authenticated.
+#[derive(Clone, Default)]
+pub(crate) struct Hub {
+    routes: Arc<Mutex<Routes>>,
+    next_connection: Arc<AtomicU64>,
+}
+
+impl Hub {
+    fn connection_id(&self) -> u64 {
+        self.next_connection.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn register(&self, agent: &str, connection: u64, notify: mpsc::Sender<String>) {
+        if let Ok(mut routes) = self.routes.lock() {
+            routes.insert(agent.to_owned(), (connection, notify));
+        }
+    }
+
+    fn unregister(&self, connection: u64) {
+        if let Ok(mut routes) = self.routes.lock() {
+            routes.retain(|_, (owner, _)| *owner != connection);
+        }
+    }
+
+    /// Asks the recipient's connection, if any, to flush its queue.
+    fn notify(&self, agent: &str) {
+        let target = self
+            .routes
+            .lock()
+            .ok()
+            .and_then(|routes| routes.get(agent).map(|(_, tx)| tx.clone()));
+        if let Some(tx) = target {
+            // A full channel already holds a pending flush for this connection.
+            let _ = tx.try_send(agent.to_owned());
+        }
+    }
 }
 
 /// An envelope that passed every gateway check, with its realm action.
@@ -59,15 +142,39 @@ pub(crate) struct Gateway<S> {
     store: S,
     locations: Arc<Vec<String>>,
     inbound: mpsc::Sender<Accepted>,
+    hub: Hub,
+    queue_max: u32,
+    queue_ttl: time::Duration,
+    shutdown: watch::Receiver<bool>,
 }
 
 impl<S: LinkStore> Gateway<S> {
     pub fn new(store: S, locations: Vec<String>, inbound: mpsc::Sender<Accepted>) -> Self {
+        let (_, shutdown) = watch::channel(false);
         Self {
             store,
             locations: Arc::new(locations),
             inbound,
+            hub: Hub::default(),
+            queue_max: DEFAULT_QUEUE_MAX,
+            queue_ttl: DEFAULT_QUEUE_TTL,
+            shutdown,
         }
+    }
+
+    /// Sets the per-recipient queue bound and message lifetime.
+    #[must_use]
+    pub fn with_queue(mut self, max: u32, ttl: time::Duration) -> Self {
+        self.queue_max = max;
+        self.queue_ttl = ttl;
+        self
+    }
+
+    /// Closes every connection when `shutdown` becomes `true`.
+    #[must_use]
+    pub fn with_shutdown(mut self, shutdown: watch::Receiver<bool>) -> Self {
+        self.shutdown = shutdown;
+        self
     }
 }
 
@@ -100,6 +207,10 @@ enum ClientFrame {
     Envelope {
         envelope: Value,
     },
+    Received {
+        agent: PublicKey,
+        id: Uuid,
+    },
 }
 
 /// Frames sent by the server.
@@ -115,6 +226,9 @@ pub(crate) enum ServerFrame {
     },
     Ack {
         id: Uuid,
+    },
+    Deliver {
+        envelope: Value,
     },
     Error {
         code: ErrorCode,
@@ -141,6 +255,8 @@ pub(crate) enum ErrorCode {
     Expired,
     InvalidBody,
     Replay,
+    UnknownRecipient,
+    QueueFull,
     Internal,
 }
 
@@ -156,6 +272,8 @@ fn error(code: ErrorCode, id: Option<Uuid>, message: impl Into<String>) -> Serve
 struct Session {
     authenticated: HashSet<String>,
     pending: HashMap<String, (String, Instant)>,
+    /// Messages pushed to this connection and not yet confirmed, per recipient.
+    in_flight: HashMap<String, HashSet<Uuid>>,
 }
 
 impl Session {
@@ -166,46 +284,145 @@ impl Session {
 
 async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
     let mut session = Session::default();
+    let connection = gateway.hub.connection_id();
+    let (notify_tx, mut notify_rx) = mpsc::channel::<String>(NOTIFY_CAPACITY);
+    let mut shutdown = gateway.shutdown.clone();
     tracing::debug!("a-link connection opened");
-    while let Some(Ok(message)) = socket.recv().await {
-        let reply = match message {
-            Message::Text(text) => handle_text(&gateway, &mut session, text.as_str()).await,
-            Message::Binary(_) => error(ErrorCode::BadFrame, None, "binary frames are not used"),
-            Message::Close(_) => break,
-            Message::Ping(_) | Message::Pong(_) => continue,
+    loop {
+        let frames = tokio::select! {
+            message = socket.recv() => {
+                let Some(Ok(message)) = message else { break };
+                match message {
+                    Message::Text(text) => {
+                        let (reply, flush) =
+                            handle_text(&gateway, &mut session, text.as_str()).await;
+                        let mut frames: Vec<ServerFrame> = reply.into_iter().collect();
+                        if let Some(agent) = flush {
+                            gateway.hub.register(&agent, connection, notify_tx.clone());
+                            frames.extend(flush_queue(&gateway, &mut session, &agent).await);
+                        }
+                        frames
+                    }
+                    Message::Binary(_) => {
+                        vec![error(ErrorCode::BadFrame, None, "binary frames are not used")]
+                    }
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) => continue,
+                }
+            }
+            Some(agent) = notify_rx.recv() => flush_queue(&gateway, &mut session, &agent).await,
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    let _ = socket.send(Message::Close(None)).await;
+                    break;
+                }
+                continue;
+            }
         };
-        let Ok(json) = serde_json::to_string(&reply) else {
-            break;
-        };
-        if socket.send(Message::Text(json.into())).await.is_err() {
+        if !send_frames(&mut socket, &frames).await {
             break;
         }
     }
+    gateway.hub.unregister(connection);
     tracing::debug!(
         agents = session.authenticated.len(),
         "a-link connection closed"
     );
 }
 
+async fn send_frames(socket: &mut WebSocket, frames: &[ServerFrame]) -> bool {
+    for frame in frames {
+        let Ok(json) = serde_json::to_string(frame) else {
+            return false;
+        };
+        if socket.send(Message::Text(json.into())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pushes queued messages for `agent` that this connection has not pushed yet.
+async fn flush_queue<S: LinkStore>(
+    gateway: &Gateway<S>,
+    session: &mut Session,
+    agent: &str,
+) -> Vec<ServerFrame> {
+    if !session.authenticated.contains(agent) {
+        return Vec::new();
+    }
+    let key = PublicKey(agent.to_owned());
+    let Ok(pending) = gateway
+        .store
+        .pending(&key, gateway.queue_max, gateway.queue_ttl)
+        .await
+    else {
+        return Vec::new();
+    };
+    let in_flight = session.in_flight.entry(agent.to_owned()).or_default();
+    let mut frames = Vec::new();
+    for envelope in pending {
+        if !in_flight.insert(envelope.id) {
+            continue;
+        }
+        match serde_json::to_value(&envelope) {
+            Ok(envelope) => frames.push(ServerFrame::Deliver { envelope }),
+            Err(_) => {
+                in_flight.remove(&envelope.id);
+            }
+        }
+    }
+    if !frames.is_empty() {
+        tracing::debug!(count = frames.len(), "a-link messages pushed");
+    }
+    frames
+}
+
+/// Handles one client frame. Returns the reply (none for `received`) and, after a successful
+/// authentication, the agent whose queue should be flushed.
 async fn handle_text<S: LinkStore>(
     gateway: &Gateway<S>,
     session: &mut Session,
     text: &str,
-) -> ServerFrame {
+) -> (Option<ServerFrame>, Option<String>) {
     let Ok(frame) = serde_json::from_str::<ClientFrame>(text) else {
-        return error(
-            ErrorCode::BadFrame,
+        return (
+            Some(error(
+                ErrorCode::BadFrame,
+                None,
+                "expected a JSON object with type hello, auth, envelope or received",
+            )),
             None,
-            "expected a JSON object with type hello, auth or envelope",
         );
     };
     match frame {
-        ClientFrame::Hello { agent } => hello(gateway, session, agent).await,
-        ClientFrame::Auth { agent, sig } => auth(session, agent, &sig),
-        ClientFrame::Envelope { envelope } => match receive(gateway, session, envelope).await {
-            Ok(id) => ServerFrame::Ack { id },
-            Err(frame) => frame,
-        },
+        ClientFrame::Hello { agent } => (Some(hello(gateway, session, agent).await), None),
+        ClientFrame::Auth { agent, sig } => {
+            let reply = auth(session, agent, &sig);
+            let flush = match &reply {
+                ServerFrame::Authenticated { agent } => Some(agent.0.clone()),
+                _ => None,
+            };
+            (Some(reply), flush)
+        }
+        ClientFrame::Envelope { envelope } => {
+            let reply = match receive(gateway, session, envelope).await {
+                Ok(id) => ServerFrame::Ack { id },
+                Err(frame) => frame,
+            };
+            (Some(reply), None)
+        }
+        ClientFrame::Received { agent, id } => {
+            if session.authenticated.contains(&agent.0) {
+                if let Some(in_flight) = session.in_flight.get_mut(&agent.0) {
+                    in_flight.remove(&id);
+                }
+                if gateway.store.remove(&agent, id).await.is_err() {
+                    tracing::warn!("a-link queue removal failed");
+                }
+            }
+            (None, None)
+        }
     }
 }
 
@@ -326,10 +543,41 @@ async fn receive<S: LinkStore>(
                 "body does not match the kind or breaks a realm field rule",
             )
         })?;
+    let recipient = envelope.to.clone();
+    if let Some(to) = &recipient {
+        match gateway.store.is_active_agent(to).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(error(
+                    ErrorCode::UnknownRecipient,
+                    id,
+                    "recipient is not registered, is retired or is banned",
+                ));
+            }
+            Err(()) => return Err(error(ErrorCode::Internal, id, "registry lookup failed")),
+        }
+    }
     match gateway.store.claim_envelope_id(envelope.id).await {
         Ok(true) => {}
         Ok(false) => return Err(error(ErrorCode::Replay, id, "envelope id already used")),
         Err(()) => return Err(error(ErrorCode::Internal, id, "replay check failed")),
+    }
+    if let Some(to) = &recipient {
+        match gateway
+            .store
+            .enqueue(to, &envelope, gateway.queue_max, gateway.queue_ttl)
+            .await
+        {
+            Ok(Enqueued::Queued) => {}
+            Ok(Enqueued::Full) => {
+                return Err(error(
+                    ErrorCode::QueueFull,
+                    id,
+                    "recipient has too many undelivered messages",
+                ));
+            }
+            Err(()) => return Err(error(ErrorCode::Internal, id, "message queue failed")),
+        }
     }
     tracing::debug!(
         kind = envelope.kind.as_str(),
@@ -342,6 +590,9 @@ async fn receive<S: LinkStore>(
         .send(Accepted { envelope, action })
         .await
         .map_err(|_| error(ErrorCode::Internal, id, "gateway is shutting down"))?;
+    if let Some(to) = recipient {
+        gateway.hub.notify(&to.0);
+    }
     Ok(envelope_id)
 }
 
@@ -359,5 +610,7 @@ pub(crate) fn to_action(envelope: &Envelope) -> Option<Action> {
     serde_json::from_value(Value::Object(fields)).ok()
 }
 
+#[cfg(test)]
+mod e2e;
 #[cfg(test)]
 mod tests;

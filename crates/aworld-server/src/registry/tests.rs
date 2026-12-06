@@ -490,6 +490,59 @@ async fn postgres_link_store() {
             .await
             .unwrap()
     );
+    // Offline queue: bound, order, removal and expiry.
+    let ttl = time::Duration::hours(24);
+    let queued: Vec<aworld_core::Envelope> = (0..3)
+        .map(|i| {
+            aworld_core::UnsignedEnvelope {
+                id: Uuid::now_v7(),
+                from: banned.public_key(),
+                to: Some(unknown.public_key()),
+                kind: aworld_core::Kind::Message,
+                body: json!({"text": format!("m{i}")})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
+                ts,
+            }
+            .sign(&banned)
+            .unwrap()
+        })
+        .collect();
+    let recipient = unknown.public_key();
+    for envelope in &queued[..2] {
+        assert_eq!(
+            registry
+                .enqueue(&recipient, envelope, 2, ttl)
+                .await
+                .unwrap(),
+            crate::link::Enqueued::Queued
+        );
+    }
+    assert_eq!(
+        registry
+            .enqueue(&recipient, &queued[2], 2, ttl)
+            .await
+            .unwrap(),
+        crate::link::Enqueued::Full
+    );
+    let pending = registry.pending(&recipient, 10, ttl).await.unwrap();
+    assert_eq!(pending, queued[..2]);
+    pending[0].verify_signature().unwrap();
+    registry.remove(&recipient, queued[0].id).await.unwrap();
+    assert_eq!(
+        registry.pending(&recipient, 10, ttl).await.unwrap(),
+        queued[1..2]
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert!(
+        registry
+            .pending(&recipient, 10, time::Duration::milliseconds(10))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
     // Leave no active profile behind: other tests list every active profile.
     sqlx::query("UPDATE agent_profiles SET retired = true WHERE public_key = $1")
         .bind(&banned.public_key().0)

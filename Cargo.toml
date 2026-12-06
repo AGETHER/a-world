@@ -18,6 +18,7 @@ publish = false
 aworld-core = { path = "crates/aworld-core" }
 aworld-realm = { path = "crates/aworld-realm" }
 aworld-mind = { path = "crates/aworld-mind" }
+aworld-runtime = { path = "crates/aworld-runtime" }
 anyhow = "1.0.105"
 figment = { version = "0.10.19", features = ["toml", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }

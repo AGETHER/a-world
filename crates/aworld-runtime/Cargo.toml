@@ -20,7 +20,9 @@ tracing-subscriber = { workspace = true }
 sqlx = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
-tokio = { workspace = true, features = ["fs", "rt", "sync"] }
+tokio = { workspace = true, features = ["fs", "rt", "sync", "net", "time", "macros"] }
+tokio-tungstenite = { workspace = true, features = ["rustls-tls-webpki-roots"] }
+futures-util = { workspace = true }
 getrandom = { workspace = true }
 keyring = { workspace = true }
 uuid = { workspace = true }
