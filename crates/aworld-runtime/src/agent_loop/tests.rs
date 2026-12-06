@@ -1467,7 +1467,7 @@ async fn oversized_mandatory_context_never_reaches_chat_provider() {
     ]));
     let config = AgentLoopConfig {
         auto_reflect: false,
-        max_context_tokens: 500,
+        max_context_tokens: 200,
         max_output_tokens: 100,
         ..AgentLoopConfig::default()
     };
@@ -1526,4 +1526,142 @@ fn episode_preserves_action_and_rejection_after_long_perception() {
     assert!(content.contains("é"));
     assert!(content.contains("I couldn't move to Library (closed)."));
     assert!(content.chars().count() <= memory_limits::CONTENT);
+}
+
+const REVIEW_WAIT: &str = r#"{"thought":"Consider it.","action":{"type":"wait"}}"#;
+
+async fn review_episode(
+    store: &Store,
+    id: AgentId,
+    at: OffsetDateTime,
+    content: String,
+    importance: u8,
+) -> MemoryId {
+    let memory = Memory {
+        id: MemoryId::new(),
+        agent_id: id,
+        kind: MemoryKind::Episode,
+        content,
+        embedding: Some(MemoryEmbedding::new(EMBED_MODEL, vec![1.0, 0.0]).unwrap()),
+        importance,
+        created_at: at,
+        last_accessed_at: None,
+        subjects: Vec::new(),
+        source_ids: Vec::new(),
+    };
+    store.memories().insert_memory(&memory).await.unwrap();
+    memory.id
+}
+
+#[tokio::test]
+async fn escaped_recall_fits_budget_and_only_sent_memories_are_touched() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let id = soul.identity.agent_id;
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        ids.push(
+            review_episode(
+                &store,
+                id,
+                at,
+                format!("memory-{i} {}", "<".repeat(980)),
+                10 - i,
+            )
+            .await,
+        );
+    }
+    let chat = Arc::new(MockProvider::with_completions([Ok(completion(
+        REVIEW_WAIT,
+        5,
+        2,
+        1,
+    ))]));
+    let embed = Arc::new(MockProvider::with_embeddings([
+        unit_embed(1.0, 0.0),
+        unit_embed(1.0, 0.0),
+    ]));
+    let mut agent = AgentLoop::with_clock(
+        id,
+        store.clone(),
+        chat.clone(),
+        embed,
+        Arc::new(InMemoryActionSink::new()),
+        AgentLoopConfig {
+            auto_reflect: false,
+            ..Default::default()
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+    let step = agent
+        .step(basic_input(
+            1,
+            vec![say_event("mira", "Town Square", "Hello")],
+        ))
+        .await
+        .unwrap();
+    let requests = chat.completion_requests();
+    assert_eq!(requests.len(), 1);
+    let rendered = format_prompt_for_trace(&requests[0]);
+    assert!(estimate_tokens(&rendered) <= agent.config().max_context_tokens);
+    assert!(rendered.contains("memory-0"));
+    assert!(!rendered.contains("memory-7"));
+    for (i, id) in ids.into_iter().enumerate() {
+        let sent = rendered.contains(&format!("memory-{i}"));
+        assert_eq!(step.trace.recalled_ids.contains(&id), sent);
+        assert_eq!(
+            store
+                .memories()
+                .get_memory(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .last_accessed_at,
+            sent.then_some(at)
+        );
+    }
+}
+
+#[tokio::test]
+async fn burst_of_large_incoming_messages_fits_budget() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let chat = Arc::new(MockProvider::with_completions([Ok(completion(
+        REVIEW_WAIT,
+        5,
+        2,
+        1,
+    ))]));
+    let embed = Arc::new(MockProvider::with_embeddings([
+        unit_embed(1.0, 0.0),
+        unit_embed(1.0, 0.0),
+    ]));
+    let mut agent = AgentLoop::with_clock(
+        soul.identity.agent_id,
+        store,
+        chat.clone(),
+        embed,
+        Arc::new(InMemoryActionSink::new()),
+        AgentLoopConfig {
+            auto_reflect: false,
+            ..Default::default()
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+    let mut input = basic_input(1, vec![say_event("mira", "Town Square", "Hello")]);
+    input.messages = (0..100)
+        .map(|i| IncomingMessage {
+            from: PublicKey("ed25519:mira".to_owned()),
+            text: format!("burst-{i} {}", "<\"".repeat(500)),
+        })
+        .collect();
+    agent.step(input).await.unwrap();
+    let requests = chat.completion_requests();
+    assert_eq!(requests.len(), 1);
+    let rendered = format_prompt_for_trace(&requests[0]);
+    assert!(estimate_tokens(&rendered) <= agent.config().max_context_tokens);
+    assert!(rendered.contains("burst-0"));
+    assert!(!rendered.contains("burst-99"));
 }

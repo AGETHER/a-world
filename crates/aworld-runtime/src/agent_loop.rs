@@ -58,7 +58,9 @@ use uuid::Uuid;
 
 use crate::budget::{BudgetCheck, BudgetError, BudgetStore};
 use crate::config::Budgets;
-use crate::context::{ContextBudget, ContextError, build_context_with_cache, estimate_tokens};
+use crate::context::{
+    AgentContext, ContextBudget, ContextError, build_context_with_cache, estimate_tokens,
+};
 use crate::lifecycle::{
     AgentState, LifecycleError, record_budget_pause_on, record_provider_pause_on,
 };
@@ -97,8 +99,9 @@ pub const DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS: u32 = 512;
 /// Default maximum number of recent unreflected episodes included in one reflection prompt.
 pub const DEFAULT_MAX_REFLECTION_EPISODES: usize = 50;
 
-/// Estimated token allowance reserved for system instructions and JSON framing inside the
-/// think prompt when budgeting recalled memories.
+const MAX_PROMPT_INCOMING_LINES: usize = 64;
+
+// Temporary allowance for reflection requests.
 const PROMPT_FRAMING_RESERVE_TOKENS: u32 = 250;
 
 /// A direct message delivered to the agent since the last step (A-LINK, MVP-22).
@@ -171,28 +174,30 @@ impl Perception {
 
     /// Renders incoming realm events and direct messages as strings for the `<UNTRUSTED>` block.
     pub fn render_incoming(&self) -> Vec<String> {
-        let mut lines = Vec::with_capacity(self.events.len() + self.messages.len());
-        for event in &self.events {
-            lines.push(render_realm_event(event));
-        }
-        for message in &self.messages {
-            lines.push(format!(
-                "Direct message from {}: {}",
-                message.from.0, message.text
-            ));
-        }
-        lines
+        self.incoming_lines().collect()
+    }
+
+    fn incoming_lines(&self) -> impl Iterator<Item = String> + '_ {
+        self.events.iter().map(render_realm_event).chain(
+            self.messages
+                .iter()
+                .map(|message| format!("Direct message from {}: {}", message.from.0, message.text)),
+        )
     }
 
     /// Builds a concise query string for embedding-based memory retrieval.
     fn retrieval_query(&self, soul: &Soul) -> String {
-        let incoming = self.render_incoming();
-        if !incoming.is_empty() {
-            let joined = incoming.join(" ");
-            return truncate_chars(
-                &format!("Location: {}. {}", self.location, joined),
-                memory_limits::CONTENT,
-            );
+        let mut incoming = self.incoming_lines();
+        if let Some(first) = incoming.next() {
+            let mut query = format!("Location: {}. {first}", self.location);
+            for line in incoming {
+                if query.chars().count() >= memory_limits::CONTENT {
+                    break;
+                }
+                query.push(' ');
+                query.push_str(&line);
+            }
+            return truncate_chars(&query, memory_limits::CONTENT);
         }
         let goals = soul
             .motivation
@@ -1047,89 +1052,32 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             };
 
-            let incoming_lines = perception.render_incoming();
-            let step_context = {
-                let retriever = MemoryRetriever::with_config_and_clock(
-                    self.store.memories(),
-                    self.config.retrieval.clone(),
-                    self.clock.clone(),
-                )?;
-                let retrieved = retriever
-                    .retrieve(self.agent_id, &query_emb, &other_present)
-                    .await?;
-
-                let overhead_tokens = estimate_prompt_overhead(&incoming_lines, &allowed_loc_refs);
-                let budget_tokens = self.config.max_context_tokens.saturating_sub(overhead_tokens);
-                if budget_tokens == 0 {
-                    context_exceeded = Some((overhead_tokens, self.config.max_context_tokens));
-                    None
-                } else {
-                    match build_context_with_cache(
-                        &soul,
-                        &mut self.persona_cache,
-                        &retrieved,
-                        &perception.situation_summary(),
-                        ContextBudget::new(budget_tokens),
-                    ) {
-                        Ok(ctx) => {
-                            trace.recalled_ids = ctx.included_memory_ids();
-                            Some(ctx)
-                        }
-                        Err(ContextError::BudgetExceeded {
-                            required_tokens,
-                            budget_tokens,
-                        }) => {
-                            tracing::warn!(
-                                required_tokens,
-                                budget_tokens,
-                                "mandatory context exceeded budget; falling back to wait"
-                            );
-                            context_exceeded = Some((required_tokens, budget_tokens));
-                            None
-                        }
-                        Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
-                    }
-                }
-            };
+            let retriever = MemoryRetriever::with_config_and_clock(
+                self.store.memories(),
+                self.config.retrieval.clone(),
+                self.clock.clone(),
+            )?;
+            let retrieved = retriever
+                .retrieve(self.agent_id, &query_emb, &other_present)
+                .await?;
+            let step_context = build_context_with_cache(
+                &soul,
+                &mut self.persona_cache,
+                &retrieved,
+                &perception.situation_summary(),
+                ContextBudget::new(self.config.max_context_tokens),
+            );
 
             // 3. THINK (outside DB transaction)
-            if let Some(ref ctx) = step_context {
-                let memory_strings: Vec<String> = ctx
-                    .memories
-                    .iter()
-                    .map(|s| format!("[{}] {}", s.memory.kind, s.memory.content))
-                    .collect();
-                let memory_refs: Vec<&str> = memory_strings.iter().map(String::as_str).collect();
-
-                let mut relationship_strings: Vec<String> = ctx
-                    .relationships
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "Peer {} (simulated sentiment {:+.2}): {}",
-                            r.peer_public_key.0, r.sentiment, r.summary
-                        )
-                    })
-                    .collect();
-                for mem in &ctx.relationship_memories {
-                    relationship_strings.push(format!("[relationship] {}", mem.content));
-                }
-                let relationship_refs: Vec<&str> =
-                    relationship_strings.iter().map(String::as_str).collect();
-                let incoming_refs: Vec<&str> = incoming_lines.iter().map(String::as_str).collect();
-
-                let prompt_input = PromptInput {
-                    persona: &ctx.persona,
-                    goals: &ctx.goals,
-                    drives: &ctx.drives,
-                    memories: &memory_refs,
-                    relationships: &relationship_refs,
-                    perception: &ctx.perception,
-                    untrusted: &incoming_refs,
-                    allowed_locations: &allowed_loc_refs,
-                };
-
-                let original = build_think_request(&prompt_input, self.config.max_output_tokens);
+            let prepared = match step_context {
+                Ok(ctx) => fit_think_request(ctx, &perception, &allowed_loc_refs, &self.config),
+                Err(ContextError::BudgetExceeded { required_tokens, .. }) => Err(required_tokens),
+                Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
+            };
+            if let Err(required_tokens) = prepared {
+                context_exceeded = Some((required_tokens, self.config.max_context_tokens));
+            }
+            if let Ok((original, recalled_ids)) = prepared {
                 let mut request = original.clone();
                 for attempt in 0..2 {
                     let rendered = format_prompt_for_trace(&request);
@@ -1141,6 +1089,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     let result = self.route_chat(request, &provider_label, &mut chat).await?;
                     trace.provider.clone_from(&chat.provider);
                     if attempt == 0 && chat.calls > 0 {
+                        trace.recalled_ids = recalled_ids.clone();
                         trace.prompt_hash = sha256_hex(&rendered);
                         trace.prompt = Some(rendered);
                     }
@@ -1320,7 +1269,6 @@ impl<C: Clock + Clone> AgentLoop<C> {
 
             trace.action = chosen_action.clone();
             let mut tx = self.store.begin_step(self.agent_id).await?;
-            MemoryStore::touch_memories_on(&mut tx, &trace.recalled_ids, now).await?;
             MemoryStore::insert_memory_on(&mut tx, &episode).await?;
             for rel in &relationship_updates {
                 MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
@@ -1628,6 +1576,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
         if llm_calls > 0 {
             BudgetStore::record_step_on(tx, self.agent_id, trace.created_at, trace.tokens).await?;
         }
+        MemoryStore::touch_memories_on(tx, &trace.recalled_ids, trace.created_at).await?;
         TraceStore::insert_trace_on(tx, trace, self.config.max_prompt_history).await?;
         Ok(())
     }
@@ -1716,18 +1665,71 @@ fn format_prompt_for_trace(request: &CompletionRequest) -> String {
         .join("\n\n")
 }
 
-fn estimate_prompt_overhead(incoming: &[String], allowed_locations: &[&str]) -> u32 {
-    let incoming_tokens: u32 = incoming
-        .iter()
-        .map(|line| estimate_tokens(line))
-        .fold(0_u32, u32::saturating_add);
-    let location_tokens: u32 = allowed_locations
-        .iter()
-        .map(|loc| estimate_tokens(loc))
-        .fold(0_u32, u32::saturating_add);
-    PROMPT_FRAMING_RESERVE_TOKENS
-        .saturating_add(incoming_tokens)
-        .saturating_add(location_tokens)
+fn fit_think_request(
+    mut ctx: AgentContext,
+    perception: &Perception,
+    allowed_locations: &[&str],
+    config: &AgentLoopConfig,
+) -> Result<(CompletionRequest, Vec<MemoryId>), u32> {
+    let mut incoming: Vec<_> = perception
+        .incoming_lines()
+        .take(MAX_PROMPT_INCOMING_LINES)
+        .map(|line| truncate_chars(&line, memory_limits::CONTENT))
+        .collect();
+    loop {
+        let memories: Vec<_> = ctx
+            .memories
+            .iter()
+            .map(|entry| format!("[{}] {}", entry.memory.kind, entry.memory.content))
+            .collect();
+        let relationships: Vec<_> = ctx
+            .relationships
+            .iter()
+            .map(|r| {
+                format!(
+                    "Peer {} (simulated sentiment {:+.2}): {}",
+                    r.peer_public_key.0, r.sentiment, r.summary
+                )
+            })
+            .chain(
+                ctx.relationship_memories
+                    .iter()
+                    .map(|m| format!("[relationship] {}", m.content)),
+            )
+            .collect();
+        let request = build_think_request(
+            &PromptInput {
+                persona: &ctx.persona,
+                goals: &ctx.goals,
+                drives: &ctx.drives,
+                memories: &memories.iter().map(String::as_str).collect::<Vec<_>>(),
+                relationships: &relationships.iter().map(String::as_str).collect::<Vec<_>>(),
+                perception: &ctx.perception,
+                untrusted: &incoming.iter().map(String::as_str).collect::<Vec<_>>(),
+                allowed_locations,
+            },
+            config.max_output_tokens,
+        );
+        let required = estimate_tokens(&format_prompt_for_trace(&request));
+        if required <= config.max_context_tokens {
+            return Ok((request, ctx.included_memory_ids()));
+        }
+        if ctx.memories.pop().is_some()
+            || ctx.relationship_memories.pop().is_some()
+            || ctx.relationships.pop().is_some()
+        {
+            continue;
+        }
+        match incoming.as_mut_slice() {
+            [line] if line.chars().count() > 1 => {
+                *line = truncate_chars(line, line.chars().count() / 2)
+            }
+            [] => return Err(required),
+            _ => {
+                incoming.pop();
+            }
+        }
+    }
 }
 
 fn render_realm_event(event: &RealmEvent) -> String {
@@ -1794,7 +1796,7 @@ fn format_episode_content(
     let remaining = memory_limits::CONTENT - action.chars().count();
     if remaining > 1 {
         let mut context = format!("In {}:", perception.location);
-        for line in perception.render_incoming() {
+        for line in perception.incoming_lines() {
             if context.chars().count() >= remaining - 1 {
                 break;
             }
