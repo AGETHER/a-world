@@ -1097,3 +1097,57 @@ async fn api_key_never_appears_in_debug_display_logs_or_errors() -> TestResult {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn providers_never_follow_redirects_with_keys_or_prompts() -> TestResult {
+    let target = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&target)
+        .await;
+
+    let redirector = MockServer::start().await;
+    for route in ["/v1/messages", "/v1/chat/completions"] {
+        Mock::given(method("POST"))
+            .and(path(route))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}{route}", target.uri())),
+            )
+            .mount(&redirector)
+            .await;
+    }
+
+    let anthropic = AnthropicProvider::new(
+        redirector.uri(),
+        "claude-sonnet-4-5",
+        ApiKey::new("redirect-sentinel-anthropic".to_owned()),
+        Duration::from_secs(5),
+    )?;
+    assert!(
+        anthropic
+            .complete(sample_chat_request(false))
+            .await
+            .is_err()
+    );
+
+    let openai = OpenAiCompatibleProvider::new(
+        format!("{}/v1/", redirector.uri()),
+        Some("gpt-4o-mini".to_owned()),
+        None,
+        Some(ApiKey::new("redirect-sentinel-openai".to_owned())),
+        Duration::from_secs(5),
+    )?;
+    assert!(openai.complete(sample_chat_request(false)).await.is_err());
+
+    let forwarded = target
+        .received_requests()
+        .await
+        .ok_or("wiremock did not record requests")?;
+    assert!(
+        forwarded.is_empty(),
+        "redirect target received {} request(s)",
+        forwarded.len()
+    );
+    Ok(())
+}

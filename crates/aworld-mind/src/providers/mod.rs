@@ -123,6 +123,10 @@ pub(crate) fn build_http_client(timeout: Duration) -> Result<reqwest::Client, Pr
     }
     reqwest::Client::builder()
         .timeout(timeout)
+        // Never follow redirects: reqwest strips `Authorization` across origins but not
+        // provider headers such as `x-api-key`, and the private prompt body would be sent
+        // to a host the user never configured. A 3xx is reported as an error instead.
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| ProviderInitError::HttpClient)
 }
