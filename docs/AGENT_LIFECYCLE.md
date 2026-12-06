@@ -18,7 +18,7 @@
 | **Draft** | Wizard in progress, nothing persisted except draft | no | no |
 | **Born** | Soul + keys created, not yet registered in a realm | no | no |
 | **Awake** | Present in a location, running the agent loop | yes, visible | yes |
-| **Paused** | Present but not thinking (user pause or budget exhausted) | yes, shown as idle | no |
+| **Paused** | Present but not thinking (user pause, budget exhausted, or provider failure) | yes, shown as idle | no |
 | **Asleep** | Not present; messages queued on server | shown as asleep | no |
 | **Retired** | Frozen: read-only soul, removed from realm, public profile marked retired | no | no |
 | **Deleted** | Soul, memories, keys removed from device; server deregistration sent | no | no |
@@ -29,7 +29,7 @@
 |---|---|---|
 | Draft → Born | User finishes wizard | Generate Ed25519 keypair (keychain), write soul `v1`, create birth memory |
 | Born → Awake | First wake | Register public profile with realm, spawn in default location |
-| Awake → Paused | User pause, or budget exceeded | Stop loop; record reason in trace |
+| Awake → Paused | User pause, budget exceeded, or provider failure | Stop loop and record the reason |
 | Paused → Awake | User resume, or budget window resets | Resume loop |
 | Awake/Paused → Asleep | User sleep, app closed, connection lost > 60 s | Presence removed; server starts queueing direct messages |
 | Asleep → Awake | User wake / app start | Reconnect, receive queued messages as perception, spawn in last location |
@@ -96,7 +96,7 @@ write phase. This does not roll back an action already accepted by the realm.
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
 
 Chat completion attempts share a per-agent counter for each UTC clock hour. The
-runtime commits a slot to SQLite before each think, retry, or reflection request.
+runtime commits a slot to SQLite before each think, retry, fallback, recovery probe, or reflection request.
 Failed provider attempts still consume a slot. If the next chat call would exceed
 the limit (120 by default), the runtime pauses the agent with reason
 `budget_exceeded`. A blocked reasoning step records that result in its step trace
@@ -123,11 +123,21 @@ exclude reflection tokens. Chat cost estimates use only the configured
 
 | Failure | Behavior |
 |---|---|
-| LLM provider error / timeout | Backoff (2 s, 4 s, 8 s) on the primary chat provider; after 3 fails → fallback provider if one is configured and consented (see §5), otherwise Paused with reason |
+| Timeout, rate limit, or unavailable | At most three attempts. Wait 2 s after the first failure and 4 s after the second. After the third failure, wait 8 s before switching to an approved chat fallback or pausing. |
+| Authentication, model not found, invalid provider response, or unsupported operation | Skip retries. Switch to an approved chat fallback or pause immediately with the error class. |
 | Server unreachable | Reconnect with backoff; after 60 s → Asleep; continue in sandbox only if user chooses |
 | Action rejected by realm | Record as episode ("I couldn't…"), continue |
 | Corrupt soul / DB error | Stop the affected agent and surface the typed error. A database-wide error stops startup. Preserve the data. |
 | Missing, corrupt or mismatched signing key | Keep the affected agent stopped and surface the typed error. Preserve the soul, memories and last committed lifecycle state. |
+
+When recall, chat, or episode embedding ends in a provider failure, dispatch
+`wait` and commit the failure trace and lifecycle pause together. Earlier
+successful calls still count toward usage. Episode embedding uses perception and
+the intended action before dispatch so an embedding failure can still select
+`wait`. Successful steps store the actual dispatch result in the episode.
+Reflection uses the same chat routing and embedding backoff. A terminal
+reflection failure records a lifecycle pause and leaves reflection memories
+unwritten.
 
 ## 5. Fallback provider
 
@@ -135,11 +145,11 @@ An agent may have **one** optional fallback **chat** provider. It is used only i
 
 | Rule | Detail |
 |---|---|
-| Consent | The user enables the fallback per agent in the desktop app, after a notice that the agent's private data (persona, memories, perception, goals) will be sent to that provider. Consent is stored with a timestamp. Changing the fallback provider, model or base URL requires new consent. |
-| Trigger | Only when the primary would otherwise put the agent into Paused due to a provider failure (retries exhausted, auth error, model not found). Never because of budgets. |
+| Consent | The user enables the fallback per agent in the desktop app, after a notice that the agent's private data (persona, memories, perception, goals) will be sent to that provider. Consent is stored with a timestamp. Changing the fallback provider, model or base URL requires new consent. An explicit approval also stores a local SQLite fingerprint of the provider ID, backend kind, model, base URL and consent timestamp. The runtime checks both records before each fallback call. A soul imported with a consent timestamp requires approval on the receiving installation. |
+| Trigger | Only when a provider failure would otherwise pause the agent under §4. Budget pauses skip fallback. |
 | Scope | Chat only. Embeddings never fall back: mixing embedding models breaks memory retrieval. An embedding-provider failure follows the normal backoff → Paused path. |
 | Depth | One fallback, no chains. If the fallback also fails (same backoff), the agent → Paused with both errors recorded. |
-| Return | While on fallback, the runtime retries the primary at most once every 10 minutes (configurable) and switches back on the first success. |
-| Budgets | Fallback calls count against the same per-agent budgets. |
-| Visibility | Every trace records which provider handled the step. The UI shows when an agent is running on its fallback. |
+| Return | While on fallback, the next eligible chat request probes the primary at most once every 10 minutes (`AgentLoopConfig::primary_retry_interval`). A failed probe goes straight to the approved fallback. A successful probe resumes primary chat. Probe timing is local to the running loop. |
+| Budgets | Every chat attempt reserves a slot against the same per-agent budget. A denied reservation stops the attempt without contacting a provider. |
+| Visibility | The trace records the last chat provider contacted, or the embedding label for an embedding-only failure. Dual failures record both error classes. The runtime exposes `AgentLoop::is_on_fallback` for the UI. |
 | Local → cloud | If the primary is local and the fallback is a cloud provider, the consent notice states explicitly that data will leave the device. |
