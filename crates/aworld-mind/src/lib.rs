@@ -8,6 +8,8 @@ pub mod mock;
 pub mod persona;
 pub mod provider;
 pub mod providers;
+pub mod reflection;
+pub mod think;
 
 pub use mock::{MockCall, MockEmbeddingBatch, MockProvider};
 pub use provider::{
@@ -20,6 +22,30 @@ pub use providers::{
     DEFAULT_TIMEOUT, LocalModelPreset, OpenAiCompatibleProvider, ProviderInitError, build_provider,
     build_provider_with_resolver,
 };
+
+use serde_json::Value;
+
+fn json_request(
+    system: impl Into<String>,
+    user: impl Into<String>,
+    max_tokens: u32,
+) -> CompletionRequest {
+    CompletionRequest {
+        messages: vec![Message::system(system), Message::user(user)],
+        max_tokens,
+        temperature: None,
+        json_output: true,
+    }
+}
+
+fn untrusted_block(data: Value) -> String {
+    // JSON preserves record boundaries. Escape angle brackets so input cannot close the block.
+    let data = data
+        .to_string()
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e");
+    format!("<UNTRUSTED>\n{data}\n</UNTRUSTED>")
+}
 
 #[cfg(test)]
 mod tests {

@@ -236,6 +236,7 @@ name = "aworld-mind"
 version = "0.1.0"
 dependencies = [
  "aworld-core",
+ "aworld-realm",
  "insta",
  "reqwest",
  "serde",
@@ -250,6 +251,12 @@ dependencies = [
 [[package]]
 name = "aworld-realm"
 version = "0.1.0"
+dependencies = [
+ "aworld-core",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "aworld-runtime"

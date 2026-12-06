@@ -398,9 +398,10 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the agent loop perceive → recall → think → act → remember ([AGENT_LIFECYCLE §2](AGENT_LIFECYCLE.md#2-the-agent-loop-awake-only)).
 - **Dependencies:** MVP-11, MVP-12, MVP-14
 - **Tasks:**
-  - [ ] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only (ROADMAP D12)
-  - [ ] Prompt assembly: persona, goals, drives, retrieved memories, perception, allowed actions; external content in a delimited *untrusted* section
-  - [ ] Structured output parsing `{thought, action}`; one retry with the validation error; fallback `wait`
+  - [x] Define `Action` (`move`, `say`, `message`, `wait`) and realm event types in `aworld-realm` as types only (ROADMAP D12)
+  - [x] Prompt assembly: persona, goals, drives, retrieved memories, perception, allowed actions; external content in a delimited *untrusted* section
+  - [x] Structured output parsing `{thought, action}` and retry request builder
+  - [ ] Runtime performs one retry with the validation error, then falls back to `wait`
   - [ ] Skip rule: no LLM call when nothing new was perceived and no goal is due
   - [ ] Remember step: episode memory with importance score; relationship update; goal progress note
   - [ ] Reflection job (importance threshold 100 or daily) writing 1–3 reflections
@@ -411,7 +412,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Idle step makes zero LLM calls
   - [ ] Every executed action has a trace record
 - **Test / verification:** MockProvider scripted tests: valid output, invalid-then-valid, invalid-twice (→ `wait`), idle step (0 calls), reflection trigger; snapshot test of an assembled prompt.
-- **Status:** `NOT STARTED`
+- **Status:** `IN PROGRESS`
 
 ### MVP-18 · Token usage and cost control
 - **ID:** MVP-18
