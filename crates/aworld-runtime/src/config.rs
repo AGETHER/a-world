@@ -128,7 +128,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             data_dir: PathBuf::from("aworld-data"),
-            realm_url: "ws://127.0.0.1:8080/ws".to_owned(),
+            realm_url: "ws://127.0.0.1:8080/link".to_owned(),
             sandbox: false,
             max_agents: 3,
             resume_awake_on_startup: true,

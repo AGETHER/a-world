@@ -47,8 +47,8 @@ pub(crate) const INBOUND_CAPACITY: usize = 1_024;
 pub(crate) const DEFAULT_QUEUE_MAX: u32 = 100;
 /// Default lifetime of a queued direct message.
 pub(crate) const DEFAULT_QUEUE_TTL: time::Duration = time::Duration::hours(24);
-/// Capacity of a connection's delivery-notification channel.
-const NOTIFY_CAPACITY: usize = 64;
+/// Capacity of a connection's push channel.
+const NOTIFY_CAPACITY: usize = 256;
 
 /// Result of adding a message to a recipient's queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,10 +88,19 @@ pub(crate) trait LinkStore: Clone + Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), ()>> + Send;
 }
 
-/// Agent key → (connection ID, that connection's flush channel).
-type Routes = HashMap<String, (u64, mpsc::Sender<String>)>;
+/// Work pushed to a connection.
+#[derive(Debug, Clone)]
+pub(crate) enum Push {
+    /// Send the agent's queued direct messages.
+    Flush(String),
+    /// Send a frame addressed to the agent (realm events, action outcomes).
+    Frame(String, ServerFrame),
+}
 
-/// Routes delivery notifications to the connection where an agent last authenticated.
+/// Agent key → (connection ID, that connection's push channel).
+type Routes = HashMap<String, (u64, mpsc::Sender<Push>)>;
+
+/// Routes pushes to the connection where an agent last authenticated.
 #[derive(Clone, Default)]
 pub(crate) struct Hub {
     routes: Arc<Mutex<Routes>>,
@@ -103,7 +112,7 @@ impl Hub {
         self.next_connection.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn register(&self, agent: &str, connection: u64, notify: mpsc::Sender<String>) {
+    fn register(&self, agent: &str, connection: u64, notify: mpsc::Sender<Push>) {
         if let Ok(mut routes) = self.routes.lock() {
             routes.insert(agent.to_owned(), (connection, notify));
         }
@@ -126,23 +135,31 @@ impl Hub {
         gone
     }
 
-    /// Asks the recipient's connection, if any, to flush its queue.
-    fn notify(&self, agent: &str) {
-        let target = self
-            .routes
+    fn route(&self, agent: &str) -> Option<mpsc::Sender<Push>> {
+        self.routes
             .lock()
             .ok()
-            .and_then(|routes| routes.get(agent).map(|(_, tx)| tx.clone()));
-        if let Some(tx) = target {
+            .and_then(|routes| routes.get(agent).map(|(_, tx)| tx.clone()))
+    }
+
+    /// Asks the recipient's connection, if any, to flush its queue.
+    fn notify(&self, agent: &str) {
+        if let Some(tx) = self.route(agent) {
             // A full channel already holds a pending flush for this connection.
-            let _ = tx.try_send(agent.to_owned());
+            let _ = tx.try_send(Push::Flush(agent.to_owned()));
         }
+    }
+
+    /// Sends `frame` to `agent`'s connection if it is online. At-most-once: a frame for an
+    /// offline agent, or for a connection that cannot keep up, is dropped.
+    pub(crate) fn push(&self, agent: &PublicKey, frame: ServerFrame) -> bool {
+        self.route(&agent.0)
+            .is_some_and(|tx| tx.try_send(Push::Frame(agent.0.clone(), frame)).is_ok())
     }
 }
 
 /// An envelope that passed every gateway check, with its realm action.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Consumed by the relay in MVP-22.
 pub(crate) struct Accepted {
     pub envelope: Envelope,
     pub action: Action,
@@ -192,6 +209,13 @@ impl<S: LinkStore> Gateway<S> {
     pub fn with_queue(mut self, max: u32, ttl: time::Duration) -> Self {
         self.queue_max = max;
         self.queue_ttl = ttl;
+        self
+    }
+
+    /// Shares `hub` with the realm host so it can push events to agents.
+    #[must_use]
+    pub fn with_hub(mut self, hub: Hub) -> Self {
+        self.hub = hub;
         self
     }
 
@@ -266,7 +290,7 @@ pub(crate) enum ReportedState {
 }
 
 /// Frames sent by the server.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum ServerFrame {
     Challenge {
@@ -285,6 +309,20 @@ pub(crate) enum ServerFrame {
     Status {
         agent: PublicKey,
         state: ReportedState,
+    },
+    /// A realm event perceived by `agent` (pushed, at-most-once).
+    Event {
+        agent: PublicKey,
+        tick: u64,
+        event: aworld_realm::RealmEvent,
+    },
+    /// The realm's decision on one of `agent`'s actions (pushed after the tick).
+    Outcome {
+        agent: PublicKey,
+        id: Uuid,
+        accepted: bool,
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        reason: Option<String>,
     },
     Error {
         code: ErrorCode,
@@ -344,7 +382,7 @@ impl Session {
 async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
     let mut session = Session::default();
     let connection = gateway.hub.connection_id();
-    let (notify_tx, mut notify_rx) = mpsc::channel::<String>(NOTIFY_CAPACITY);
+    let (notify_tx, mut notify_rx) = mpsc::channel::<Push>(NOTIFY_CAPACITY);
     let mut shutdown = gateway.shutdown.clone();
     // Without a live shutdown sender there is nothing to wait for.
     let mut watch_shutdown = true;
@@ -371,7 +409,11 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
                     Message::Ping(_) | Message::Pong(_) => continue,
                 }
             }
-            Some(agent) = notify_rx.recv() => flush_queue(&gateway, &mut session, &agent).await,
+            Some(push) = notify_rx.recv() => match push {
+                Push::Flush(agent) => flush_queue(&gateway, &mut session, &agent).await,
+                Push::Frame(agent, frame) if session.authenticated.contains(&agent) => vec![frame],
+                Push::Frame(..) => Vec::new(),
+            },
             changed = shutdown.changed(), if watch_shutdown => {
                 if changed.is_err() {
                     watch_shutdown = false;
@@ -732,4 +774,4 @@ mod rate;
 #[cfg(test)]
 mod e2e;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

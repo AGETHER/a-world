@@ -48,6 +48,9 @@ pub struct LinkConfig {
     pub max_backoff: Duration,
     /// How long [`LinkClient::send`] waits for the server's answer.
     pub reply_timeout: Duration,
+    /// How long [`LinkClient::send_action`] waits for the realm's decision after the ack
+    /// (at least one tick).
+    pub outcome_timeout: Duration,
 }
 
 impl Default for LinkConfig {
@@ -57,6 +60,7 @@ impl Default for LinkConfig {
             min_backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
             reply_timeout: Duration::from_secs(10),
+            outcome_timeout: Duration::from_secs(60),
         }
     }
 }
@@ -155,11 +159,32 @@ impl Delivered {
     }
 }
 
+/// A realm event perceived by one of this client's agents (at-most-once).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RealmUpdate {
+    /// The local agent that perceived it.
+    pub agent: PublicKey,
+    /// Realm tick of the event.
+    pub tick: u64,
+    /// What happened.
+    pub event: aworld_realm::RealmEvent,
+}
+
+/// The realm's decision on an action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ActionResult {
+    /// Applied.
+    Accepted,
+    /// Rejected with a reason code (e.g. `already_there`); no state changed.
+    Rejected(String),
+}
+
 /// Buffers delivered direct messages per agent until the agent's next step, where they become
 /// [`crate::StepInput::messages`] and so part of the agent's perception.
 #[derive(Debug, Clone)]
 pub struct Inbox {
     messages: Arc<Mutex<HashMap<PublicKey, VecDeque<IncomingMessage>>>>,
+    events: Arc<Mutex<HashMap<PublicKey, VecDeque<aworld_realm::RealmEvent>>>>,
     limit: usize,
 }
 
@@ -174,6 +199,7 @@ impl Inbox {
     pub fn with_limit(limit: usize) -> Self {
         Self {
             messages: Arc::default(),
+            events: Arc::default(),
             limit: limit.max(1),
         }
     }
@@ -204,12 +230,37 @@ impl Inbox {
             .map(Vec::from)
             .unwrap_or_default()
     }
+
+    /// Stores a realm event for its agent's next step ([`crate::StepInput::events`]).
+    pub fn push_update(&self, update: &RealmUpdate) {
+        let Ok(mut events) = self.events.lock() else {
+            return;
+        };
+        let queue = events.entry(update.agent.clone()).or_default();
+        if queue.len() == self.limit {
+            queue.pop_front();
+        }
+        queue.push_back(update.event.clone());
+    }
+
+    /// Removes and returns `agent`'s buffered realm events, oldest first.
+    pub fn take_events(&self, agent: &PublicKey) -> Vec<aworld_realm::RealmEvent> {
+        self.events
+            .lock()
+            .ok()
+            .and_then(|mut events| events.remove(agent))
+            .map(Vec::from)
+            .unwrap_or_default()
+    }
 }
+
+type OutcomeSender = oneshot::Sender<ActionResult>;
 
 enum Command {
     Send {
         envelope: Envelope,
         reply: oneshot::Sender<Result<Uuid, LinkError>>,
+        outcome: Option<OutcomeSender>,
     },
 }
 
@@ -221,6 +272,8 @@ pub struct LinkClient {
     authenticated: watch::Receiver<BTreeSet<PublicKey>>,
     keys: Arc<BTreeMap<PublicKey, Arc<AgentSecretKey>>>,
     reply_timeout: Duration,
+    outcome_timeout: Duration,
+    realm_events: Mutex<Option<mpsc::Receiver<RealmUpdate>>>,
     task: JoinHandle<()>,
 }
 
@@ -253,7 +306,9 @@ impl LinkClient {
         let (status_tx, status) = watch::channel(LinkStatus::Connecting);
         let (auth_tx, authenticated) = watch::channel(BTreeSet::new());
         let (delivered_tx, delivered) = mpsc::channel(DELIVERED_CAPACITY);
+        let (updates_tx, updates) = mpsc::channel(DELIVERED_CAPACITY);
         let reply_timeout = config.reply_timeout;
+        let outcome_timeout = config.outcome_timeout;
         let task = tokio::spawn(run(
             config,
             Arc::clone(&keys),
@@ -261,6 +316,7 @@ impl LinkClient {
             status_tx,
             auth_tx,
             delivered_tx,
+            updates_tx,
         ));
         (
             Self {
@@ -269,6 +325,8 @@ impl LinkClient {
                 authenticated,
                 keys,
                 reply_timeout,
+                outcome_timeout,
+                realm_events: Mutex::new(Some(updates)),
                 task,
             },
             delivered,
@@ -285,6 +343,11 @@ impl LinkClient {
         self.authenticated.clone()
     }
 
+    /// Realm events perceived by this client's agents. Returns the receiver once.
+    pub fn take_realm_events(&self) -> Option<mpsc::Receiver<RealmUpdate>> {
+        self.realm_events.lock().ok()?.take()
+    }
+
     /// Signs and sends one envelope from `from`, waiting for the server's `ack`.
     pub async fn send(
         &self,
@@ -292,6 +355,48 @@ impl LinkClient {
         kind: Kind,
         to: Option<PublicKey>,
         body: Map<String, Value>,
+    ) -> Result<Uuid, LinkError> {
+        self.send_inner(from, kind, to, body, None).await
+    }
+
+    /// Sends a realm action from `from` and waits for the realm's decision: the ack, then for
+    /// `move`, `say` and `wait` the outcome pushed after the next tick. A `message` is accepted
+    /// once acknowledged (it is queued for its recipient).
+    pub async fn send_action(
+        &self,
+        from: &PublicKey,
+        action: &aworld_realm::Action,
+    ) -> Result<ActionResult, LinkError> {
+        use aworld_realm::Action;
+        let (kind, to, body) = match action {
+            Action::Move { location } => (Kind::Move, None, json!({ "location": location })),
+            Action::Say { text } => (Kind::Say, None, json!({ "text": text })),
+            Action::Message { to, text } => {
+                (Kind::Message, Some(to.clone()), json!({ "text": text }))
+            }
+            Action::Wait => (Kind::Wait, None, json!({})),
+        };
+        let body = body.as_object().cloned().unwrap_or_default();
+        if kind == Kind::Message {
+            self.send_inner(from, kind, to, body, None).await?;
+            return Ok(ActionResult::Accepted);
+        }
+        let (outcome, decided) = oneshot::channel();
+        self.send_inner(from, kind, to, body, Some(outcome)).await?;
+        match tokio::time::timeout(self.outcome_timeout, decided).await {
+            Ok(Ok(result)) => Ok(result),
+            Ok(Err(_)) => Err(LinkError::Closed),
+            Err(_) => Err(LinkError::Timeout),
+        }
+    }
+
+    async fn send_inner(
+        &self,
+        from: &PublicKey,
+        kind: Kind,
+        to: Option<PublicKey>,
+        body: Map<String, Value>,
+        outcome: Option<OutcomeSender>,
     ) -> Result<Uuid, LinkError> {
         let key = self.keys.get(from).ok_or(LinkError::NotAuthenticated)?;
         check_outgoing(kind, to.as_ref(), &body)?;
@@ -306,7 +411,11 @@ impl LinkClient {
         .sign(key)?;
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(Command::Send { envelope, reply })
+            .send(Command::Send {
+                envelope,
+                reply,
+                outcome,
+            })
             .await
             .map_err(|_| LinkError::Closed)?;
         match tokio::time::timeout(self.reply_timeout, answer).await {
@@ -338,6 +447,19 @@ enum ServerFrame {
     Deliver {
         envelope: Value,
     },
+    Event {
+        agent: PublicKey,
+        tick: u64,
+        event: aworld_realm::RealmEvent,
+    },
+    Outcome {
+        #[allow(dead_code)]
+        agent: PublicKey,
+        id: Uuid,
+        accepted: bool,
+        #[serde(default)]
+        reason: Option<String>,
+    },
     Error {
         code: String,
         #[serde(default)]
@@ -350,6 +472,12 @@ enum Expect {
     Hello(PublicKey),
     Auth(PublicKey),
     Envelope(Uuid, oneshot::Sender<Result<Uuid, LinkError>>),
+}
+
+/// Where a session hands what it receives.
+struct Outputs {
+    delivered: mpsc::Sender<Delivered>,
+    updates: mpsc::Sender<RealmUpdate>,
 }
 
 enum SessionEnd {
@@ -392,7 +520,9 @@ async fn run(
     status: watch::Sender<LinkStatus>,
     authenticated: watch::Sender<BTreeSet<PublicKey>>,
     delivered: mpsc::Sender<Delivered>,
+    updates: mpsc::Sender<RealmUpdate>,
 ) {
+    let outputs = Outputs { delivered, updates };
     let mut backoff = config.min_backoff;
     let mut recent = RecentIds::new();
     loop {
@@ -407,7 +537,7 @@ async fn run(
                 &mut commands,
                 &status,
                 &authenticated,
-                &delivered,
+                &outputs,
                 &mut recent,
             )
             .await;
@@ -446,7 +576,7 @@ async fn session<S>(
     commands: &mut mpsc::Receiver<Command>,
     status: &watch::Sender<LinkStatus>,
     authenticated: &watch::Sender<BTreeSet<PublicKey>>,
-    delivered: &mpsc::Sender<Delivered>,
+    outputs: &Outputs,
     recent: &mut RecentIds,
 ) -> SessionEnd
 where
@@ -455,6 +585,7 @@ where
     let (mut sink, mut stream) = socket.split();
     let mut expected: VecDeque<Expect> = VecDeque::new();
     let mut authed: BTreeSet<PublicKey> = BTreeSet::new();
+    let mut outcomes: HashMap<Uuid, OutcomeSender> = HashMap::new();
     let mut handshakes_left = keys.len();
 
     for agent in keys.keys() {
@@ -483,8 +614,28 @@ where
                     tracing::warn!("a-link: unreadable server frame");
                     break SessionEnd::Disconnected;
                 };
+                let frame = match frame {
+                    ServerFrame::Event { agent, tick, event } => {
+                        if authed.contains(&agent) {
+                            // At-most-once: a full channel drops the event.
+                            let _ = outputs.updates.try_send(RealmUpdate { agent, tick, event });
+                        }
+                        continue;
+                    }
+                    ServerFrame::Outcome { id, accepted, reason, .. } => {
+                        if let Some(waiting) = outcomes.remove(&id) {
+                            let _ = waiting.send(if accepted {
+                                ActionResult::Accepted
+                            } else {
+                                ActionResult::Rejected(reason.unwrap_or_default())
+                            });
+                        }
+                        continue;
+                    }
+                    frame => frame,
+                };
                 if let ServerFrame::Deliver { envelope } = frame {
-                    let Some(confirm) = accept_delivery(envelope, &authed, delivered, recent).await
+                    let Some(confirm) = accept_delivery(envelope, &authed, &outputs.delivered, recent).await
                     else {
                         continue;
                     };
@@ -525,6 +676,7 @@ where
                     }
                     (Expect::Envelope(sent, reply), ServerFrame::Error { code, message, id })
                         if id.is_none_or(|id| id == sent) => {
+                        outcomes.remove(&sent);
                         let _ = reply.send(Err(LinkError::Rejected { code, message }));
                     }
                     (expect, _) => {
@@ -540,7 +692,7 @@ where
                 }
             }
             command = commands.recv() => {
-                let Some(Command::Send { envelope, reply }) = command else {
+                let Some(Command::Send { envelope, reply, outcome }) = command else {
                     let _ = sink.send(Message::Close(None)).await;
                     break SessionEnd::Shutdown;
                 };
@@ -561,6 +713,9 @@ where
                 {
                     let _ = reply.send(Err(LinkError::Closed));
                     break SessionEnd::Disconnected;
+                }
+                if let Some(outcome) = outcome {
+                    outcomes.insert(id, outcome);
                 }
                 expected.push_back(Expect::Envelope(id, reply));
             }
@@ -606,6 +761,49 @@ async fn accept_delivery(
 
 fn json_message(value: &Value) -> Message {
     Message::Text(value.to_string().into())
+}
+
+/// [`crate::ActionSink`] that sends actions over A-LINK and reports the realm's decision.
+pub struct LinkActionSink {
+    client: Arc<LinkClient>,
+    agents: HashMap<aworld_core::soul::AgentId, PublicKey>,
+}
+
+impl LinkActionSink {
+    /// A sink for the given local agents (agent ID → public key) on `client`.
+    pub fn new(
+        client: Arc<LinkClient>,
+        agents: impl IntoIterator<Item = (aworld_core::soul::AgentId, PublicKey)>,
+    ) -> Self {
+        Self {
+            client,
+            agents: agents.into_iter().collect(),
+        }
+    }
+}
+
+impl crate::ActionSink for LinkActionSink {
+    fn dispatch(
+        &self,
+        agent_id: aworld_core::soul::AgentId,
+        _tick: u64,
+        action: aworld_realm::Action,
+    ) -> crate::ActionFuture<'_> {
+        Box::pin(async move {
+            let from = self
+                .agents
+                .get(&agent_id)
+                .ok_or_else(|| crate::ActionSinkError::new("agent has no A-LINK identity"))?;
+            match self.client.send_action(from, &action).await {
+                Ok(ActionResult::Accepted) => Ok(crate::ActionOutcome::Accepted { detail: None }),
+                Ok(ActionResult::Rejected(reason)) => Ok(crate::ActionOutcome::Rejected { reason }),
+                Err(LinkError::Rejected { code, .. }) => {
+                    Ok(crate::ActionOutcome::Rejected { reason: code })
+                }
+                Err(err) => Err(crate::ActionSinkError::new(err.to_string())),
+            }
+        })
+    }
 }
 
 #[cfg(test)]

@@ -13,7 +13,7 @@ const WAIT: Duration = Duration::from_secs(5);
 
 /// In-memory presence rows plus an in-memory event log.
 #[derive(Clone, Default)]
-struct MemoryWorldStore {
+pub(crate) struct MemoryWorldStore {
     rows: Arc<Mutex<HashMap<PublicKey, PresenceRow>>>,
     log: MemoryLog,
 }

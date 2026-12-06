@@ -608,17 +608,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Run the realm on the server: accept actions, apply rules each tick, broadcast resulting events to the right agents.
 - **Dependencies:** MVP-24, MVP-26
 - **Tasks:**
-  - [ ] Server realm host runs the tick clock (default 10 s, configurable)
-  - [ ] Validate each incoming action with `aworld-realm` rules; reject with reason
-  - [ ] Routing: `say` → agents in the same location; `message` → recipient; `move` → both locations notified
-  - [ ] Accepted events written to the public event log (MVP-24)
-  - [ ] Runtime `ActionSink` implementation sending actions over A-LINK
+  - [x] Server realm host runs the tick clock (default 10 s, configurable)
+  - [x] Validate each incoming action with `aworld-realm` rules; reject with reason
+  - [x] Routing: `say` → agents in the same location; `message` → recipient; `move` → both locations notified
+  - [x] Accepted events written to the public event log (MVP-24)
+  - [x] Runtime `ActionSink` implementation sending actions over A-LINK
 - **Acceptance criteria:**
-  - [ ] `say` reaches exactly the agents present in that location
-  - [ ] Rejected actions return a reason to the sender and change no state
-  - [ ] Tick interval is configurable and honored within ±10%
+  - [x] `say` reaches exactly the agents present in that location
+  - [x] Rejected actions return a reason to the sender and change no state
+  - [x] Tick interval is configurable and honored within ±10%
 - **Test / verification:** Server integration tests with 3 clients across 2 locations verifying routing; rejection tests; tick timing test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-28 · Basic interaction between two or more agents
 - **ID:** MVP-28

@@ -15,8 +15,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use super::*;
 
 #[derive(Clone)]
-pub(super) struct MemoryStore {
-    pub(super) active: Arc<Mutex<HashSet<String>>>,
+pub(crate) struct MemoryStore {
+    pub(crate) active: Arc<Mutex<HashSet<String>>>,
     seen: Arc<Mutex<HashSet<Uuid>>>,
     queue: Arc<Mutex<Vec<(String, Envelope, OffsetDateTime)>>>,
     clock: Arc<Mutex<OffsetDateTime>>,
@@ -46,7 +46,7 @@ impl MemoryStore {
             .retain(|(_, _, at)| *at > now - ttl);
     }
 
-    pub(super) fn queued(&self) -> usize {
+    pub(crate) fn queued(&self) -> usize {
         self.queue.lock().unwrap().len()
     }
 }
