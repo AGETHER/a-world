@@ -87,7 +87,7 @@ Harder signals (specific repositories, GitHub API on 2026-12-06):
 |---|---|---|---|---|
 | modelcontextprotocol/modelcontextprotocol | 9,846 | 2026-12-03 | MIT → Apache-2.0 transition | 10,000+ published servers (LF) |
 | a2aproject/A2A | 26,839 | 2026-12-04 | Apache-2.0 | v1.0.0 stable |
-| microsoft/autogen | 61,967 | 2026-11-12 | CC-BY-4.0 | **archived** — successor is microsoft/agent-framework |
+| microsoft/autogen | 61,967 | 2026-11-12 | CC-BY-4.0 | **archived** — successor is microsoft/agent-framework (official AutoGen + Semantic Kernel migration guides exist) |
 | crewAIInc/crewAI | 61,551 | 2026-12-04 | MIT | role-based orchestration |
 | mem0ai/mem0 | 70,100 | 2026-12-04 | Apache-2.0 | memory-as-a-service |
 | getzep/graphiti | 33,329 | 2026-12-04 | Apache-2.0 | temporal knowledge-graph memory |
@@ -124,7 +124,7 @@ The organisations that can fund agent infrastructure are concentrated in two pla
 |---|---|---|---|---|---|---|
 | LangGraph | Python/JS | MIT | 45,890 | 2026-12-06 | graph-based, durable state machine | de-facto orchestration baseline; A-WORLD's loop is conceptually similar but Rust/native |
 | Microsoft AutoGen | Python | CC-BY-4.0 | 61,967 | 2026-11-12 | multi-agent conversation | **Archived** — study for failure lessons, do not depend on |
-| Microsoft Agent Framework | Python/.NET/Go | MIT | 175 (883 forks) | 2026-12-04 | AutoGen + Semantic Kernel successor | enterprise path; watch for protocol support |
+| Microsoft Agent Framework | Python/.NET/Go | MIT | 175 (883 forks) | 2026-12-04 | successor to AutoGen + Semantic Kernel (migration guides published) | enterprise path; watch for protocol support |
 | CrewAI | Python | MIT | 61,551 | 2026-12-04 | role/crew/task abstraction | popular; opinionated, weak on persistence |
 | OpenAI Agents SDK | Python/JS | MIT | 31,061 / 4,066 | 2026-12-06 | handoffs, guardrails, tracing | reference for *trace/guardrail* ergonomics |
 | Google ADK | Python | Apache-2.0 | 22,564 | 2026-12-04 | code-first agent toolkit | multi-language parity is a known gap → Rust opportunity |
@@ -137,7 +137,7 @@ The organisations that can fund agent infrastructure are concentrated in two pla
 | MetaGPT / ChatDev / CAMEL | Python | MIT / Apache-2.0 / Apache-2.0 | 71,576 / 34,929 / 18,084 | 2026-01-21 / 2026-11-06 / 2026-11-30 | role-play multi-agent research | academic lineage; MetaGPT activity has faded |
 | Coding agents (OpenHands, Cline, Continue, Aider, Roo Code, Codex, opencode, Gemini CLI) | mixed | mixed | 12k–231k | mixed | SWE execution harnesses | supply the *hardening* patterns AGETHER must adopt (sandboxing, approvals, receipts) |
 
-*Note on activity:* microsoft/autogen is reported archived: true by the GitHub API, and RooCodeInc/Roo-Code and daytonaio/daytona are likewise archived (2026-05-15 / 2026-07-24). Project death is common in this ecosystem — a risk factor for AGETHER's own sustainability (§11).
+*Note on activity:* microsoft/autogen is reported archived: true by the GitHub API, and RooCodeInc/Roo-Code and daytonaio/daytona are likewise archived (their last pushes were 2026-05-15 and 2026-07-24; GitHub reports archived_at as null for all three). Project death is common in this ecosystem — a risk factor for AGETHER's own sustainability (§11).
 
 ### 3.2 Agent identity and persistent memory
 
@@ -296,7 +296,7 @@ The most useful competitive signal in 2026 is **maintenance and governance state
 | Actively maintained | MCP (2026-12-03), A2A (2026-12-04), goose (2026-12-04), Google ADK (2026-12-04), OpenShell (2026-12-05), mem0 (2026-12-04), Rig (2026-12-06) |
 | Governance signals | AGNTCY and ANS under LF; AAIF with 10 projects and 300+ members; MCP mid-transition from MIT to Apache-2.0 with non-relicensed legacy contributions explicitly retained |
 
-*Analysis:* a lab choosing dependencies should prefer **actively pushed + governance-backed** projects over larger but stalled ones, and should design so that **no single dependency can strand the project** (the AutoGen→MAF migration is the cautionary tale).
+*Analysis:* a lab choosing dependencies should prefer **actively pushed + governance-backed** projects over larger but stalled ones, and should design so that **no single dependency can strand the project** (the AutoGen→MAF migration (Microsoft publishes official migration guides for both AutoGen and Semantic Kernel) is the cautionary tale).
 
 ---
 
