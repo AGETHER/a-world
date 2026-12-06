@@ -1833,3 +1833,54 @@ async fn failed_reflection_backs_off_across_loop_restarts_and_traces_usage() {
     ));
     assert_eq!(chat.completion_requests().len(), 2);
 }
+
+#[tokio::test]
+async fn recall_dimension_change_pauses_with_failure_trace() {
+    let at = fixed_time(1_740_000_000);
+    let (store, _, soul) = setup_awake_agent(at).await;
+    let id = soul.identity.agent_id;
+    review_episode(&store, id, at, "A map".to_owned(), 10).await;
+    let chat = Arc::new(MockProvider::default());
+    let embed = Arc::new(MockProvider::with_embeddings([Ok(
+        MockEmbeddingBatch::new(vec![vec![1.0, 0.0, 0.0]]),
+    )]));
+    let sink = Arc::new(InMemoryActionSink::new());
+    let mut agent = AgentLoop::with_clock(
+        id,
+        store.clone(),
+        chat.clone(),
+        embed,
+        sink.clone(),
+        AgentLoopConfig {
+            auto_reflect: false,
+            ..Default::default()
+        },
+        FixedClock::new(at),
+    )
+    .unwrap();
+    let step = agent
+        .step(basic_input(
+            1,
+            vec![say_event("mira", "Town Square", "Hello")],
+        ))
+        .await
+        .unwrap();
+    assert_eq!(step.embed_calls, 1);
+    assert!(chat.completion_requests().is_empty());
+    assert!(sink.actions().is_empty());
+    assert!(step.trace.result.is_failed());
+    assert_eq!(
+        store.traces().get_trace(id, step.step_id).await.unwrap(),
+        Some(step.trace)
+    );
+    assert_eq!(
+        store.agent_state(id).await.unwrap(),
+        Some(AgentState::Paused)
+    );
+    let (_, reason, _) =
+        crate::lifecycle::latest_state_event(&mut store.pool().acquire().await.unwrap(), id)
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(reason, "embedding_dimension_mismatch");
+}
