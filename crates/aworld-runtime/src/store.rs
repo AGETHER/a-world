@@ -10,9 +10,11 @@ use std::str::FromStr;
 use aworld_core::ValidationError;
 use aworld_core::soul::{AgentId, Soul};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
-use sqlx::{Row, SqlitePool};
+use sqlx::{Row, SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+
+use crate::lifecycle::{AgentState, latest_state};
 
 /// File name of the database inside the data directory.
 pub const DB_FILE: &str = "aworld.db";
@@ -54,6 +56,12 @@ pub enum StoreError {
     /// No soul with this ID.
     #[error("agent {0} not found")]
     NotFound(AgentId),
+    /// The agent is retired and its soul is read-only.
+    #[error("agent {0} is retired and read-only")]
+    ReadOnly(AgentId),
+    /// A lifecycle-managed agent must use the lifecycle API to add or remove its soul.
+    #[error("use the lifecycle API to add or remove the soul of agent {0}")]
+    LifecycleManaged(AgentId),
     /// The soul was changed since it was read.
     #[error(
         "agent {agent_id} was modified concurrently (expected version {expected}, found {found})"
@@ -71,10 +79,10 @@ pub enum StoreError {
 /// Handle to the local SQLite database.
 #[derive(Debug, Clone)]
 pub struct Store {
-    pool: SqlitePool,
+    pub(crate) pool: SqlitePool,
 }
 
-fn rfc3339(t: OffsetDateTime) -> Result<String, StoreError> {
+pub(crate) fn rfc3339(t: OffsetDateTime) -> Result<String, StoreError> {
     Ok(t.format(&Rfc3339)?)
 }
 
@@ -139,7 +147,22 @@ impl Store {
     }
 
     /// Inserts a new soul. It must be valid and have `meta.soul_version == 1`.
+    /// Use the lifecycle birth API for newly created agents.
     pub async fn insert_soul(&self, soul: &Soul) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let id = soul.identity.agent_id;
+        if latest_state(&mut tx, id).await?.is_some() {
+            return Err(StoreError::LifecycleManaged(id));
+        }
+        Self::insert_soul_on(&mut tx, soul).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn insert_soul_on(
+        conn: &mut SqliteConnection,
+        soul: &Soul,
+    ) -> Result<(), StoreError> {
         soul.validate()?;
         if soul.meta.soul_version != 1 {
             return Err(
@@ -148,7 +171,7 @@ impl Store {
         }
         let exists = sqlx::query("SELECT 1 FROM souls WHERE agent_id = ?")
             .bind(soul.identity.agent_id.to_string())
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *conn)
             .await?;
         if exists.is_some() {
             return Err(StoreError::Duplicate { field: "agent_id" });
@@ -165,7 +188,7 @@ impl Store {
         .bind(serde_json::to_string(soul)?)
         .bind(rfc3339(soul.meta.created_at)?)
         .bind(rfc3339(soul.meta.updated_at)?)
-        .execute(&self.pool)
+        .execute(conn)
         .await
         .map_err(map_unique)?;
         Ok(())
@@ -199,7 +222,10 @@ impl Store {
     pub async fn update_soul(&self, soul: &mut Soul) -> Result<(), StoreError> {
         soul.validate()?;
         let id = soul.identity.agent_id;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if latest_state(&mut tx, id).await? == Some(AgentState::Retired) {
+            return Err(StoreError::ReadOnly(id));
+        }
         let row = sqlx::query("SELECT soul_version, data FROM souls WHERE agent_id = ?")
             .bind(id.to_string())
             .fetch_optional(&mut *tx)
@@ -248,25 +274,31 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes a soul. Returns `false` if it did not exist.
+    /// Deletes a legacy soul. Returns `false` if it did not exist.
+    /// Use the lifecycle deletion API for lifecycle-managed agents.
     pub async fn delete_soul(&self, id: AgentId) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        if latest_state(&mut tx, id).await?.is_some() {
+            return Err(StoreError::LifecycleManaged(id));
+        }
         let result = sqlx::query("DELETE FROM souls WHERE agent_id = ?")
             .bind(id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() == 1)
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use aworld_core::soul::*;
     use time::OffsetDateTime;
     use uuid::Uuid;
 
     use super::{Store, StoreError};
 
-    fn soul(n: u128) -> Soul {
+    pub(crate) fn soul(n: u128) -> Soul {
         let t = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
         Soul {
             schema: SOUL_SCHEMA.to_owned(),

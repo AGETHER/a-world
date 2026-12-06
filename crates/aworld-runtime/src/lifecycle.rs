@@ -1,0 +1,413 @@
+//! Local lifecycle state and its persisted transition history (AGENT_LIFECYCLE §1).
+
+use aworld_core::soul::{AgentId, SOUL_SCHEMA, Soul};
+use sqlx::SqliteConnection;
+use time::OffsetDateTime;
+
+use crate::config::RuntimeConfig;
+use crate::identity::{self, IdentityError, SecretStore};
+use crate::store::{Store, StoreError, rfc3339};
+
+/// The local lifecycle state of an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentState {
+    /// Wizard in progress.
+    Draft,
+    /// Soul and key created.
+    Born,
+    /// Present and eligible to run the loop.
+    Awake,
+    /// Present with the loop stopped.
+    Paused,
+    /// Offline from the realm.
+    Asleep,
+    /// Frozen with a read-only soul.
+    Retired,
+    /// Terminal state after hard deletion.
+    Deleted,
+}
+
+impl AgentState {
+    /// Checks the allowed edges in AGENT_LIFECYCLE §1. Deleted is terminal.
+    pub fn can_transition_to(self, next: Self) -> bool {
+        !self.reasons_for(next).is_empty()
+    }
+
+    fn reasons_for(self, next: Self) -> &'static [TransitionReason] {
+        use AgentState::*;
+        use TransitionReason::*;
+        match (self, next) {
+            (Draft, Born) => &[WizardFinished],
+            (Born, Awake) => &[FirstWake],
+            (Awake, Paused) => &[UserPause, BudgetExceeded],
+            (Paused, Awake) => &[UserResume, BudgetReset],
+            (Awake | Paused, Asleep) => &[UserSleep, AppClosed, ConnectionLost],
+            (Asleep, Awake) => &[UserWake, AppStarted],
+            (Draft | Born | Awake | Paused | Asleep, Retired) => &[UserRetire],
+            (Draft | Born | Awake | Paused | Asleep | Retired, Deleted) => &[UserDelete],
+            _ => &[],
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Draft => "draft",
+            Self::Born => "born",
+            Self::Awake => "awake",
+            Self::Paused => "paused",
+            Self::Asleep => "asleep",
+            Self::Retired => "retired",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
+/// Machine-readable cause of a transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransitionReason {
+    /// The user finished the creation wizard.
+    WizardFinished,
+    /// The agent is waking for the first time.
+    FirstWake,
+    /// The user paused the agent.
+    UserPause,
+    /// The agent exhausted its budget.
+    BudgetExceeded,
+    /// The user resumed the agent.
+    UserResume,
+    /// The budget window reset.
+    BudgetReset,
+    /// The user put the agent to sleep.
+    UserSleep,
+    /// The app closed.
+    AppClosed,
+    /// The realm connection has been down for more than 60 seconds.
+    ConnectionLost,
+    /// The user woke a sleeping agent.
+    UserWake,
+    /// The app started and woke a sleeping agent.
+    AppStarted,
+    /// The user retired the agent.
+    UserRetire,
+    /// The user confirmed deletion.
+    UserDelete,
+}
+
+impl TransitionReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WizardFinished => "wizard_finished",
+            Self::FirstWake => "first_wake",
+            Self::UserPause => "user_pause",
+            Self::BudgetExceeded => "budget_exceeded",
+            Self::UserResume => "user_resume",
+            Self::BudgetReset => "budget_reset",
+            Self::UserSleep => "user_sleep",
+            Self::AppClosed => "app_closed",
+            Self::ConnectionLost => "connection_lost",
+            Self::UserWake => "user_wake",
+            Self::AppStarted => "app_started",
+            Self::UserRetire => "user_retire",
+            Self::UserDelete => "user_delete",
+        }
+    }
+}
+
+/// Errors raised by local lifecycle operations.
+#[derive(Debug, thiserror::Error)]
+pub enum LifecycleError {
+    /// The lifecycle table has no edge for the requested state pair.
+    #[error("illegal lifecycle transition from {from:?} to {to:?}")]
+    IllegalTransition {
+        /// Current state.
+        from: AgentState,
+        /// Requested state.
+        to: AgentState,
+    },
+    /// The trigger is invalid for this edge.
+    #[error("reason {reason:?} cannot trigger the transition from {from:?} to {to:?}")]
+    InvalidReason {
+        /// Current state.
+        from: AgentState,
+        /// Requested state.
+        to: AgentState,
+        /// Supplied trigger.
+        reason: TransitionReason,
+    },
+    /// The configured maximum number of local souls has been reached.
+    #[error("device agent limit reached ({limit})")]
+    AgentLimit {
+        /// Configured limit.
+        limit: u32,
+    },
+    /// Birth also needs wizard data and must use the birth API.
+    #[error("use the birth operation to finish the wizard")]
+    BirthRequired,
+    /// The local store operation failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The agent identity operation failed.
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    /// The operation failed and the compensating keychain operation also failed.
+    #[error("{operation}; keychain recovery also failed: {recovery}")]
+    KeychainRecovery {
+        /// Original failure.
+        operation: Box<LifecycleError>,
+        /// Failure to undo the keychain change.
+        recovery: IdentityError,
+    },
+}
+
+impl From<sqlx::Error> for LifecycleError {
+    fn from(error: sqlx::Error) -> Self {
+        StoreError::from(error).into()
+    }
+}
+
+pub(crate) async fn latest_state(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<Option<AgentState>, StoreError> {
+    let state: Option<String> = sqlx::query_scalar(
+        "SELECT state FROM agent_lifecycle_events WHERE agent_id = ? ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(id.to_string())
+    .fetch_optional(conn)
+    .await?;
+    Ok(match state.as_deref() {
+        None => None,
+        Some("draft") => Some(AgentState::Draft),
+        Some("born") => Some(AgentState::Born),
+        Some("awake") => Some(AgentState::Awake),
+        Some("paused") => Some(AgentState::Paused),
+        Some("asleep") => Some(AgentState::Asleep),
+        Some("retired") => Some(AgentState::Retired),
+        Some(value) => {
+            return Err(
+                sqlx::Error::Protocol(format!("invalid linked lifecycle state: {value}")).into(),
+            );
+        }
+    })
+}
+
+async fn current_state(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<Option<AgentState>, StoreError> {
+    if let Some(state) = latest_state(conn, id).await? {
+        return Ok(Some(state));
+    }
+    // Souls created by the pre-lifecycle store have already been born.
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM souls WHERE agent_id = ?)")
+        .bind(id.to_string())
+        .fetch_one(conn)
+        .await?;
+    Ok(exists.then_some(AgentState::Born))
+}
+
+async fn record_event(
+    conn: &mut SqliteConnection,
+    id: Option<AgentId>,
+    state: AgentState,
+    at: OffsetDateTime,
+    reason: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO agent_lifecycle_events (agent_id, state, occurred_at, reason) VALUES (?, ?, ?, ?)",
+    )
+    .bind(id.map(|id| id.to_string()))
+    .bind(state.as_str())
+    .bind(rfc3339(at)?)
+    .bind(reason)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+fn check_transition(from: AgentState, to: AgentState) -> Result<(), LifecycleError> {
+    if from.can_transition_to(to) {
+        Ok(())
+    } else {
+        Err(LifecycleError::IllegalTransition { from, to })
+    }
+}
+
+impl Store {
+    /// Registers an in-progress wizard draft. The wizard owns the draft's contents.
+    pub async fn create_draft(&self) -> Result<AgentId, StoreError> {
+        let id = AgentId::new();
+        let mut conn = self.pool.acquire().await?;
+        record_event(
+            &mut conn,
+            Some(id),
+            AgentState::Draft,
+            OffsetDateTime::now_utc(),
+            "wizard_started",
+        )
+        .await?;
+        Ok(id)
+    }
+
+    /// Returns the persisted state. Hard-deleted agents have no linked state.
+    pub async fn agent_state(&self, id: AgentId) -> Result<Option<AgentState>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let state = current_state(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(state)
+    }
+
+    /// Finishes a registered or in-memory wizard draft. Birth sets the managed identity,
+    /// schema, timestamps and version on the returned soul. When `draft` is `None`,
+    /// the wizard has kept its draft in memory and birth assigns a new agent ID.
+    pub async fn birth_agent(
+        &self,
+        draft: Option<AgentId>,
+        mut soul: Soul,
+        keychain: &dyn SecretStore,
+        config: &RuntimeConfig,
+    ) -> Result<Soul, LifecycleError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let (id, from) = match draft {
+            Some(id) => (
+                id,
+                current_state(&mut tx, id)
+                    .await?
+                    .ok_or(StoreError::NotFound(id))?,
+            ),
+            None => (AgentId::new(), AgentState::Draft),
+        };
+        check_transition(from, AgentState::Born)?;
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM souls")
+            .fetch_one(&mut *tx)
+            .await?;
+        if count >= i64::from(config.max_agents) {
+            return Err(LifecycleError::AgentLimit {
+                limit: config.max_agents,
+            });
+        }
+
+        let at = OffsetDateTime::now_utc();
+        soul.identity.public_key = identity::create_identity(keychain, id)?;
+        soul.identity.agent_id = id;
+        soul.identity.born_at = at;
+        soul.schema = SOUL_SCHEMA.to_owned();
+        soul.meta.soul_version = 1;
+        soul.meta.created_at = at;
+        soul.meta.updated_at = at;
+        let result = async {
+            Self::insert_soul_on(&mut tx, &soul).await?;
+            write_birth_memory(&mut tx, &soul)?;
+            record_event(
+                &mut tx,
+                Some(id),
+                AgentState::Born,
+                at,
+                TransitionReason::WizardFinished.as_str(),
+            )
+            .await?;
+            tx.commit().await?;
+            Ok::<(), LifecycleError>(())
+        }
+        .await;
+        if let Err(operation) = result {
+            return Err(with_recovery(
+                operation,
+                identity::delete_identity(keychain, id),
+            ));
+        }
+        Ok(soul)
+    }
+
+    /// Applies a local state transition. The caller handles realm and scheduling effects.
+    /// A request to delete represents a confirmed user deletion.
+    pub async fn transition_agent(
+        &self,
+        id: AgentId,
+        to: AgentState,
+        reason: TransitionReason,
+        keychain: &dyn SecretStore,
+    ) -> Result<AgentState, LifecycleError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let from = current_state(&mut tx, id)
+            .await?
+            .ok_or(StoreError::NotFound(id))?;
+        check_transition(from, to)?;
+        if !from.reasons_for(to).contains(&reason) {
+            return Err(LifecycleError::InvalidReason { from, to, reason });
+        }
+        if to == AgentState::Born {
+            return Err(LifecycleError::BirthRequired);
+        }
+        let at = OffsetDateTime::now_utc();
+        if to != AgentState::Deleted {
+            record_event(&mut tx, Some(id), to, at, reason.as_str()).await?;
+            tx.commit().await?;
+            return Ok(to);
+        }
+
+        delete_agent_artifacts(&mut tx, id)?;
+        for query in [
+            "DELETE FROM agent_lifecycle_events WHERE agent_id = ?",
+            "DELETE FROM souls WHERE agent_id = ?",
+        ] {
+            sqlx::query(query)
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        record_event(&mut tx, None, to, at, reason.as_str()).await?;
+
+        let account = identity::key_account(id);
+        let mut previous = keychain.get(&account).map_err(IdentityError::from)?;
+        let result = async {
+            identity::delete_identity(keychain, id)?;
+            tx.commit().await?;
+            Ok::<(), LifecycleError>(())
+        }
+        .await;
+        if let Some(secret) = previous.as_mut() {
+            let result = result.map_err(|operation| {
+                with_recovery(
+                    operation,
+                    keychain.set(&account, secret).map_err(IdentityError::from),
+                )
+            });
+            secret.fill(0);
+            result?;
+        } else {
+            result?;
+        }
+        Ok(to)
+    }
+}
+
+fn with_recovery(
+    operation: LifecycleError,
+    recovery: Result<impl Sized, IdentityError>,
+) -> LifecycleError {
+    match recovery {
+        Ok(_) => operation,
+        Err(recovery) => LifecycleError::KeychainRecovery {
+            operation: Box::new(operation),
+            recovery,
+        },
+    }
+}
+
+// MVP-10 adds the birth episode here, using this transaction so the soul,
+// episode and Born event commit together.
+#[allow(clippy::unnecessary_wraps)]
+fn write_birth_memory(_conn: &mut SqliteConnection, _soul: &Soul) -> Result<(), StoreError> {
+    Ok(())
+}
+
+// MVP-10, MVP-17 and MVP-24 add memory, trace and local message purges here,
+// inside the transaction and before removing the soul. Those tables do not exist yet.
+#[allow(clippy::unnecessary_wraps)]
+fn delete_agent_artifacts(_conn: &mut SqliteConnection, _id: AgentId) -> Result<(), StoreError> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

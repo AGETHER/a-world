@@ -292,18 +292,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the state machine from [AGENT_LIFECYCLE §1](AGENT_LIFECYCLE.md#1-states) as the single source of truth for agent state.
 - **Dependencies:** MVP-06, MVP-07
 - **Tasks:**
-  - [ ] States Draft, Born, Awake, Paused, Asleep, Retired, Deleted with an explicit transition table
-  - [ ] Illegal transitions return typed errors
-  - [ ] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
+  - [x] States Draft, Born, Awake, Paused, Asleep, Retired, Deleted with an explicit transition table
+  - [x] Illegal transitions return typed errors
+  - [x] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
   - [ ] Draft → Born creates keypair, soul v1 and a birth memory atomically
   - [ ] Delete removes soul, memories, traces, local message history and keychain entry; Retired makes the soul read-only
-  - [ ] Agent limit per device (default 3) enforced on Born
+  - [x] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
-  - [ ] Every transition in the lifecycle table is implemented and no other
-  - [ ] Failed Draft → Born leaves no partial data
+  - [x] Every transition in the lifecycle table is implemented and no other
+  - [x] Failed Draft → Born leaves no partial data
   - [ ] Deleted agent leaves no rows and no keychain entry
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-13 · Agent state recovery after restart
 - **ID:** MVP-13
