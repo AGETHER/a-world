@@ -63,7 +63,7 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 | 4. Act | Action | Local validation → send to realm → accepted/rejected event | runtime, A-LINK, A-REALM |
 | 5. Remember | Perception + action + result | Episode memory (importance scored), relationship updates, goal progress | A-SOUL |
 
-**Skip rule:** if nothing new was perceived and no goal is due, the agent takes a `wait` without calling the LLM (saves tokens).
+**Skip rule:** if nothing new was perceived (no new realm events or direct messages) and no goal is due, the agent takes a `wait` with zero LLM calls and zero embedding calls (saves tokens). A goal is due when the agent has at least one active goal and either the caller explicitly flags `goal_due` for the tick or the agent reaches the configured consecutive idle-tick interval (default 6 idle ticks, i.e. 60 s at the default 10 s realm tick).
 
 **Output contract** (from the model, JSON):
 
@@ -80,7 +80,7 @@ changes only after commit. On restart, SQLite rolls back uncommitted writes and
 the runtime loads the last committed values. The transaction marks the in-progress
 write phase. This does not roll back an action already accepted by the realm.
 
-**Trace:** each step writes `{step_id, tick, perception, recalled_ids, prompt_hash, raw_output, action, result, tokens, latency_ms}`. Full prompts are kept for the last 200 steps per agent (configurable) for the inspector.
+**Trace:** each step writes `{step_id, tick, perception, recalled_ids, prompt_hash, raw_output, action, result, tokens, latency_ms, provider}`. Full prompts are kept for the last 200 steps per agent (configurable) for the inspector; older rows retain `prompt_hash` with the prompt text pruned.
 
 ## 3. Background jobs
 

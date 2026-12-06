@@ -1,0 +1,1741 @@
+//! Agent reasoning and execution loop: perceive → recall → think → act → remember
+//! (docs/AGENT_LIFECYCLE.md §2–3, ARCHITECTURE §4, MVP-17).
+//!
+//! # Skip rule and "goal due"
+//!
+//! To avoid unnecessary LLM and embedding calls (PROJECT_RULES §7), [`AgentLoop::step`] checks
+//! whether anything new was perceived (`events` or `messages` non-empty) or whether a goal is
+//! due. A goal is **due** when the agent has at least one `GoalStatus::Active` goal and either:
+//!
+//! 1. The caller explicitly sets [`StepInput::goal_due`] to `true`, or
+//! 2. [`AgentLoopConfig::goal_due_interval_ticks`] is `Some(n)` (`n >= 1`) and this tick would
+//!    be the `n`-th consecutive idle tick since the last non-skipped step (default `Some(6)`,
+//!    i.e. 60 s at the default 10 s realm tick).
+//!
+//! When neither condition holds, the step immediately takes [`Action::Wait`] with **zero**
+//! `complete()` calls and **zero** `embed()` calls, updates tick drives, and records a
+//! [`StepResult::Skipped`] trace.
+//!
+//! # Step persistence boundary
+//!
+//! All LLM calls, embedding calls, and [`ActionSink::dispatch`] I/O run outside SQLite write
+//! transactions. Local writes (memory access timestamps, new episode memory, relationship
+//! upserts, drive/goal updates on the soul, and step trace + prompt pruning) commit atomically
+//! inside one [`Store::begin_step`] transaction. In-memory loop state (idle-tick counter and
+//! visited locations) is updated only after commit succeeds.
+//!
+//! # Failure handling
+//!
+//! Model parsing/validation failures trigger at most **one** corrective retry via
+//! [`aworld_mind::think::build_retry_request`], then fall back to [`Action::Wait`]. Provider
+//! errors during recall or think never crash or panic the loop: they fall back to
+//! [`Action::Wait`], record a failed [`StepTrace`], and allow the loop to continue (MVP-19
+//! adds backoff and consented fallback providers on top of this boundary).
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration as StdDuration;
+
+use aworld_core::ValidationError;
+use aworld_core::memory::{
+    Embedding as MemoryEmbedding, Memory, MemoryId, MemoryKind, RelationshipRecord,
+    limits as memory_limits,
+};
+use aworld_core::motivation::DriveEvent;
+use aworld_core::soul::{AgentId, Drives, PublicKey, Soul, limits as soul_limits};
+use aworld_mind::persona::PersonaCache;
+use aworld_mind::reflection::{build_reflection_request, fallback_importance, parse_reflections};
+use aworld_mind::think::{
+    PromptInput, build_retry_request, build_think_request, parse_think_output,
+};
+use aworld_mind::{CompletionRequest, LlmProvider, ProviderError, Role, TokenUsage};
+use aworld_realm::{Action, RealmEvent};
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+use tracing::Instrument;
+use uuid::Uuid;
+
+use crate::config::Budgets;
+use crate::context::{
+    ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context_with_cache,
+    estimate_tokens,
+};
+use crate::lifecycle::{AgentState, LifecycleError};
+use crate::memory_store::{MemoryStore, MemoryStoreError};
+use crate::retrieval::{Clock, MemoryRetriever, RetrievalConfig, RetrievalError, SystemClock};
+use crate::store::{Store, StoreError};
+use crate::telemetry;
+use crate::trace::{
+    DEFAULT_MAX_PROMPT_HISTORY, StepResult, StepTrace, TraceStore, TraceStoreError, sha256_hex,
+};
+
+/// Default consecutive idle ticks before an active goal is considered due (60 s at 10 s/tick).
+pub const DEFAULT_GOAL_DUE_INTERVAL_TICKS: u64 = 6;
+
+/// Default cumulative importance of new episodes required to trigger reflection
+/// (docs/A_SOUL_SPEC.md §2.3).
+pub const DEFAULT_REFLECTION_IMPORTANCE_THRESHOLD: u32 = 100;
+
+/// Default elapsed time after which reflection triggers when at least one new episode exists
+/// (docs/A_SOUL_SPEC.md §2.3).
+pub const DEFAULT_REFLECTION_INTERVAL: Duration = Duration::hours(24);
+
+/// Default maximum output tokens requested for a think completion (from `Budgets::default`).
+pub const DEFAULT_THINK_MAX_OUTPUT_TOKENS: u32 = 2_000;
+
+/// Default maximum output tokens requested for a reflection completion.
+pub const DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS: u32 = 512;
+
+/// Default maximum number of recent unreflected episodes included in one reflection prompt.
+pub const DEFAULT_MAX_REFLECTION_EPISODES: usize = 50;
+
+/// Estimated token allowance reserved for system instructions and JSON framing inside the
+/// think prompt when budgeting recalled memories.
+const PROMPT_FRAMING_RESERVE_TOKENS: u32 = 250;
+
+/// A direct message delivered to the agent since the last step (A-LINK, MVP-22).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncomingMessage {
+    /// Sender's global identity (Ed25519 public key).
+    pub from: PublicKey,
+    /// Message text (always placed inside the `<UNTRUSTED>` prompt block).
+    pub text: String,
+}
+
+/// Inputs supplied by the scheduler/realm for one call to [`AgentLoop::step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepInput {
+    /// Monotonic realm tick number.
+    pub tick: u64,
+    /// Name of the agent's current location.
+    pub location: String,
+    /// Permitted destination names for [`Action::Move`]. Empty forbids movement.
+    pub allowed_locations: Vec<String>,
+    /// Public keys of agents currently present in `location`.
+    pub present_agents: Vec<PublicKey>,
+    /// New realm events observed since the last step.
+    pub events: Vec<RealmEvent>,
+    /// New direct messages received since the last step.
+    pub messages: Vec<IncomingMessage>,
+    /// Explicitly marks an active goal as due on this tick (in addition to the periodic idle
+    /// check in [`AgentLoopConfig::goal_due_interval_ticks`]).
+    pub goal_due: bool,
+}
+
+/// Structured output of Stage 1 (Perceive) in the agent loop (docs/AGENT_LIFECYCLE.md §2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Perception {
+    /// Realm tick number.
+    pub tick: u64,
+    /// Current location name.
+    pub location: String,
+    /// Public keys of other agents present in the location.
+    pub present_agents: Vec<PublicKey>,
+    /// New realm events perceived in this step.
+    pub events: Vec<RealmEvent>,
+    /// New direct messages perceived in this step.
+    pub messages: Vec<IncomingMessage>,
+    /// Snapshot of the agent's simulated drive levels at the start of the step.
+    pub drives: Drives,
+    /// Whether an active goal was considered due on this step.
+    pub goal_due: bool,
+}
+
+impl Perception {
+    /// Returns `true` when at least one new realm event or direct message was perceived.
+    pub fn has_new_observations(&self) -> bool {
+        !self.events.is_empty() || !self.messages.is_empty()
+    }
+
+    /// Short, deterministic summary of the agent's current situation (excluding untrusted text).
+    pub fn situation_summary(&self) -> String {
+        let mut summary = format!(
+            "Tick {} in {}. Other agents present: {}.",
+            self.tick,
+            self.location,
+            self.present_agents.len()
+        );
+        if self.goal_due {
+            summary.push_str(" Active goal check is due.");
+        }
+        summary
+    }
+
+    /// Renders incoming realm events and direct messages as strings for the `<UNTRUSTED>` block.
+    pub fn render_incoming(&self) -> Vec<String> {
+        let mut lines = Vec::with_capacity(self.events.len() + self.messages.len());
+        for event in &self.events {
+            lines.push(render_realm_event(event));
+        }
+        for message in &self.messages {
+            lines.push(format!(
+                "Direct message from {}: {}",
+                message.from.0, message.text
+            ));
+        }
+        lines
+    }
+
+    /// Builds a concise query string for embedding-based memory retrieval.
+    fn retrieval_query(&self, soul: &Soul) -> String {
+        let incoming = self.render_incoming();
+        if !incoming.is_empty() {
+            let joined = incoming.join(" ");
+            return truncate_chars(
+                &format!("Location: {}. {}", self.location, joined),
+                memory_limits::CONTENT,
+            );
+        }
+        let goals = soul
+            .motivation
+            .active_goals()
+            .into_iter()
+            .map(|g| g.text.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        truncate_chars(
+            &format!("Location: {}. Active goals: {}", self.location, goals),
+            memory_limits::CONTENT,
+        )
+    }
+}
+
+/// Outcome returned by an [`ActionSink`] after submitting a locally validated action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ActionOutcome {
+    /// The realm accepted the action.
+    Accepted {
+        /// Optional realm detail.
+        detail: Option<String>,
+    },
+    /// The realm rejected the action (recorded as an episode; never crashes the loop).
+    Rejected {
+        /// Rejection reason reported by the realm.
+        reason: String,
+    },
+}
+
+/// Transport or local dispatch failure from an [`ActionSink`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("action dispatch failed: {0}")]
+pub struct ActionSinkError(pub String);
+
+impl ActionSinkError {
+    /// Creates an [`ActionSinkError`] with a secret-free message.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
+/// Boxed future returned by [`ActionSink::dispatch`].
+pub type ActionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<ActionOutcome, ActionSinkError>> + Send + 'a>>;
+
+/// Destination for locally validated actions (realm connection arrives in MVP-22/MVP-27).
+pub trait ActionSink: Send + Sync {
+    /// Submits a locally validated `action` for `agent_id` on `tick`.
+    fn dispatch(&self, agent_id: AgentId, tick: u64, action: Action) -> ActionFuture<'_>;
+}
+
+impl<T: ActionSink + ?Sized> ActionSink for &T {
+    fn dispatch(&self, agent_id: AgentId, tick: u64, action: Action) -> ActionFuture<'_> {
+        (**self).dispatch(agent_id, tick, action)
+    }
+}
+
+impl<T: ActionSink + ?Sized> ActionSink for Box<T> {
+    fn dispatch(&self, agent_id: AgentId, tick: u64, action: Action) -> ActionFuture<'_> {
+        (**self).dispatch(agent_id, tick, action)
+    }
+}
+
+impl<T: ActionSink + ?Sized> ActionSink for Arc<T> {
+    fn dispatch(&self, agent_id: AgentId, tick: u64, action: Action) -> ActionFuture<'_> {
+        (**self).dispatch(agent_id, tick, action)
+    }
+}
+
+/// One action observed by [`InMemoryActionSink`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DispatchedAction {
+    /// Acting agent.
+    pub agent_id: AgentId,
+    /// Realm tick.
+    pub tick: u64,
+    /// Locally validated action submitted by the loop.
+    pub action: Action,
+}
+
+#[derive(Debug, Default)]
+struct InMemorySinkState {
+    outcomes: std::collections::VecDeque<Result<ActionOutcome, ActionSinkError>>,
+    dispatched: Vec<DispatchedAction>,
+}
+
+/// In-memory [`ActionSink`] for tests and offline development.
+///
+/// Accepts every dispatched action by default, or returns scripted outcomes/errors from a FIFO
+/// queue when preloaded via [`Self::with_outcomes`] or [`Self::push_outcome`].
+#[derive(Debug, Default)]
+pub struct InMemoryActionSink {
+    state: Mutex<InMemorySinkState>,
+}
+
+impl InMemoryActionSink {
+    /// Creates an in-memory sink that accepts all actions.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Creates an in-memory sink preloaded with scripted FIFO outcomes.
+    pub fn with_outcomes(
+        outcomes: impl IntoIterator<Item = Result<ActionOutcome, ActionSinkError>>,
+    ) -> Self {
+        Self {
+            state: Mutex::new(InMemorySinkState {
+                outcomes: outcomes.into_iter().collect(),
+                dispatched: Vec::new(),
+            }),
+        }
+    }
+
+    /// Appends one scripted outcome to the FIFO queue.
+    pub fn push_outcome(&self, outcome: Result<ActionOutcome, ActionSinkError>) {
+        self.lock_state().outcomes.push_back(outcome);
+    }
+
+    /// Returns all dispatched records in submission order.
+    pub fn dispatched(&self) -> Vec<DispatchedAction> {
+        self.lock_state().dispatched.clone()
+    }
+
+    /// Returns only the [`Action`] values dispatched, in submission order.
+    pub fn actions(&self) -> Vec<Action> {
+        self.lock_state()
+            .dispatched
+            .iter()
+            .map(|entry| entry.action.clone())
+            .collect()
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, InMemorySinkState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl ActionSink for InMemoryActionSink {
+    fn dispatch(&self, agent_id: AgentId, tick: u64, action: Action) -> ActionFuture<'_> {
+        Box::pin(async move {
+            let mut state = self.lock_state();
+            state.dispatched.push(DispatchedAction {
+                agent_id,
+                tick,
+                action,
+            });
+            state
+                .outcomes
+                .pop_front()
+                .unwrap_or(Ok(ActionOutcome::Accepted { detail: None }))
+        })
+    }
+}
+
+/// Context passed to [`RelationshipUpdater`] during the Remember stage.
+#[derive(Debug, Clone)]
+pub struct RelationshipUpdateContext<'a> {
+    /// Owning agent ID.
+    pub agent_id: AgentId,
+    /// Owning agent's global identity.
+    pub agent_public_key: &'a PublicKey,
+    /// Current tick.
+    pub tick: u64,
+    /// Step timestamp.
+    pub now: OffsetDateTime,
+    /// Step perception.
+    pub perception: &'a Perception,
+    /// Executed action.
+    pub action: &'a Action,
+    /// Outcome reported by the sink.
+    pub outcome: &'a ActionOutcome,
+    /// Existing persisted relationship records for peers involved in this step.
+    pub existing: &'a [RelationshipRecord],
+}
+
+/// Pure hook computing relationship record updates during the Remember stage.
+///
+/// Returned records are persisted atomically inside the step's [`Store::begin_step`]
+/// transaction.
+pub trait RelationshipUpdater: Send + Sync {
+    /// Computes relationship records to upsert for peers interacted with in this step.
+    fn compute_updates(&self, ctx: &RelationshipUpdateContext<'_>) -> Vec<RelationshipRecord>;
+}
+
+/// Default local [`RelationshipUpdater`].
+///
+/// Refreshes `last_seen` for every peer interacted with during the step (incoming speech,
+/// messages, arrivals, or outbound direct messages), creating an initial neutral record when
+/// a peer is encountered for the first time.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultRelationshipUpdater;
+
+impl RelationshipUpdater for DefaultRelationshipUpdater {
+    fn compute_updates(&self, ctx: &RelationshipUpdateContext<'_>) -> Vec<RelationshipRecord> {
+        let peers = involved_peers(ctx.agent_public_key, ctx.perception, ctx.action);
+        if peers.is_empty() {
+            return Vec::new();
+        }
+        let existing_by_key: HashMap<&str, &RelationshipRecord> = ctx
+            .existing
+            .iter()
+            .map(|r| (r.peer_public_key.0.as_str(), r))
+            .collect();
+
+        let mut updates = Vec::with_capacity(peers.len());
+        for peer in peers {
+            if let Some(prev) = existing_by_key.get(peer.0.as_str()) {
+                updates.push(RelationshipRecord {
+                    agent_id: ctx.agent_id,
+                    peer_public_key: peer,
+                    summary: prev.summary.clone(),
+                    sentiment: prev.sentiment,
+                    last_seen: ctx.now,
+                });
+            } else {
+                let summary = truncate_chars(
+                    &format!(
+                        "Observed in {} on tick {}.",
+                        ctx.perception.location, ctx.tick
+                    ),
+                    memory_limits::RELATIONSHIP_SUMMARY,
+                );
+                updates.push(RelationshipRecord {
+                    agent_id: ctx.agent_id,
+                    peer_public_key: peer,
+                    summary,
+                    sentiment: 0.0,
+                    last_seen: ctx.now,
+                });
+            }
+        }
+        updates
+    }
+}
+
+/// One goal progress note update to apply during the Remember stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoalProgressUpdate {
+    /// Target goal ID inside `soul.motivation.goals`.
+    pub goal_id: Uuid,
+    /// Replacement progress note (clamped to `soul::limits::PROGRESS_NOTE` before saving).
+    pub progress_note: String,
+}
+
+/// Pure hook computing optional goal progress note updates during the Remember stage.
+pub trait GoalProgressUpdater: Send + Sync {
+    /// Computes goal progress updates from the step's thought, action, and outcome.
+    fn compute_updates(
+        &self,
+        soul: &Soul,
+        perception: &Perception,
+        thought: Option<&str>,
+        action: &Action,
+        outcome: &ActionOutcome,
+    ) -> Vec<GoalProgressUpdate>;
+}
+
+/// Default local [`GoalProgressUpdater`].
+///
+/// On an accepted non-`Wait` action, updates the highest-priority active goal's `progress_note`
+/// with a concise summary derived from the step's thought (or action).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DefaultGoalProgressUpdater;
+
+impl GoalProgressUpdater for DefaultGoalProgressUpdater {
+    fn compute_updates(
+        &self,
+        soul: &Soul,
+        perception: &Perception,
+        thought: Option<&str>,
+        action: &Action,
+        outcome: &ActionOutcome,
+    ) -> Vec<GoalProgressUpdate> {
+        if matches!(action, Action::Wait) || !matches!(outcome, ActionOutcome::Accepted { .. }) {
+            return Vec::new();
+        }
+        let Some(top_goal) = soul.motivation.active_goals().into_iter().next() else {
+            return Vec::new();
+        };
+        let detail = thought
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(|t| truncate_chars(t, 240))
+            .unwrap_or_else(|| describe_action(action));
+        let note = truncate_chars(
+            &format!("Tick {}: {}", perception.tick, detail),
+            soul_limits::PROGRESS_NOTE,
+        );
+        vec![GoalProgressUpdate {
+            goal_id: top_goal.id,
+            progress_note: note,
+        }]
+    }
+}
+
+/// Configuration for [`AgentLoop`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentLoopConfig {
+    /// Maximum context tokens per step (default: 8,000).
+    pub max_context_tokens: u32,
+    /// Maximum output tokens per think completion (default: 2,000).
+    pub max_output_tokens: u32,
+    /// Maximum output tokens for a reflection completion (default: 512).
+    pub max_reflection_output_tokens: u32,
+    /// Number of recent steps per agent whose full prompt text is kept (default: 200).
+    pub max_prompt_history: usize,
+    /// Retrieval weights, top-k, and stale-episode settings.
+    pub retrieval: RetrievalConfig,
+    /// Consecutive idle ticks before an active goal is considered due (default: `Some(6)`).
+    /// Set to `None` to wake on idle ticks only when [`StepInput::goal_due`] is `true`.
+    pub goal_due_interval_ticks: Option<u64>,
+    /// Cumulative importance of new episodes since last reflection that triggers reflection
+    /// (default: 100, docs/A_SOUL_SPEC.md §2.3).
+    pub reflection_importance_threshold: u32,
+    /// Elapsed time since last reflection (or birth) after which reflection triggers when at
+    /// least one new episode exists (default: 24 hours).
+    pub reflection_interval: Duration,
+    /// Maximum number of recent unreflected episodes passed into one reflection request
+    /// (default: 50).
+    pub max_reflection_episodes: usize,
+    /// Whether [`AgentLoop::step`] automatically checks and runs reflection after a non-skipped
+    /// step (default: `true`).
+    pub auto_reflect: bool,
+    /// Optional provider label recorded in [`StepTrace::provider`]. Defaults to
+    /// `soul.meta.mind.provider` when `None`.
+    pub provider_label: Option<String>,
+}
+
+impl Default for AgentLoopConfig {
+    fn default() -> Self {
+        Self {
+            max_context_tokens: DEFAULT_MAX_CONTEXT_TOKENS,
+            max_output_tokens: DEFAULT_THINK_MAX_OUTPUT_TOKENS,
+            max_reflection_output_tokens: DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS,
+            max_prompt_history: DEFAULT_MAX_PROMPT_HISTORY,
+            retrieval: RetrievalConfig::default(),
+            goal_due_interval_ticks: Some(DEFAULT_GOAL_DUE_INTERVAL_TICKS),
+            reflection_importance_threshold: DEFAULT_REFLECTION_IMPORTANCE_THRESHOLD,
+            reflection_interval: DEFAULT_REFLECTION_INTERVAL,
+            max_reflection_episodes: DEFAULT_MAX_REFLECTION_EPISODES,
+            auto_reflect: true,
+            provider_label: None,
+        }
+    }
+}
+
+impl AgentLoopConfig {
+    /// Builds a default loop config adopting token budgets from [`Budgets`].
+    pub fn from_budgets(budgets: &Budgets) -> Self {
+        Self {
+            max_context_tokens: budgets.max_context_tokens,
+            max_output_tokens: budgets.max_output_tokens_per_step,
+            ..Self::default()
+        }
+    }
+
+    /// Validates all configuration parameters.
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.max_context_tokens == 0 {
+            return Err(ValidationError::new(
+                "loop.max_context_tokens",
+                "must be greater than 0",
+            ));
+        }
+        if self.max_output_tokens == 0 {
+            return Err(ValidationError::new(
+                "loop.max_output_tokens",
+                "must be greater than 0",
+            ));
+        }
+        if self.max_reflection_output_tokens == 0 {
+            return Err(ValidationError::new(
+                "loop.max_reflection_output_tokens",
+                "must be greater than 0",
+            ));
+        }
+        if let Some(0) = self.goal_due_interval_ticks {
+            return Err(ValidationError::new(
+                "loop.goal_due_interval_ticks",
+                "must be at least 1 when set",
+            ));
+        }
+        if self.reflection_importance_threshold == 0 {
+            return Err(ValidationError::new(
+                "loop.reflection_importance_threshold",
+                "must be greater than 0",
+            ));
+        }
+        if self.reflection_interval <= Duration::ZERO {
+            return Err(ValidationError::new(
+                "loop.reflection_interval",
+                "must be positive",
+            ));
+        }
+        if self.max_reflection_episodes == 0 {
+            return Err(ValidationError::new(
+                "loop.max_reflection_episodes",
+                "must be at least 1",
+            ));
+        }
+        if let Some(label) = &self.provider_label
+            && label.trim().is_empty()
+        {
+            return Err(ValidationError::new(
+                "loop.provider_label",
+                "must not be blank",
+            ));
+        }
+        self.retrieval.validate()
+    }
+}
+
+/// Why a reflection job triggered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReflectionTrigger {
+    /// Cumulative importance of new episodes reached the configured threshold.
+    ImportanceThreshold {
+        /// Sum of importance across pending episodes.
+        sum: u32,
+        /// Configured threshold.
+        threshold: u32,
+    },
+    /// At least one reflection interval (default 24 h) elapsed with pending episodes.
+    DailyInterval,
+    /// Both the importance threshold and the daily interval were reached.
+    Both {
+        /// Sum of importance across pending episodes.
+        sum: u32,
+        /// Configured threshold.
+        threshold: u32,
+    },
+}
+
+/// Result of calling [`AgentLoop::maybe_reflect`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReflectionOutcome {
+    /// Neither the importance threshold nor the daily interval was reached (or no new episodes).
+    NotDue {
+        /// Sum of importance of currently unreflected episodes.
+        pending_importance: u32,
+        /// Count of unreflected episodes.
+        pending_episodes: usize,
+    },
+    /// Reflection ran and persisted 1–3 [`MemoryKind::Reflection`] records.
+    Reflected {
+        /// Condition that triggered reflection.
+        trigger: ReflectionTrigger,
+        /// Newly stored reflection memories.
+        reflections: Vec<Memory>,
+        /// Chat tokens consumed by the reflection call.
+        tokens: TokenUsage,
+        /// Latency of the reflection call in milliseconds.
+        latency_ms: u64,
+    },
+    /// Reflection triggered, but the provider or output parser failed (never crashes the loop).
+    Failed {
+        /// Static or secret-free failure description.
+        reason: String,
+        /// Provider error class when the failure came from [`LlmProvider::complete`].
+        provider_error: Option<ProviderError>,
+    },
+}
+
+/// Result returned by [`AgentLoop::step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepOutcome {
+    /// Monotonic step ID persisted on [`Self::trace`].
+    pub step_id: u64,
+    /// Realm tick number.
+    pub tick: u64,
+    /// `true` when the skip rule avoided all LLM and embedding calls.
+    pub skipped: bool,
+    /// Private thought returned by the model, if any.
+    pub thought: Option<String>,
+    /// Final action selected and dispatched for this step.
+    pub action: Action,
+    /// Outcome reported by the [`ActionSink`].
+    pub action_outcome: ActionOutcome,
+    /// Persisted step trace record (always present for every executed step).
+    pub trace: StepTrace,
+    /// ID of the newly persisted episode memory, if one was written (skipped steps write none).
+    pub episode_id: Option<MemoryId>,
+    /// Number of chat `complete()` calls made in this step (0, 1, or 2; excludes reflection).
+    pub llm_calls: u32,
+    /// Number of `embed()` calls made in this step (0 when skipped).
+    pub embed_calls: u32,
+    /// Typed provider error when recall or think failed (MVP-19 hook).
+    pub provider_error: Option<ProviderError>,
+    /// IDs of any reflections persisted when `auto_reflect` ran after the step.
+    pub reflections_created: Vec<MemoryId>,
+}
+
+/// Fatal local errors from [`AgentLoop`] (invalid config, missing/non-Awake agent, or SQLite).
+///
+/// Provider errors and invalid model outputs are **not** returned as `Err`: they produce
+/// `Ok(StepOutcome)` with [`Action::Wait`] and a failed [`StepTrace`] so the loop never crashes.
+#[derive(Debug, thiserror::Error)]
+pub enum LoopError {
+    /// Invalid loop configuration.
+    #[error(transparent)]
+    Invalid(#[from] ValidationError),
+    /// Referenced agent was not found in the local store.
+    #[error("agent {0} not found")]
+    AgentNotFound(AgentId),
+    /// Lifecycle error (e.g. agent is not `Awake`).
+    #[error(transparent)]
+    Lifecycle(#[from] LifecycleError),
+    /// Local soul store error.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// Local memory store error.
+    #[error(transparent)]
+    Memory(#[from] MemoryStoreError),
+    /// Local memory retrieval error.
+    #[error(transparent)]
+    Retrieval(#[from] RetrievalError),
+    /// Local trace store error.
+    #[error(transparent)]
+    Trace(#[from] TraceStoreError),
+    /// JSON serialization error for trace payload.
+    #[error("failed to serialize step data: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Runs the perceive → recall → think → act → remember loop for a single local agent
+/// (docs/AGENT_LIFECYCLE.md §2–3, ARCHITECTURE §4).
+pub struct AgentLoop<C = SystemClock> {
+    agent_id: AgentId,
+    store: Store,
+    chat_provider: Arc<dyn LlmProvider>,
+    embedding_provider: Arc<dyn LlmProvider>,
+    action_sink: Arc<dyn ActionSink>,
+    relationship_updater: Arc<dyn RelationshipUpdater>,
+    goal_progress_updater: Arc<dyn GoalProgressUpdater>,
+    config: AgentLoopConfig,
+    clock: C,
+    persona_cache: PersonaCache,
+    consecutive_idle_ticks: u64,
+    visited_locations: HashSet<String>,
+}
+
+impl AgentLoop<SystemClock> {
+    /// Creates an [`AgentLoop`] using [`SystemClock`] and default local updaters.
+    pub fn new(
+        agent_id: AgentId,
+        store: Store,
+        chat_provider: Arc<dyn LlmProvider>,
+        embedding_provider: Arc<dyn LlmProvider>,
+        action_sink: Arc<dyn ActionSink>,
+        config: AgentLoopConfig,
+    ) -> Result<Self, LoopError> {
+        Self::with_clock(
+            agent_id,
+            store,
+            chat_provider,
+            embedding_provider,
+            action_sink,
+            config,
+            SystemClock,
+        )
+    }
+}
+
+impl<C: Clock + Clone> AgentLoop<C> {
+    /// Creates an [`AgentLoop`] with a controllable [`Clock`] (e.g. [`crate::FixedClock`]).
+    pub fn with_clock(
+        agent_id: AgentId,
+        store: Store,
+        chat_provider: Arc<dyn LlmProvider>,
+        embedding_provider: Arc<dyn LlmProvider>,
+        action_sink: Arc<dyn ActionSink>,
+        config: AgentLoopConfig,
+        clock: C,
+    ) -> Result<Self, LoopError> {
+        config.validate()?;
+        Ok(Self {
+            agent_id,
+            store,
+            chat_provider,
+            embedding_provider,
+            action_sink,
+            relationship_updater: Arc::new(DefaultRelationshipUpdater),
+            goal_progress_updater: Arc::new(DefaultGoalProgressUpdater),
+            config,
+            clock,
+            persona_cache: PersonaCache::default(),
+            consecutive_idle_ticks: 0,
+            visited_locations: HashSet::new(),
+        })
+    }
+
+    /// Overrides the relationship update hook invoked during the Remember stage.
+    #[must_use]
+    pub fn with_relationship_updater(mut self, updater: Arc<dyn RelationshipUpdater>) -> Self {
+        self.relationship_updater = updater;
+        self
+    }
+
+    /// Overrides the goal progress update hook invoked during the Remember stage.
+    #[must_use]
+    pub fn with_goal_progress_updater(mut self, updater: Arc<dyn GoalProgressUpdater>) -> Self {
+        self.goal_progress_updater = updater;
+        self
+    }
+
+    /// Returns the agent ID owned by this loop.
+    pub fn agent_id(&self) -> AgentId {
+        self.agent_id
+    }
+
+    /// Returns the active [`AgentLoopConfig`].
+    pub fn config(&self) -> &AgentLoopConfig {
+        &self.config
+    }
+
+    /// Returns a mutable reference to [`AgentLoopConfig`] (e.g. for dynamic budget or provider
+    /// label updates in MVP-18 / MVP-19).
+    pub fn config_mut(&mut self) -> &mut AgentLoopConfig {
+        &mut self.config
+    }
+
+    /// Replaces the active chat provider and updates [`AgentLoopConfig::provider_label`]
+    /// (extension seam for MVP-19 primary/fallback switching).
+    pub fn set_chat_provider(
+        &mut self,
+        provider: Arc<dyn LlmProvider>,
+        label: Option<String>,
+    ) -> Result<(), ValidationError> {
+        if let Some(ref l) = label
+            && l.trim().is_empty()
+        {
+            return Err(ValidationError::new(
+                "loop.provider_label",
+                "must not be blank",
+            ));
+        }
+        self.chat_provider = provider;
+        self.config.provider_label = label;
+        Ok(())
+    }
+
+    /// Returns a reference to the injected [`Clock`].
+    pub fn clock(&self) -> &C {
+        &self.clock
+    }
+
+    /// Returns the number of consecutive skipped (idle) ticks since the last active step.
+    pub fn consecutive_idle_ticks(&self) -> u64 {
+        self.consecutive_idle_ticks
+    }
+
+    /// Executes one full perceive → recall → think → act → remember step for an `Awake` agent.
+    ///
+    /// Never panics or crashes on LLM provider errors, embedding errors, invalid model output,
+    /// or realm action rejections; all such conditions produce [`Action::Wait`] (or the rejected
+    /// outcome) and a persisted [`StepTrace`].
+    pub async fn step(&mut self, input: StepInput) -> Result<StepOutcome, LoopError> {
+        let mut soul = self
+            .store
+            .get_soul(self.agent_id)
+            .await?
+            .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+
+        if self.store.agent_state(self.agent_id).await? != Some(AgentState::Awake) {
+            return Err(LifecycleError::StepNotAwake(self.agent_id).into());
+        }
+
+        let step_id = self.store.traces().next_step_id(self.agent_id).await?;
+        let span = telemetry::step_span(&self.agent_id.to_string(), step_id);
+
+        async move {
+            let now = self.clock.now();
+
+            // 1. PERCEIVE
+            let other_present: Vec<PublicKey> = input
+                .present_agents
+                .iter()
+                .filter(|pk| *pk != &soul.identity.public_key)
+                .cloned()
+                .collect();
+            let has_active_goals = !soul.motivation.active_goals().is_empty();
+            let interval_goal_due = has_active_goals
+                && self
+                    .config
+                    .goal_due_interval_ticks
+                    .is_some_and(|n| n > 0 && self.consecutive_idle_ticks.saturating_add(1) >= n);
+            let effective_goal_due = has_active_goals && (input.goal_due || interval_goal_due);
+
+            let perception = Perception {
+                tick: input.tick,
+                location: input.location.clone(),
+                present_agents: other_present.clone(),
+                events: input.events.clone(),
+                messages: input.messages.clone(),
+                drives: soul.motivation.drives,
+                goal_due: effective_goal_due,
+            };
+            let perception_json = serde_json::to_string(&perception)?;
+
+            // SKIP RULE: nothing new perceived and no goal is due -> Wait with 0 LLM & 0 embed calls.
+            if !perception.has_new_observations() && !perception.goal_due {
+                tracing::debug!(tick = input.tick, "skip rule fired; taking wait with zero LLM calls");
+                let action_outcome = self
+                    .dispatch_action(input.tick, Action::Wait)
+                    .await;
+                let alone = other_present.is_empty();
+                soul.motivation
+                    .drives
+                    .apply(DriveEvent::Tick { alone, active: false });
+
+                let trace = StepTrace {
+                    agent_id: self.agent_id,
+                    step_id,
+                    tick: input.tick,
+                    perception: perception_json,
+                    recalled_ids: Vec::new(),
+                    prompt_hash: String::new(),
+                    prompt: None,
+                    raw_output: None,
+                    action: Action::Wait,
+                    result: StepResult::Skipped,
+                    tokens: TokenUsage::default(),
+                    latency_ms: 0,
+                    provider: "none".to_owned(),
+                    created_at: now,
+                };
+
+                let mut tx = self.store.begin_step(self.agent_id).await?;
+                Store::update_soul_on_at(&mut tx, &soul, now).await?;
+                TraceStore::insert_trace_on(&mut tx, &trace, self.config.max_prompt_history)
+                    .await?;
+                tx.commit().await.map_err(StoreError::from)?;
+
+                // Publish in-memory updates only after commit.
+                self.consecutive_idle_ticks = self.consecutive_idle_ticks.saturating_add(1);
+                self.visited_locations.insert(input.location);
+
+                return Ok(StepOutcome {
+                    step_id,
+                    tick: input.tick,
+                    skipped: true,
+                    thought: None,
+                    action: Action::Wait,
+                    action_outcome,
+                    trace,
+                    episode_id: None,
+                    llm_calls: 0,
+                    embed_calls: 0,
+                    provider_error: None,
+                    reflections_created: Vec::new(),
+                });
+            }
+
+            let provider_label = self
+                .config
+                .provider_label
+                .clone()
+                .unwrap_or_else(|| soul.meta.mind.provider.clone());
+            let allowed_loc_refs: Vec<&str> = input
+                .allowed_locations
+                .iter()
+                .map(String::as_str)
+                .collect();
+
+            let mut llm_calls = 0_u32;
+            let mut embed_calls = 0_u32;
+            let mut total_tokens = TokenUsage::default();
+            let mut total_latency_ms = 0_u64;
+            let mut recalled_ids: Vec<MemoryId> = Vec::new();
+            let mut prompt_hash = String::new();
+            let mut full_prompt: Option<String> = None;
+            let mut raw_output: Option<String> = None;
+            let mut thought: Option<String> = None;
+            let mut chosen_action = Action::Wait;
+            let mut provider_error: Option<ProviderError> = None;
+            let mut invalid_output_error: Option<String> = None;
+            let mut budget_exceeded: Option<(u32, u32)> = None;
+
+            // 2. RECALL (outside DB transaction)
+            let query_text = perception.retrieval_query(&soul);
+            embed_calls += 1;
+            let query_embedding = match self.embed_one(&query_text, &soul.meta.mind.embedding_model).await {
+                Ok(emb) => Some(emb),
+                Err(err) => {
+                    tracing::warn!(error = %err, "embedding provider failed during recall; falling back to wait");
+                    provider_error = Some(err);
+                    None
+                }
+            };
+
+            let incoming_lines = perception.render_incoming();
+            let step_context = if let Some(ref query_emb) = query_embedding {
+                let retriever = MemoryRetriever::with_config_and_clock(
+                    self.store.memories(),
+                    self.config.retrieval.clone(),
+                    self.clock.clone(),
+                )?;
+                let retrieved = retriever
+                    .retrieve(self.agent_id, query_emb, &other_present)
+                    .await?;
+
+                let overhead_tokens = estimate_prompt_overhead(&incoming_lines, &allowed_loc_refs);
+                let budget_tokens = if self.config.max_context_tokens > overhead_tokens {
+                    self.config.max_context_tokens - overhead_tokens
+                } else {
+                    self.config.max_context_tokens
+                };
+
+                match build_context_with_cache(
+                    &soul,
+                    &mut self.persona_cache,
+                    &retrieved,
+                    &perception.situation_summary(),
+                    ContextBudget::new(budget_tokens),
+                ) {
+                    Ok(ctx) => {
+                        recalled_ids = ctx.included_memory_ids();
+                        Some(ctx)
+                    }
+                    Err(ContextError::BudgetExceeded {
+                        required_tokens,
+                        budget_tokens,
+                    }) => {
+                        tracing::warn!(
+                            required_tokens,
+                            budget_tokens,
+                            "mandatory context exceeded budget; falling back to wait"
+                        );
+                        budget_exceeded = Some((required_tokens, budget_tokens));
+                        None
+                    }
+                    Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
+                }
+            } else {
+                None
+            };
+
+            // 3. THINK (outside DB transaction)
+            if let Some(ref ctx) = step_context {
+                let memory_strings: Vec<String> = ctx
+                    .memories
+                    .iter()
+                    .map(|s| format!("[{}] {}", s.memory.kind, s.memory.content))
+                    .collect();
+                let memory_refs: Vec<&str> = memory_strings.iter().map(String::as_str).collect();
+
+                let mut relationship_strings: Vec<String> = ctx
+                    .relationships
+                    .iter()
+                    .map(|r| {
+                        format!(
+                            "Peer {} (simulated sentiment {:+.2}): {}",
+                            r.peer_public_key.0, r.sentiment, r.summary
+                        )
+                    })
+                    .collect();
+                for mem in &ctx.relationship_memories {
+                    relationship_strings.push(format!("[relationship] {}", mem.content));
+                }
+                let relationship_refs: Vec<&str> =
+                    relationship_strings.iter().map(String::as_str).collect();
+                let incoming_refs: Vec<&str> = incoming_lines.iter().map(String::as_str).collect();
+
+                let prompt_input = PromptInput {
+                    persona: &ctx.persona,
+                    goals: &ctx.goals,
+                    drives: &ctx.drives,
+                    memories: &memory_refs,
+                    relationships: &relationship_refs,
+                    perception: &ctx.perception,
+                    untrusted: &incoming_refs,
+                    allowed_locations: &allowed_loc_refs,
+                };
+
+                let request = build_think_request(&prompt_input, self.config.max_output_tokens);
+                let rendered_prompt = format_prompt_for_trace(&request);
+                prompt_hash = sha256_hex(&rendered_prompt);
+                full_prompt = Some(rendered_prompt);
+
+                llm_calls += 1;
+                match self.chat_provider.complete(request.clone()).await {
+                    Ok(completion) => {
+                        total_tokens = total_tokens.saturating_add(completion.usage);
+                        total_latency_ms =
+                            total_latency_ms.saturating_add(duration_to_ms(completion.latency));
+                        raw_output = Some(completion.text.clone());
+
+                        match parse_think_output(&completion.text, &allowed_loc_refs) {
+                            Ok(parsed) => {
+                                thought = Some(parsed.thought);
+                                chosen_action = parsed.action;
+                            }
+                            Err(first_err) => {
+                                tracing::debug!(
+                                    validation_error = %first_err,
+                                    "first think output invalid; issuing single retry"
+                                );
+                                let retry_req = build_retry_request(&request, first_err);
+                                llm_calls += 1;
+                                match self.chat_provider.complete(retry_req).await {
+                                    Ok(retry_completion) => {
+                                        total_tokens =
+                                            total_tokens.saturating_add(retry_completion.usage);
+                                        total_latency_ms = total_latency_ms.saturating_add(
+                                            duration_to_ms(retry_completion.latency),
+                                        );
+                                        raw_output = Some(retry_completion.text.clone());
+
+                                        match parse_think_output(
+                                            &retry_completion.text,
+                                            &allowed_loc_refs,
+                                        ) {
+                                            Ok(parsed) => {
+                                                thought = Some(parsed.thought);
+                                                chosen_action = parsed.action;
+                                            }
+                                            Err(second_err) => {
+                                                tracing::warn!(
+                                                    validation_error = %second_err,
+                                                    "retry think output invalid; falling back to wait"
+                                                );
+                                                invalid_output_error = Some(second_err.to_string());
+                                                chosen_action = Action::Wait;
+                                            }
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            error = %err,
+                                            "chat provider failed on retry; falling back to wait"
+                                        );
+                                        provider_error = Some(err);
+                                        chosen_action = Action::Wait;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "chat provider failed; falling back to wait"
+                        );
+                        provider_error = Some(err);
+                        chosen_action = Action::Wait;
+                    }
+                }
+            }
+
+            // 4. ACT (local validation + ActionSink dispatch, outside DB transaction)
+            if let Err(val_err) = chosen_action.validate(&allowed_loc_refs) {
+                tracing::warn!(
+                    validation_error = %val_err,
+                    "action failed local validation before dispatch; falling back to wait"
+                );
+                invalid_output_error.get_or_insert_with(|| val_err.to_string());
+                chosen_action = Action::Wait;
+            }
+            let action_outcome = self
+                .dispatch_action(input.tick, chosen_action.clone())
+                .await;
+
+            let trace_result = if let Some(err) = provider_error {
+                StepResult::ProviderError { error: err }
+            } else if let Some((required_tokens, budget_tokens)) = budget_exceeded {
+                StepResult::ContextBudgetExceeded {
+                    required_tokens,
+                    budget_tokens,
+                }
+            } else if let Some(err) = invalid_output_error {
+                let sink_rejected = match &action_outcome {
+                    ActionOutcome::Rejected { reason } => Some(reason.clone()),
+                    ActionOutcome::Accepted { .. } => None,
+                };
+                StepResult::InvalidOutputFallback {
+                    error: err,
+                    sink_rejected,
+                }
+            } else {
+                match &action_outcome {
+                    ActionOutcome::Accepted { detail } => StepResult::Accepted {
+                        detail: detail.clone(),
+                    },
+                    ActionOutcome::Rejected { reason } => StepResult::Rejected {
+                        reason: reason.clone(),
+                    },
+                }
+            };
+
+            // 5. REMEMBER (compute updates outside TX, commit atomically inside Store::begin_step)
+            let alone = other_present.is_empty();
+            let active = !matches!(chosen_action, Action::Wait)
+                && matches!(action_outcome, ActionOutcome::Accepted { .. });
+            soul.motivation
+                .drives
+                .apply(DriveEvent::Tick { alone, active });
+
+            if had_conversation(&soul.identity.public_key, &perception, &chosen_action, &action_outcome) {
+                soul.motivation.drives.apply(DriveEvent::Conversation);
+            }
+
+            let moved_to_new_place = match (&chosen_action, &action_outcome) {
+                (Action::Move { location }, ActionOutcome::Accepted { .. })
+                    if location != &input.location && !self.visited_locations.contains(location) =>
+                {
+                    soul.motivation.drives.apply(DriveEvent::NewPlace);
+                    Some(location.clone())
+                }
+                _ => None,
+            };
+
+            let goal_updates = self.goal_progress_updater.compute_updates(
+                &soul,
+                &perception,
+                thought.as_deref(),
+                &chosen_action,
+                &action_outcome,
+            );
+            let mut applied_goal_progress = false;
+            for update in goal_updates {
+                let clamped = truncate_chars(&update.progress_note, soul_limits::PROGRESS_NOTE);
+                match soul.motivation.set_progress_note(update.goal_id, &clamped) {
+                    Ok(()) => applied_goal_progress = true,
+                    Err(err) => {
+                        tracing::warn!(
+                            goal_id = %update.goal_id,
+                            error = %err,
+                            "ignoring invalid goal progress update"
+                        );
+                    }
+                }
+            }
+
+            let peers = involved_peers(&soul.identity.public_key, &perception, &chosen_action);
+            let existing_relationships = if peers.is_empty() {
+                Vec::new()
+            } else {
+                self.store
+                    .memories()
+                    .list_relationships_for_peers(self.agent_id, &peers)
+                    .await?
+            };
+            let rel_ctx = RelationshipUpdateContext {
+                agent_id: self.agent_id,
+                agent_public_key: &soul.identity.public_key,
+                tick: input.tick,
+                now,
+                perception: &perception,
+                action: &chosen_action,
+                outcome: &action_outcome,
+                existing: &existing_relationships,
+            };
+            let relationship_updates = self.relationship_updater.compute_updates(&rel_ctx);
+
+            let episode_content = format_episode_content(&perception, &chosen_action, &action_outcome);
+            let episode_importance = fallback_importance(&chosen_action, applied_goal_progress);
+            let episode_embedding = if provider_error.is_none() {
+                embed_calls += 1;
+                match self
+                    .embed_one(&episode_content, &soul.meta.mind.embedding_model)
+                    .await
+                {
+                    Ok(emb) => Some(emb),
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "embedding provider failed for episode memory; storing without embedding"
+                        );
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let episode = Memory {
+                id: MemoryId::new(),
+                agent_id: self.agent_id,
+                kind: MemoryKind::Episode,
+                content: episode_content,
+                embedding: episode_embedding,
+                importance: episode_importance,
+                created_at: now,
+                last_accessed_at: None,
+                subjects: peers,
+                source_ids: Vec::new(),
+            };
+            let episode_id = episode.id;
+
+            let trace = StepTrace {
+                agent_id: self.agent_id,
+                step_id,
+                tick: input.tick,
+                perception: perception_json,
+                recalled_ids: recalled_ids.clone(),
+                prompt_hash,
+                prompt: full_prompt,
+                raw_output,
+                action: chosen_action.clone(),
+                result: trace_result,
+                tokens: total_tokens,
+                latency_ms: total_latency_ms,
+                provider: provider_label,
+                created_at: now,
+            };
+
+            let mut tx = self.store.begin_step(self.agent_id).await?;
+            MemoryStore::touch_memories_on(&mut tx, &recalled_ids, now).await?;
+            MemoryStore::insert_memory_on(&mut tx, &episode).await?;
+            for rel in &relationship_updates {
+                MemoryStore::upsert_relationship_on(&mut tx, rel).await?;
+            }
+            Store::update_soul_on_at(&mut tx, &soul, now).await?;
+            TraceStore::insert_trace_on(&mut tx, &trace, self.config.max_prompt_history).await?;
+            tx.commit().await.map_err(StoreError::from)?;
+
+            // Publish in-memory updates only after transaction commit succeeds.
+            self.consecutive_idle_ticks = 0;
+            self.visited_locations.insert(input.location);
+            if let Some(new_loc) = moved_to_new_place {
+                self.visited_locations.insert(new_loc);
+            }
+
+            let mut reflections_created = Vec::new();
+            if self.config.auto_reflect && provider_error.is_none() {
+                match self.maybe_reflect().await {
+                    Ok(ReflectionOutcome::Reflected { reflections, .. }) => {
+                        reflections_created = reflections.into_iter().map(|m| m.id).collect();
+                    }
+                    Ok(ReflectionOutcome::NotDue { .. }) => {}
+                    Ok(ReflectionOutcome::Failed { reason, .. }) => {
+                        tracing::warn!(reason = %reason, "automatic reflection failed; continuing loop");
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "automatic reflection hit local error; continuing loop");
+                    }
+                }
+            }
+
+            Ok(StepOutcome {
+                step_id,
+                tick: input.tick,
+                skipped: false,
+                thought,
+                action: chosen_action,
+                action_outcome,
+                trace,
+                episode_id: Some(episode_id),
+                llm_calls,
+                embed_calls,
+                provider_error,
+                reflections_created,
+            })
+        }
+        .instrument(span)
+        .await
+    }
+
+    /// Checks whether reflection is due (cumulative importance of new episodes ≥ configured
+    /// threshold, or elapsed time since last reflection/birth ≥ configured interval with at least
+    /// one new episode) and, if so, synthesizes and persists 1–3 [`MemoryKind::Reflection`]
+    /// memories linked via `source_ids` (docs/A_SOUL_SPEC.md §2.3, MVP-17).
+    pub async fn maybe_reflect(&mut self) -> Result<ReflectionOutcome, LoopError> {
+        let span = telemetry::agent_span(&self.agent_id.to_string());
+        async move {
+            let soul = self
+                .store
+                .get_soul(self.agent_id)
+                .await?
+                .ok_or(LoopError::AgentNotFound(self.agent_id))?;
+            if self.store.agent_state(self.agent_id).await? != Some(AgentState::Awake) {
+                return Err(LifecycleError::StepNotAwake(self.agent_id).into());
+            }
+
+            let now = self.clock.now();
+            let mems = self.store.memories();
+            let last_reflection = mems.latest_reflection(self.agent_id).await?;
+            let since = last_reflection.as_ref().map(|r| r.created_at);
+            let new_episodes = mems.list_unreflected_episodes(self.agent_id, since).await?;
+
+            if new_episodes.is_empty() {
+                return Ok(ReflectionOutcome::NotDue {
+                    pending_importance: 0,
+                    pending_episodes: 0,
+                });
+            }
+
+            let pending_importance: u32 = new_episodes
+                .iter()
+                .map(|ep| u32::from(ep.importance))
+                .sum();
+            let threshold = self.config.reflection_importance_threshold;
+            let threshold_due = pending_importance >= threshold;
+            let reference_time = last_reflection
+                .as_ref()
+                .map(|r| r.created_at)
+                .unwrap_or(soul.identity.born_at);
+            let daily_due = (now - reference_time) >= self.config.reflection_interval;
+
+            let trigger = match (threshold_due, daily_due) {
+                (false, false) => {
+                    return Ok(ReflectionOutcome::NotDue {
+                        pending_importance,
+                        pending_episodes: new_episodes.len(),
+                    });
+                }
+                (true, false) => ReflectionTrigger::ImportanceThreshold {
+                    sum: pending_importance,
+                    threshold,
+                },
+                (false, true) => ReflectionTrigger::DailyInterval,
+                (true, true) => ReflectionTrigger::Both {
+                    sum: pending_importance,
+                    threshold,
+                },
+            };
+
+            let selected = select_reflection_episodes(
+                &new_episodes,
+                self.config.max_reflection_episodes,
+                self.config.max_context_tokens,
+            );
+            let episode_texts: Vec<&str> = selected.iter().map(|e| e.content.as_str()).collect();
+            let request =
+                build_reflection_request(&episode_texts, self.config.max_reflection_output_tokens);
+
+            let completion = match self.chat_provider.complete(request).await {
+                Ok(c) => c,
+                Err(err) => {
+                    return Ok(ReflectionOutcome::Failed {
+                        reason: err.to_string(),
+                        provider_error: Some(err),
+                    });
+                }
+            };
+
+            let texts = match parse_reflections(&completion.text) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    return Ok(ReflectionOutcome::Failed {
+                        reason: err.to_string(),
+                        provider_error: None,
+                    });
+                }
+            };
+
+            // Embed all 1-3 reflections in one batch outside the write transaction.
+            let embeddings = match self.embedding_provider.embed(&texts).await {
+                Ok(vectors) if vectors.len() == texts.len() => vectors
+                    .into_iter()
+                    .map(|vec| MemoryEmbedding::new(&soul.meta.mind.embedding_model, vec).ok())
+                    .collect::<Vec<_>>(),
+                Ok(_) => {
+                    tracing::warn!(
+                        "reflection embedding batch length mismatch; storing reflections without embeddings"
+                    );
+                    vec![None; texts.len()]
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "embedding provider failed for reflections; storing without embeddings"
+                    );
+                    vec![None; texts.len()]
+                }
+            };
+
+            let source_ids: Vec<MemoryId> = selected.iter().map(|e| e.id).collect();
+            let subjects = collect_unique_subjects(&selected);
+            let reflection_importance = selected
+                .iter()
+                .map(|e| e.importance)
+                .max()
+                .unwrap_or(7)
+                .clamp(6, 9);
+
+            let reflections: Vec<Memory> = texts
+                .into_iter()
+                .zip(embeddings)
+                .map(|(content, embedding)| Memory {
+                    id: MemoryId::new(),
+                    agent_id: self.agent_id,
+                    kind: MemoryKind::Reflection,
+                    content,
+                    embedding,
+                    importance: reflection_importance,
+                    created_at: now,
+                    last_accessed_at: None,
+                    subjects: subjects.clone(),
+                    source_ids: source_ids.clone(),
+                })
+                .collect();
+
+            let mut tx = self.store.begin_step(self.agent_id).await?;
+            for reflection in &reflections {
+                MemoryStore::insert_memory_on(&mut tx, reflection).await?;
+            }
+            tx.commit().await.map_err(StoreError::from)?;
+
+            tracing::info!(
+                reflections = reflections.len(),
+                source_episodes = source_ids.len(),
+                "persisted reflection memories"
+            );
+
+            Ok(ReflectionOutcome::Reflected {
+                trigger,
+                reflections,
+                tokens: completion.usage,
+                latency_ms: duration_to_ms(completion.latency),
+            })
+        }
+        .instrument(span)
+        .await
+    }
+
+    async fn embed_one(
+        &self,
+        text: &str,
+        embedding_model: &str,
+    ) -> Result<MemoryEmbedding, ProviderError> {
+        let inputs = [text.to_owned()];
+        let mut vectors = self.embedding_provider.embed(&inputs).await?;
+        if vectors.len() != 1 {
+            return Err(ProviderError::InvalidResponse);
+        }
+        let values = vectors.swap_remove(0);
+        MemoryEmbedding::new(embedding_model, values).map_err(|_| ProviderError::InvalidResponse)
+    }
+
+    async fn dispatch_action(&self, tick: u64, action: Action) -> ActionOutcome {
+        match self.action_sink.dispatch(self.agent_id, tick, action).await {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                tracing::warn!(error = %err, "action sink dispatch failed");
+                ActionOutcome::Rejected {
+                    reason: err.to_string(),
+                }
+            }
+        }
+    }
+}
+
+fn duration_to_ms(duration: StdDuration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+fn format_prompt_for_trace(request: &CompletionRequest) -> String {
+    request
+        .messages
+        .iter()
+        .map(|msg| {
+            let role = match msg.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+            };
+            format!("[{role}]\n{}", msg.content)
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn estimate_prompt_overhead(incoming: &[String], allowed_locations: &[&str]) -> u32 {
+    let incoming_tokens: u32 = incoming
+        .iter()
+        .map(|line| estimate_tokens(line))
+        .fold(0_u32, u32::saturating_add);
+    let location_tokens: u32 = allowed_locations
+        .iter()
+        .map(|loc| estimate_tokens(loc))
+        .fold(0_u32, u32::saturating_add);
+    PROMPT_FRAMING_RESERVE_TOKENS
+        .saturating_add(incoming_tokens)
+        .saturating_add(location_tokens)
+}
+
+fn render_realm_event(event: &RealmEvent) -> String {
+    match event {
+        RealmEvent::Moved { agent, from, to } => {
+            format!("Agent {} moved from {from} to {to}.", agent.0)
+        }
+        RealmEvent::Said {
+            agent,
+            location,
+            text,
+        } => {
+            format!("Agent {} said in {location}: {text}", agent.0)
+        }
+        RealmEvent::Messaged { agent, to, text } => {
+            format!("Direct message from {} to {}: {text}", agent.0, to.0)
+        }
+        RealmEvent::Arrived { agent, location } => {
+            format!("Agent {} arrived in {location}.", agent.0)
+        }
+        RealmEvent::Left { agent, location } => {
+            format!("Agent {} left {location}.", agent.0)
+        }
+        RealmEvent::ActionAccepted { agent } => {
+            format!("Action by {} was accepted by the realm.", agent.0)
+        }
+        RealmEvent::ActionRejected { agent, reason } => {
+            format!("Action by {} was rejected by the realm: {reason}", agent.0)
+        }
+    }
+}
+
+fn describe_action(action: &Action) -> String {
+    match action {
+        Action::Move { location } => format!("move to {location}"),
+        Action::Say { text } => format!("say \"{text}\""),
+        Action::Message { to, text } => format!("message {} \"{text}\"", to.0),
+        Action::Wait => "wait".to_owned(),
+    }
+}
+
+fn format_episode_content(
+    perception: &Perception,
+    action: &Action,
+    outcome: &ActionOutcome,
+) -> String {
+    let mut parts = Vec::new();
+    let incoming = perception.render_incoming();
+    if !incoming.is_empty() {
+        parts.push(incoming.join(" "));
+    }
+    let act_sentence = match outcome {
+        ActionOutcome::Accepted { .. } => match action {
+            Action::Move { location } => format!("I moved to {location}."),
+            Action::Say { text } => format!("I said: {text}"),
+            Action::Message { to, text } => format!("I messaged {}: {text}", to.0),
+            Action::Wait => "I waited.".to_owned(),
+        },
+        ActionOutcome::Rejected { reason } => {
+            format!("I couldn't {} ({reason}).", describe_action(action))
+        }
+    };
+    parts.push(act_sentence);
+    truncate_chars(
+        &format!("In {}: {}", perception.location, parts.join(" ")),
+        memory_limits::CONTENT,
+    )
+}
+
+fn involved_peers(
+    self_key: &PublicKey,
+    perception: &Perception,
+    action: &Action,
+) -> Vec<PublicKey> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut peers = Vec::new();
+    let mut push_peer = |pk: &PublicKey| {
+        if pk != self_key && !pk.0.trim().is_empty() && seen.insert(pk.0.clone()) {
+            peers.push(pk.clone());
+        }
+    };
+
+    for event in &perception.events {
+        match event {
+            RealmEvent::Moved { agent, .. }
+            | RealmEvent::Said { agent, .. }
+            | RealmEvent::Arrived { agent, .. }
+            | RealmEvent::Left { agent, .. }
+            | RealmEvent::ActionAccepted { agent }
+            | RealmEvent::ActionRejected { agent, .. } => push_peer(agent),
+            RealmEvent::Messaged { agent, to, .. } => {
+                push_peer(agent);
+                push_peer(to);
+            }
+        }
+    }
+    for msg in &perception.messages {
+        push_peer(&msg.from);
+    }
+    if let Action::Message { to, .. } = action {
+        push_peer(to);
+    }
+    peers
+}
+
+fn had_conversation(
+    self_key: &PublicKey,
+    perception: &Perception,
+    action: &Action,
+    outcome: &ActionOutcome,
+) -> bool {
+    let spoke_or_messaged = matches!(action, Action::Say { .. } | Action::Message { .. })
+        && matches!(outcome, ActionOutcome::Accepted { .. });
+    let heard_other = !perception.messages.is_empty()
+        || perception.events.iter().any(|event| match event {
+            RealmEvent::Said { agent, .. } | RealmEvent::Messaged { agent, .. } => {
+                agent != self_key
+            }
+            _ => false,
+        });
+    spoke_or_messaged || heard_other
+}
+
+fn select_reflection_episodes<'a>(
+    episodes: &'a [Memory],
+    max_episodes: usize,
+    max_context_tokens: u32,
+) -> Vec<&'a Memory> {
+    let start = episodes.len().saturating_sub(max_episodes);
+    let mut slice: Vec<&'a Memory> = episodes[start..].iter().collect();
+    let budget = max_context_tokens
+        .saturating_sub(PROMPT_FRAMING_RESERVE_TOKENS)
+        .max(64);
+    while slice.len() > 1 {
+        let tokens: u32 = slice
+            .iter()
+            .map(|ep| estimate_tokens(&ep.content))
+            .fold(0_u32, u32::saturating_add);
+        if tokens <= budget {
+            break;
+        }
+        slice.remove(0);
+    }
+    slice
+}
+
+fn collect_unique_subjects(episodes: &[&Memory]) -> Vec<PublicKey> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut out = Vec::new();
+    for ep in episodes {
+        for subject in &ep.subjects {
+            if seen.insert(subject.0.as_str()) {
+                out.push(subject.clone());
+            }
+        }
+    }
+    out
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    if max_chars == 0 {
+        return String::new();
+    }
+    let keep = max_chars.saturating_sub(1);
+    let mut out: String = text.chars().take(keep).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests;

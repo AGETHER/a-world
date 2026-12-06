@@ -4,6 +4,7 @@
 //! steps, enforces budgets, owns the local SQLite store (A-SOUL persistence and memory
 //! retrieval) and the A-LINK client. It renders no UI.
 
+pub mod agent_loop;
 pub mod config;
 pub mod context;
 pub mod identity;
@@ -15,7 +16,18 @@ pub mod retrieval;
 pub mod soul_transfer;
 pub mod store;
 pub mod telemetry;
+pub mod trace;
 
+pub use agent_loop::{
+    ActionFuture, ActionOutcome, ActionSink, ActionSinkError, AgentLoop, AgentLoopConfig,
+    DEFAULT_GOAL_DUE_INTERVAL_TICKS, DEFAULT_MAX_REFLECTION_EPISODES,
+    DEFAULT_REFLECTION_IMPORTANCE_THRESHOLD, DEFAULT_REFLECTION_INTERVAL,
+    DEFAULT_REFLECTION_MAX_OUTPUT_TOKENS, DEFAULT_THINK_MAX_OUTPUT_TOKENS,
+    DefaultGoalProgressUpdater, DefaultRelationshipUpdater, DispatchedAction, GoalProgressUpdate,
+    GoalProgressUpdater, InMemoryActionSink, IncomingMessage, LoopError, Perception,
+    ReflectionOutcome, ReflectionTrigger, RelationshipUpdateContext, RelationshipUpdater,
+    StepInput, StepOutcome,
+};
 pub use config::{Budgets, ConfigError, RuntimeConfig};
 pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
@@ -23,8 +35,8 @@ pub use context::{
 };
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use reembed::{
-    BatchOutcome, EmbedError, EmbedFuture, Embedder, ReembedConfig, ReembedError, ReembedHandle,
-    ReembedJob, ReembedProgress,
+    BatchOutcome, EmbedError, EmbedFuture, Embedder, LlmProviderEmbedder, ReembedConfig,
+    ReembedError, ReembedHandle, ReembedJob, ReembedProgress,
 };
 pub use retrieval::{
     Clock, DEFAULT_IMPORTANCE_WEIGHT, DEFAULT_LOW_IMPORTANCE_THRESHOLD, DEFAULT_RECENCY_WEIGHT,
@@ -35,6 +47,9 @@ pub use retrieval::{
     score_memory,
 };
 pub use store::{Store, StoreError};
+pub use trace::{
+    DEFAULT_MAX_PROMPT_HISTORY, StepResult, StepTrace, TraceStore, TraceStoreError, sha256_hex,
+};
 
 #[cfg(test)]
 mod tests {

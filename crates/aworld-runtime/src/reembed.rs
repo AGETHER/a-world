@@ -72,6 +72,41 @@ impl<T: Embedder + ?Sized> Embedder for Arc<T> {
     }
 }
 
+/// Adapts any [`aworld_mind::LlmProvider`] to [`Embedder`] so [`ReembedJob`] can run against
+/// real and mock providers (MVP-17).
+#[derive(Debug, Clone)]
+pub struct LlmProviderEmbedder<P> {
+    provider: P,
+}
+
+impl<P> LlmProviderEmbedder<P> {
+    /// Wraps `provider` as an [`Embedder`].
+    pub fn new(provider: P) -> Self {
+        Self { provider }
+    }
+
+    /// Returns a reference to the wrapped provider.
+    pub fn provider(&self) -> &P {
+        &self.provider
+    }
+
+    /// Consumes the adapter and returns the wrapped provider.
+    pub fn into_inner(self) -> P {
+        self.provider
+    }
+}
+
+impl<P: aworld_mind::LlmProvider> Embedder for LlmProviderEmbedder<P> {
+    fn embed<'a>(&'a self, texts: &'a [String]) -> EmbedFuture<'a> {
+        Box::pin(async move {
+            self.provider
+                .embed(texts)
+                .await
+                .map_err(|err| EmbedError::new(err.to_string()))
+        })
+    }
+}
+
 /// Errors returned by [`ReembedJob`].
 #[derive(Debug, thiserror::Error)]
 pub enum ReembedError {
@@ -870,5 +905,75 @@ mod tests {
             .unwrap();
         assert_eq!(resumed.reembedded, 1);
         assert_eq!(resumed.remaining, 0);
+    }
+
+    #[tokio::test]
+    async fn llm_provider_embedder_drives_reembed_job_and_maps_errors() {
+        use aworld_mind::{MockEmbeddingBatch, MockProvider, ProviderError};
+
+        let store = Store::open_in_memory().await.unwrap();
+        let soul = test_soul(7);
+        let agent = soul.identity.agent_id;
+        store.insert_soul(&soul).await.unwrap();
+        let mems = store.memories();
+
+        let old = Embedding::new("old-model", vec![1.0, 0.0]).unwrap();
+        for i in 0..3 {
+            mems.insert_memory(&make_memory(
+                agent,
+                MemoryKind::Episode,
+                &format!("episode {i}"),
+                Some(old.clone()),
+                5,
+                1_800_000_000 + i,
+            ))
+            .await
+            .unwrap();
+        }
+
+        let mock = MockProvider::with_embeddings([
+            Ok(MockEmbeddingBatch::from(vec![
+                vec![0.1, 0.2, 0.3],
+                vec![0.4, 0.5, 0.6],
+            ])),
+            Err(ProviderError::Timeout),
+            Ok(MockEmbeddingBatch::from(vec![vec![0.7, 0.8, 0.9]])),
+        ]);
+        let embedder = LlmProviderEmbedder::new(&mock);
+
+        let job = ReembedJob::new(
+            mems.clone(),
+            agent,
+            ReembedConfig::new("new-model").with_batch_size(2),
+        )
+        .unwrap();
+
+        let err = job.run_to_completion(&embedder).await.unwrap_err();
+        assert!(matches!(
+            err,
+            ReembedError::Embed(EmbedError(ref msg)) if msg.contains("timed out")
+        ));
+        assert_eq!(
+            mems.count_pending_reembed(agent, "new-model")
+                .await
+                .unwrap(),
+            1
+        );
+
+        let progress = job.run_to_completion(&embedder).await.unwrap();
+        assert_eq!(progress.reembedded, 1);
+        assert_eq!(progress.remaining, 0);
+        assert_eq!(mock.embedding_requests().len(), 3);
+
+        let candidates = mems
+            .list_retrieval_candidates(agent, "new-model")
+            .await
+            .unwrap();
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates.iter().all(|m| {
+            m.embedding
+                .as_ref()
+                .is_some_and(|e| e.model == "new-model" && e.dimension() == 3)
+        }));
     }
 }

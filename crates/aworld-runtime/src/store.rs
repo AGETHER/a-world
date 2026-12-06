@@ -249,6 +249,14 @@ impl Store {
         conn: &mut SqliteConnection,
         soul: &Soul,
     ) -> Result<Soul, StoreError> {
+        Self::update_soul_on_at(conn, soul, OffsetDateTime::now_utc()).await
+    }
+
+    pub(crate) async fn update_soul_on_at(
+        conn: &mut SqliteConnection,
+        soul: &Soul,
+        updated_at: OffsetDateTime,
+    ) -> Result<Soul, StoreError> {
         soul.validate()?;
         let id = soul.identity.agent_id;
         if latest_state(conn, id).await? == Some(AgentState::Retired) {
@@ -277,7 +285,7 @@ impl Store {
 
         let mut next = soul.clone();
         next.meta.soul_version = found + 1;
-        next.meta.updated_at = OffsetDateTime::now_utc();
+        next.meta.updated_at = updated_at;
         let result = sqlx::query(
             "UPDATE souls SET name = ?, soul_version = ?, data = ?, updated_at = ?
              WHERE agent_id = ? AND soul_version = ?",

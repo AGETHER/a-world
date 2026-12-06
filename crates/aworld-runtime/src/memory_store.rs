@@ -193,18 +193,30 @@ impl MemoryStore {
         if ids.is_empty() {
             return Ok(0);
         }
-        let ts = format_rfc3339_utc(accessed_at)?;
         let mut tx = self.pool.begin().await?;
+        let updated = Self::touch_memories_on(&mut tx, ids, accessed_at).await?;
+        tx.commit().await?;
+        Ok(updated)
+    }
+
+    pub(crate) async fn touch_memories_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        ids: &[MemoryId],
+        accessed_at: OffsetDateTime,
+    ) -> Result<u64, MemoryStoreError> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let ts = format_rfc3339_utc(accessed_at)?;
         let mut updated = 0_u64;
         for id in ids {
             let result = sqlx::query("UPDATE memories SET last_accessed_at = ? WHERE id = ?")
                 .bind(&ts)
                 .bind(id.to_string())
-                .execute(&mut *tx)
+                .execute(&mut **tx)
                 .await?;
             updated += result.rows_affected();
         }
-        tx.commit().await?;
         Ok(updated)
     }
 
@@ -507,6 +519,16 @@ impl MemoryStore {
         &self,
         record: &RelationshipRecord,
     ) -> Result<(), MemoryStoreError> {
+        let mut tx = self.pool.begin().await?;
+        Self::upsert_relationship_on(&mut tx, record).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(crate) async fn upsert_relationship_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        record: &RelationshipRecord,
+    ) -> Result<(), MemoryStoreError> {
         record.validate()?;
         sqlx::query(
             "INSERT INTO relationships (agent_id, peer_public_key, summary, sentiment, last_seen)
@@ -521,10 +543,89 @@ impl MemoryStore {
         .bind(&record.summary)
         .bind(f64::from(record.sentiment))
         .bind(format_rfc3339_utc(record.last_seen)?)
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await
         .map_err(|err| map_fk_error(err, record.agent_id))?;
         Ok(())
+    }
+
+    /// Returns the most recent `MemoryKind::Reflection` for `agent_id`, if any.
+    pub async fn latest_reflection(
+        &self,
+        agent_id: AgentId,
+    ) -> Result<Option<Memory>, MemoryStoreError> {
+        let row = sqlx::query(
+            "SELECT id, agent_id, kind, content, embedding, embedding_model, embedding_dim,
+                    importance, created_at, last_accessed_at, subjects, source_ids
+             FROM memories
+             WHERE agent_id = ? AND kind = 'reflection'
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1",
+        )
+        .bind(agent_id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        row.as_ref().map(decode_memory_row).transpose()
+    }
+
+    /// Lists `MemoryKind::Episode` memories for `agent_id` that have not yet been referenced
+    /// by any reflection (and, when `since` is given, were created at or after `since`),
+    /// ordered oldest first.
+    pub async fn list_unreflected_episodes(
+        &self,
+        agent_id: AgentId,
+        since: Option<OffsetDateTime>,
+    ) -> Result<Vec<Memory>, MemoryStoreError> {
+        let agent_str = agent_id.to_string();
+        let rows =
+            match since {
+                Some(ts) => {
+                    let since_str = format_rfc3339_utc(ts)?;
+                    sqlx::query(
+                    "SELECT m.id, m.agent_id, m.kind, m.content, m.embedding, m.embedding_model,
+                            m.embedding_dim, m.importance, m.created_at, m.last_accessed_at,
+                            m.subjects, m.source_ids
+                     FROM memories m
+                     WHERE m.agent_id = ?
+                       AND m.kind = 'episode'
+                       AND m.created_at >= ?
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM memory_sources ms
+                           JOIN memories r ON r.id = ms.memory_id
+                           WHERE ms.source_id = m.id
+                             AND r.agent_id = m.agent_id
+                             AND r.kind = 'reflection'
+                       )
+                     ORDER BY m.created_at ASC, m.id ASC",
+                )
+                .bind(&agent_str)
+                .bind(since_str)
+                .fetch_all(&self.pool)
+                .await?
+                }
+                None => sqlx::query(
+                    "SELECT m.id, m.agent_id, m.kind, m.content, m.embedding, m.embedding_model,
+                            m.embedding_dim, m.importance, m.created_at, m.last_accessed_at,
+                            m.subjects, m.source_ids
+                     FROM memories m
+                     WHERE m.agent_id = ?
+                       AND m.kind = 'episode'
+                       AND NOT EXISTS (
+                           SELECT 1
+                           FROM memory_sources ms
+                           JOIN memories r ON r.id = ms.memory_id
+                           WHERE ms.source_id = m.id
+                             AND r.agent_id = m.agent_id
+                             AND r.kind = 'reflection'
+                       )
+                     ORDER BY m.created_at ASC, m.id ASC",
+                )
+                .bind(&agent_str)
+                .fetch_all(&self.pool)
+                .await?,
+            };
+        rows.iter().map(decode_memory_row).collect()
     }
 
     /// Returns the relationship record for `(agent_id, peer_public_key)`, if any.

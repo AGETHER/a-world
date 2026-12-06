@@ -264,9 +264,11 @@ version = "0.1.0"
 dependencies = [
  "aworld-core",
  "aworld-mind",
+ "aworld-realm",
  "base64 0.23.1",
  "figment",
  "getrandom 0.4.3",
+ "insta",
  "keyring",
  "serde",
  "serde_json",
