@@ -354,21 +354,21 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the two MVP providers from [ARCHITECTURE §8](../ARCHITECTURE.md#8-ai-provider-layer-a-mind): OpenAI-compatible HTTP (covers most cloud and local backends) and native Anthropic Messages API.
 - **Dependencies:** MVP-14
 - **Tasks:**
-  - [ ] OpenAI-compatible provider: chat completions and embeddings over HTTP (`reqwest`, rustls)
-  - [ ] Anthropic provider: Messages API for chat (system prompt, messages, max tokens, JSON-output hint mapped to provider features)
-  - [ ] Anthropic has no embeddings: `embed()` returns a typed `Unsupported` error; config validation requires a separate embedding provider when Anthropic is the chat provider
-  - [ ] Map HTTP/status errors of both providers to the typed provider errors (incl. Anthropic `overloaded` → unavailable)
-  - [ ] Read usage (input/output tokens) from responses of both providers; estimate when missing
-  - [ ] Configurable base URL, model, timeout; API key read from keychain
-  - [ ] Provider-specific request/response types stay inside each provider module (PROJECT_RULES §8)
+  - [x] OpenAI-compatible provider: chat completions and embeddings over HTTP (`reqwest`, rustls)
+  - [x] Anthropic provider: Messages API for chat (system prompt, messages, max tokens, JSON-output hint mapped to provider features)
+  - [x] Anthropic has no embeddings: `embed()` returns a typed `Unsupported` error; config validation requires a separate embedding provider when Anthropic is the chat provider
+  - [x] Map HTTP/status errors of both providers to the typed provider errors (incl. Anthropic `overloaded` → unavailable)
+  - [x] Read usage (input/output tokens) from responses of both providers; estimate when missing
+  - [x] Configurable base URL, model, timeout; API key read from keychain
+  - [x] Provider-specific request/response types stay inside each provider module (PROJECT_RULES §8)
 - **Acceptance criteria:**
-  - [ ] OpenAI-compatible provider works against a local mock HTTP server and a cloud API (opt-in test)
-  - [ ] Anthropic provider works against a local mock HTTP server and the real API (opt-in test)
-  - [ ] The same agent-loop test passes unchanged with either provider behind `LlmProvider`
-  - [ ] Agent config with Anthropic chat and no embedding provider is rejected with a clear error
-  - [ ] API key never logged or included in errors
+  - [x] OpenAI-compatible provider works against a local mock HTTP server and a cloud API (opt-in test)
+  - [x] Anthropic provider works against a local mock HTTP server and the real API (opt-in test)
+  - [x] The same agent-loop test passes unchanged with either provider behind `LlmProvider`
+  - [x] Agent config with Anthropic chat and no embedding provider is rejected with a clear error
+  - [x] API key never logged or included in errors
 - **Test / verification:** Tests against a local mock HTTP server (`wiremock`-style) for success and each error class, for both providers; opt-in integration tests using `AWORLD_TEST_OPENAI_KEY` and `AWORLD_TEST_ANTHROPIC_KEY`.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-16 · Local model / provider connection
 - **ID:** MVP-16

@@ -7,12 +7,17 @@
 pub mod mock;
 pub mod persona;
 pub mod provider;
+pub mod providers;
 
 pub use mock::{MockCall, MockEmbeddingBatch, MockProvider};
 pub use provider::{
     AgentProviderConfig, Completion, CompletionRequest, Embedding, FallbackProviderConfig,
     LlmProvider, Message, ProviderConfig, ProviderError, ProviderFuture, ProviderKind, Role,
     TokenUsage,
+};
+pub use providers::{
+    AnthropicProvider, ApiKey, ApiKeyResolver, DEFAULT_TIMEOUT, OpenAiCompatibleProvider,
+    ProviderInitError, build_provider, build_provider_with_resolver,
 };
 
 #[cfg(test)]
