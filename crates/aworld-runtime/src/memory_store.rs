@@ -474,11 +474,12 @@ impl MemoryStore {
 
     /// Hard-deletes a memory and its embedding, and removes its ID from every reflection's
     /// (and any other memory's) `source_ids` (A_SOUL_SPEC §2.3).
+    /// Scrubs the owning agent's traces in the same transaction.
     ///
     /// Returns `false` if no memory with `id` existed.
     pub async fn delete_memory(&self, id: MemoryId) -> Result<bool, MemoryStoreError> {
         let id_str = id.to_string();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
 
         let referencing_ids: Vec<String> =
             sqlx::query_scalar("SELECT memory_id FROM memory_sources WHERE source_id = ?")
@@ -509,13 +510,19 @@ impl MemoryStore {
             .execute(&mut *tx)
             .await?;
 
-        let result = sqlx::query("DELETE FROM memories WHERE id = ?")
-            .bind(&id_str)
-            .execute(&mut *tx)
-            .await?;
+        let deleted: Option<(String, String)> =
+            sqlx::query_as("DELETE FROM memories WHERE id = ? RETURNING agent_id, content")
+                .bind(&id_str)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((agent_id, content)) = deleted else {
+            tx.commit().await?;
+            return Ok(false);
+        };
 
+        crate::trace::redact_memory_on(&mut tx, &agent_id, &id_str, &content).await?;
         tx.commit().await?;
-        Ok(result.rows_affected() == 1)
+        Ok(true)
     }
 
     /// Inserts or updates a per-known-agent relationship record.

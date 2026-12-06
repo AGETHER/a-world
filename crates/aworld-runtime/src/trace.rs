@@ -185,6 +185,77 @@ pub enum TraceStoreError {
     },
 }
 
+/// Removes trace copies of a user-deleted memory while preserving the step and its usage.
+pub(crate) async fn redact_memory_on(
+    tx: &mut Transaction<'_, Sqlite>,
+    agent_id: &str,
+    memory_id: &str,
+    content: &str,
+) -> Result<(), sqlx::Error> {
+    const MARKER: &str = "[memory deleted]";
+    const REDACTED_PERCEPTION: &str = r#"{"redacted":"memory deleted"}"#;
+
+    sqlx::query(
+        "UPDATE step_traces
+         SET recalled_ids = (
+                 SELECT json_group_array(value) FROM json_each(recalled_ids) WHERE value != ?2
+             ),
+             perception = ?3, prompt = NULL, prompt_hash = '',
+             raw_output = CASE WHEN raw_output IS NULL THEN NULL ELSE ?4 END
+         WHERE agent_id = ?1
+           AND EXISTS (SELECT 1 FROM json_each(recalled_ids) WHERE value = ?2)",
+    )
+    .bind(agent_id)
+    .bind(memory_id)
+    .bind(REDACTED_PERCEPTION)
+    .bind(MARKER)
+    .execute(&mut **tx)
+    .await?;
+
+    if content.is_empty() {
+        return Ok(());
+    }
+
+    // The trace can contain plain text, JSON string contents, or the angle-bracket
+    // escapes used in the untrusted prompt block.
+    let quoted = serde_json::Value::String(content.to_owned()).to_string();
+    let json = &quoted[1..quoted.len() - 1];
+    let untrusted = json.replace('<', r"\u003c").replace('>', r"\u003e");
+    sqlx::query(
+        "UPDATE step_traces
+         SET prompt = replace(replace(replace(prompt, ?4, ?5), ?3, ?5), ?2, ?5),
+             prompt_hash = CASE
+                 WHEN instr(prompt, ?4) OR instr(prompt, ?3) OR instr(prompt, ?2) THEN ''
+                 ELSE prompt_hash END,
+             perception = CASE
+                 WHEN instr(perception, ?3) OR instr(perception, ?2) THEN ?6
+                 ELSE perception END,
+             raw_output = replace(replace(replace(raw_output, ?4, ?5), ?3, ?5), ?2, ?5),
+             action = json_patch(action, (
+                 SELECT json_group_object(key, replace(value, ?2, ?5)) FROM json_each(action)
+                 WHERE key IN ('text', 'location') AND instr(value, ?2)
+             )),
+             result = json_patch(result, (
+                 SELECT json_group_object(key, replace(value, ?2, ?5)) FROM json_each(result)
+                 WHERE key IN ('detail', 'reason', 'sink_rejected') AND instr(value, ?2)
+             ))
+         WHERE agent_id = ?1
+           AND (instr(prompt, ?4) OR instr(prompt, ?3) OR instr(prompt, ?2)
+                OR instr(perception, ?3) OR instr(perception, ?2)
+                OR instr(raw_output, ?4) OR instr(raw_output, ?3) OR instr(raw_output, ?2)
+                OR instr(action, ?3) OR instr(result, ?3))",
+    )
+    .bind(agent_id)
+    .bind(content)
+    .bind(json)
+    .bind(untrusted)
+    .bind(MARKER)
+    .bind(REDACTED_PERCEPTION)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Persistent SQLite store for per-step agent traces.
 #[derive(Debug, Clone)]
 pub struct TraceStore {
