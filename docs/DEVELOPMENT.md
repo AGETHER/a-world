@@ -2,7 +2,7 @@
 
 How to prepare a machine for working on A-WORLD. Read [CONTRIBUTING.md](../CONTRIBUTING.md) for the workflow and [AGENTS.md](../AGENTS.md) if you use an AI coding agent.
 
-> Status: repository layout, local database (MVP-02) and Rust workspace (MVP-03) exist. The desktop app arrives with MVP-29. Each task that adds a build step updates this page.
+> Status: the Rust workspace builds the core crates, the runtime (local SQLite store, agent loop, A-LINK client, offline sandbox) and the server (PostgreSQL, A-LINK gateway, realm host). The desktop app arrives with MVP-29. Each task that adds a build step updates this page.
 
 ## 1. Prerequisites
 
