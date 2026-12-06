@@ -78,6 +78,7 @@ fn unreachable(url: &str) -> LinkConfig {
         min_backoff: Duration::from_millis(20),
         max_backoff: Duration::from_millis(40),
         reply_timeout: Duration::from_secs(2),
+        ..LinkConfig::default()
     }
 }
 

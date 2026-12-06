@@ -56,6 +56,7 @@ fn config(addr: SocketAddr) -> LinkConfig {
         min_backoff: Duration::from_millis(50),
         max_backoff: Duration::from_millis(200),
         reply_timeout: Duration::from_secs(5),
+        ..LinkConfig::default()
     }
 }
 

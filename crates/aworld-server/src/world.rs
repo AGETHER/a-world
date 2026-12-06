@@ -25,6 +25,9 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::events::{self, EventLog};
+use crate::link::{Accepted, Hub, ServerFrame};
+use aworld_realm::Action;
+use uuid::Uuid;
 
 /// Default time without a connection before an agent is marked asleep.
 pub(crate) const DEFAULT_SLEEP_GRACE: Duration = Duration::from_secs(60);
@@ -67,13 +70,26 @@ pub(crate) struct WorldView {
 }
 
 impl WorldView {
-    fn snapshot(&self) -> Option<RealmState> {
+    pub(crate) fn snapshot(&self) -> Option<RealmState> {
         self.state.lock().ok().map(|state| state.clone())
     }
 }
 
+/// Tick clock and routing for a realm host that applies actions (MVP-27).
+pub(crate) struct Host {
+    /// Interval between ticks.
+    pub tick_interval: Duration,
+    /// Pushes events and outcomes to connected agents.
+    pub hub: Hub,
+    /// Actions accepted by the A-LINK gateway.
+    pub actions: mpsc::Receiver<Accepted>,
+}
+
 struct World<S> {
     state: Arc<Mutex<RealmState>>,
+    hub: Option<Hub>,
+    /// `move`, `say` and `wait` actions waiting for the next tick, in arrival order.
+    pending: Vec<(PublicKey, Uuid, Action)>,
     /// Last locations of asleep agents.
     last_location: HashMap<PublicKey, String>,
     /// Present agents without a connection, and since when.
@@ -83,10 +99,23 @@ struct World<S> {
 }
 
 /// Loads presence, then runs the presence task. Returns the query view and the signal sender.
+#[cfg(test)]
 pub(crate) async fn start<S: PresenceStore + EventLog>(
     store: S,
     locations: Locations,
     grace: Duration,
+) -> (WorldView, mpsc::Sender<PresenceSignal>) {
+    start_host(store, locations, grace, None).await
+}
+
+/// Like [`start`], and with a [`Host`] also runs the tick clock: actions are applied with the
+/// `aworld-realm` rules each tick, outcomes go to the acting agent, and events go to the agents
+/// that perceive them.
+pub(crate) async fn start_host<S: PresenceStore + EventLog>(
+    store: S,
+    locations: Locations,
+    grace: Duration,
+    host: Option<Host>,
 ) -> (WorldView, mpsc::Sender<PresenceSignal>) {
     let mut state = RealmState::new(locations);
     let mut last_location = HashMap::new();
@@ -117,29 +146,152 @@ pub(crate) async fn start<S: PresenceStore + EventLog>(
     }
     let shared = Arc::new(Mutex::new(state));
     let (tx, rx) = mpsc::channel(SIGNAL_CAPACITY);
+    let (hub, tick_interval, actions) = match host {
+        Some(host) => (Some(host.hub), Some(host.tick_interval), Some(host.actions)),
+        None => (None, None, None),
+    };
     let world = World {
         state: Arc::clone(&shared),
+        hub,
+        pending: Vec::new(),
         last_location,
         disconnected,
         store,
         grace,
     };
-    tokio::spawn(world.run(rx));
+    tokio::spawn(world.run(rx, actions, tick_interval));
     (WorldView { state: shared }, tx)
 }
 
 impl<S: PresenceStore + EventLog> World<S> {
-    async fn run(mut self, mut signals: mpsc::Receiver<PresenceSignal>) {
+    async fn run(
+        mut self,
+        mut signals: mpsc::Receiver<PresenceSignal>,
+        mut actions: Option<mpsc::Receiver<Accepted>>,
+        tick_interval: Option<Duration>,
+    ) {
         let mut check = tokio::time::interval(CHECK_INTERVAL.min(self.grace));
+        let ticking = tick_interval.is_some();
+        let mut ticks = tokio::time::interval_at(
+            Instant::now() + tick_interval.unwrap_or(Duration::from_secs(3600)),
+            tick_interval.unwrap_or(Duration::from_secs(3600)),
+        );
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 signal = signals.recv() => match signal {
                     Some(signal) => self.handle(signal).await,
                     None => break,
                 },
+                accepted = async { actions.as_mut()?.recv().await }, if actions.is_some() => {
+                    match accepted {
+                        Some(accepted) => self.accept(accepted).await,
+                        None => actions = None,
+                    }
+                }
+                _ = ticks.tick(), if ticking => self.tick().await,
                 _ = check.tick() => self.sleep_expired().await,
             }
         }
+    }
+
+    fn push(&self, agent: &PublicKey, frame: ServerFrame) {
+        if let Some(hub) = &self.hub {
+            hub.push(agent, frame);
+        }
+    }
+
+    fn outcome(&self, agent: &PublicKey, id: Uuid, reason: Option<String>) {
+        self.push(
+            agent,
+            ServerFrame::Outcome {
+                agent: agent.clone(),
+                id,
+                accepted: reason.is_none(),
+                reason,
+            },
+        );
+    }
+
+    /// Sends `event` to every present agent that perceives it, except its actor.
+    fn route(&self, tick: u64, event: &RealmEvent) {
+        let Some(state) = self.state.lock().ok().map(|s| s.clone()) else {
+            return;
+        };
+        let (actor, places): (&PublicKey, Vec<&str>) = match event {
+            RealmEvent::Said {
+                agent, location, ..
+            }
+            | RealmEvent::Arrived { agent, location }
+            | RealmEvent::Left { agent, location } => (agent, vec![location.as_str()]),
+            RealmEvent::Moved { agent, from, to } => (agent, vec![from.as_str(), to.as_str()]),
+            // Direct messages travel through the recipient's queue; outcomes cover the rest.
+            RealmEvent::Messaged { .. }
+            | RealmEvent::ActionAccepted { .. }
+            | RealmEvent::ActionRejected { .. } => return,
+        };
+        for place in places {
+            for listener in state.agents_at(place).filter(|a| *a != actor) {
+                self.push(
+                    listener,
+                    ServerFrame::Event {
+                        agent: listener.clone(),
+                        tick,
+                        event: event.clone(),
+                    },
+                );
+            }
+        }
+    }
+
+    async fn accept(&mut self, accepted: Accepted) {
+        let agent = accepted.envelope.from.clone();
+        let id = accepted.envelope.id;
+        match accepted.action {
+            // Already queued for the recipient by the gateway; only the public record remains.
+            Action::Message { to, text } => {
+                let event = RealmEvent::Messaged {
+                    agent: agent.clone(),
+                    to,
+                    text,
+                };
+                events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
+                self.outcome(&agent, id, None);
+            }
+            action => self.pending.push((agent, id, action)),
+        }
+    }
+
+    /// Applies the pending actions with the realm rules.
+    async fn tick(&mut self) {
+        let pending = std::mem::take(&mut self.pending);
+        let actions: Vec<(PublicKey, Action)> = pending
+            .iter()
+            .map(|(agent, _, action)| (agent.clone(), action.clone()))
+            .collect();
+        let Some((tick, results)) = self.with_state(|state| {
+            let (next, results) = aworld_realm::tick(state.clone(), &actions);
+            *state = next;
+            (state.tick, results)
+        }) else {
+            return;
+        };
+        let now = OffsetDateTime::now_utc();
+        for ((agent, id, _), event) in pending.iter().zip(&results) {
+            match event {
+                RealmEvent::ActionRejected { reason, .. } => {
+                    self.outcome(agent, *id, Some(reason.clone()));
+                }
+                event => {
+                    self.outcome(agent, *id, None);
+                    self.route(tick, event);
+                    if let RealmEvent::Moved { .. } = event {
+                        self.persist(agent).await;
+                    }
+                }
+            }
+        }
+        events::record(&self.store, &results, now).await;
     }
 
     fn with_state<T>(&self, f: impl FnOnce(&mut RealmState) -> T) -> Option<T> {
@@ -155,6 +307,8 @@ impl<S: PresenceStore + EventLog> World<S> {
                     .with_state(|state| state.join(&agent, last.as_deref()))
                     .flatten();
                 if let Some(event) = arrived {
+                    let tick = self.with_state(|state| state.tick).unwrap_or(0);
+                    self.route(tick, &event);
                     events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
                 }
                 self.persist(&agent).await;
@@ -194,6 +348,8 @@ impl<S: PresenceStore + EventLog> World<S> {
             }
             if let Some(event) = left {
                 tracing::debug!("agent marked asleep after connection loss");
+                let tick = self.with_state(|state| state.tick).unwrap_or(0);
+                self.route(tick, &event);
                 events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
             }
             self.persist(&agent).await;
