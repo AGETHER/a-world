@@ -7,10 +7,17 @@
 pub mod config;
 pub mod identity;
 pub mod lifecycle;
+pub mod memory_store;
+pub mod reembed;
 pub mod store;
 pub mod telemetry;
 
 pub use config::{Budgets, ConfigError, RuntimeConfig};
+pub use memory_store::{MemoryStore, MemoryStoreError};
+pub use reembed::{
+    BatchOutcome, EmbedError, EmbedFuture, Embedder, ReembedConfig, ReembedError, ReembedHandle,
+    ReembedJob, ReembedProgress,
+};
 pub use store::{Store, StoreError};
 
 #[cfg(test)]

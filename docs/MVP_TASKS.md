@@ -251,19 +251,19 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Durable storage of memories with embeddings, supporting the four memory kinds and hard deletion.
 - **Dependencies:** MVP-06
 - **Tasks:**
-  - [ ] Memory table per [A_SOUL_SPEC §2.3](A_SOUL_SPEC.md#23-memory): kind, content, embedding (f32 blob + model name), importance, timestamps, subjects, source_ids
-  - [ ] Relationship records per known agent (summary, sentiment −1..1, last_seen)
-  - [ ] Insert, update `last_accessed_at`, list/filter by kind, text search
-  - [ ] Hard delete that removes the embedding and the ID from any reflection's `source_ids`
-  - [ ] Embedding stored with its model name; reject mixing dimensions within one agent
-  - [ ] Re-embedding job (ROADMAP D17): when the agent's embedding model changes, re-embed all memories in the background; until finished, retrieval only uses memories embedded with the current model
+  - [x] Memory table per [A_SOUL_SPEC §2.3](A_SOUL_SPEC.md#23-memory): kind, content, embedding (f32 blob + model name), importance, timestamps, subjects, source_ids
+  - [x] Relationship records per known agent (summary, sentiment −1..1, last_seen)
+  - [x] Insert, update `last_accessed_at`, list/filter by kind, text search
+  - [x] Hard delete that removes the embedding and the ID from any reflection's `source_ids`
+  - [x] Embedding stored with its model name; reject mixing dimensions within one agent
+  - [x] Re-embedding job (ROADMAP D17): when the agent's embedding model changes, re-embed all memories in the background; until finished, retrieval only uses memories embedded with the current model
 - **Acceptance criteria:**
-  - [ ] 10,000 memories insert in < 5 s and survive restart
-  - [ ] After an embedding model change, no retrieval ever compares vectors from different models
-  - [ ] Deleted memories are unrecoverable via any store query
-  - [ ] Store has no dependency on LLM or network code
+  - [x] 10,000 memories insert in < 5 s and survive restart
+  - [x] After an embedding model change, no retrieval ever compares vectors from different models
+  - [x] Deleted memories are unrecoverable via any store query
+  - [x] Store has no dependency on LLM or network code
 - **Test / verification:** CRUD and deletion tests on temp DB; restart persistence test; benchmark test for 10k inserts (run in CI with a generous threshold).
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-11 · Memory retrieval and selective context
 - **ID:** MVP-11
