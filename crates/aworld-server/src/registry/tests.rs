@@ -75,7 +75,7 @@ async fn postgres_registry_lifecycle() {
             .await
             .unwrap();
     assert!(extension);
-    let app = crate::http::router(registry.clone());
+    let app = crate::http::router(registry.clone(), config.request_timeout_ms);
     let path = format!("/agents/{}", public.public_key.0.replace('/', "%2F"));
     let ts = OffsetDateTime::now_utc().unix_timestamp();
     let register_id = Uuid::now_v7();
@@ -139,12 +139,38 @@ async fn postgres_registry_lifecycle() {
         .status(),
         StatusCode::NOT_FOUND
     );
+    let expired_id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO agent_registry_requests (id, accepted_at)
+         VALUES ($1, now() - interval '181 seconds')",
+    )
+    .bind(expired_id)
+    .execute(&registry.pool)
+    .await
+    .unwrap();
     let first = request(&app, Method::POST, "/agents", register.clone());
     let second = request(&app, Method::POST, "/agents", register.clone());
     let (first, second) = tokio::join!(first, second);
     let mut statuses = [first.status(), second.status()];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::CREATED, StatusCode::CONFLICT]);
+    assert!(
+        !sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM agent_registry_requests WHERE id = $1)"
+        )
+        .bind(expired_id)
+        .fetch_one(&registry.pool)
+        .await
+        .unwrap()
+    );
+    sqlx::query(
+        "UPDATE agent_registry_requests SET accepted_at = now() - interval '119 seconds'
+         WHERE id = $1",
+    )
+    .bind(register_id)
+    .execute(&registry.pool)
+    .await
+    .unwrap();
 
     assert_eq!(
         response_json(request(&app, Method::GET, &path, Value::Null).await).await,
@@ -154,7 +180,10 @@ async fn postgres_registry_lifecycle() {
     assert!(list.as_array().unwrap().contains(&json!(&public)));
 
     config.banned_public_keys = vec![key.public_key(), banned_key.public_key()];
-    let banned_app = crate::http::router(Registry::connect(&config).await.unwrap());
+    let banned_app = crate::http::router(
+        Registry::connect(&config).await.unwrap(),
+        config.request_timeout_ms,
+    );
     assert_eq!(
         request(
             &banned_app,
@@ -188,7 +217,10 @@ async fn postgres_registry_lifecycle() {
     );
 
     config.banned_public_keys.clear();
-    let restarted = crate::http::router(Registry::connect(&config).await.unwrap());
+    let restarted = crate::http::router(
+        Registry::connect(&config).await.unwrap(),
+        config.request_timeout_ms,
+    );
     assert_eq!(
         request(&restarted, Method::POST, "/agents", register)
             .await
@@ -211,6 +243,17 @@ async fn postgres_registry_lifecycle() {
             .await
             .status(),
         StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(
+            &restarted,
+            Method::PUT,
+            "/agents",
+            signed(&key, "update", &update, register_id, ts)
+        )
+        .await
+        .status(),
+        StatusCode::CONFLICT
     );
     assert_eq!(
         request(&restarted, Method::PUT, "/agents", update_request)
@@ -272,5 +315,94 @@ async fn postgres_registry_lifecycle() {
         .await
         .status(),
         StatusCode::CONFLICT
+    );
+
+    check_pagination_and_timeout(registry).await;
+}
+
+async fn check_pagination_and_timeout(mut registry: Registry) {
+    let mut secret = [0; 32];
+    secret[..16].copy_from_slice(Uuid::now_v7().as_bytes());
+    let keys: Vec<_> = (0..205_u16)
+        .map(|i| {
+            secret[16..18].copy_from_slice(&i.to_le_bytes());
+            AgentSecretKey::from_bytes(&secret).public_key().0
+        })
+        .collect();
+    sqlx::query(
+        "INSERT INTO agent_profiles (public_key, name, bio, born_at, retired)
+         SELECT key, 'Agent', '', now(), key = $2 FROM unnest($1::text[]) AS key",
+    )
+    .bind(&keys)
+    .bind(&keys[0])
+    .execute(&registry.pool)
+    .await
+    .unwrap();
+    registry.banned_keys = Arc::new(vec![keys[1].clone()]);
+    let expected: Vec<String> = sqlx::query_scalar(
+        "SELECT public_key FROM agent_profiles WHERE public_key = ANY($1) ORDER BY public_key",
+    )
+    .bind(&keys[2..])
+    .fetch_all(&registry.pool)
+    .await
+    .unwrap();
+    let app = crate::http::router(registry.clone(), ServerConfig::default().request_timeout_ms);
+    let page_keys = |body: Value| {
+        body.as_array()
+            .unwrap()
+            .iter()
+            .map(|profile| profile["public_key"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let page = |value| request(&app, Method::GET, value, Value::Null);
+    assert_eq!(
+        page_keys(response_json(page("/agents").await).await),
+        expected[..50]
+    );
+    assert_eq!(
+        page_keys(response_json(page("/agents?limit=201").await).await),
+        expected[..200]
+    );
+    let cursor = expected[199]
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D");
+    let next_page = format!("/agents?limit=5&after={cursor}");
+    assert_eq!(
+        page_keys(response_json(request(&app, Method::GET, &next_page, Value::Null).await).await),
+        expected[200..]
+    );
+    for path in ["/agents?limit=0", "/agents?after=invalid"] {
+        assert_eq!(page(path).await.status(), StatusCode::BAD_REQUEST);
+    }
+
+    let mut lock = registry.pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE agent_profiles IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let timed_app = crate::http::router(registry.clone(), 25);
+    let response = request(&timed_app, Method::GET, "/agents", Value::Null).await;
+    assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+    lock.rollback().await.unwrap();
+
+    sqlx::query("DELETE FROM agent_profiles WHERE public_key = ANY($1)")
+        .bind(&keys)
+        .execute(&registry.pool)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn startup_diagnostics_preserve_safe_causes() {
+    let err = MigrateError::ExecuteMigration(
+        sqlx::Error::Protocol("postgres://user:TOPSECRET@db/aworld".into()),
+        2,
+    );
+    let diagnostic = format!("{:#}", migration_startup_cause(err));
+    assert_eq!(diagnostic, "executing migration 2: database protocol error");
+    assert_eq!(
+        migration_startup_cause(MigrateError::VersionMismatch(1)).to_string(),
+        "migration 1 was previously applied but has been modified"
     );
 }

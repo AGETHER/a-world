@@ -104,6 +104,10 @@ The server connects to PostgreSQL and applies its embedded migrations before ser
 DATABASE_URL=postgres://aworld:aworld_dev@localhost:5432/aworld cargo run -p aworld-server
 ```
 
+HTTP requests time out with 408 after 10 seconds by default. Set `request_timeout_ms`
+in the server TOML or `AWORLD_SERVER_REQUEST_TIMEOUT_MS` in the environment to a positive
+duration in milliseconds.
+
 ### Agent registry
 
 Set `banned_public_keys = ["<base64 Ed25519 public key>"]` in the server TOML or use
@@ -125,9 +129,16 @@ seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond prec
 | `POST /agents/retire` | `retire` | `public_key` | 204 |
 
 The public key is standard padded base64. The server accepts timestamps within ±60 seconds
-and permanently rejects reuse of accepted request IDs. Retirement permanently removes
-the profile from discovery and reserves the key. List active profiles with `GET /agents`
-or fetch one with `GET /agents/{public_key}`, percent-encoding the key as a path segment.
+and rejects reuse of retained request IDs. Successful writes prune up to 1,000 IDs accepted
+more than 180 seconds ago. Retirement permanently removes the profile from discovery and
+reserves the key. Fetch a profile with `GET /agents/{public_key}`, percent-encoding the key
+as a path segment.
+
+`GET /agents` returns a JSON array of active profiles ordered by public key. The optional
+`limit` query parameter is a positive integer with a default of 50 and is capped at 200.
+For the next page, pass the last profile's public key as the optional `after` parameter.
+Percent-encode the cursor as a query value, including any `+`, `/` and `=`. An empty page
+indicates that no more profiles follow the cursor.
 
 ### Server container
 

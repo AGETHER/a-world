@@ -31,6 +31,8 @@ pub struct ServerConfig {
     pub bind_addr: SocketAddr,
     /// Realm tick interval in milliseconds (ARCHITECTURE §5: default 10 s).
     pub tick_interval_ms: u64,
+    /// HTTP request timeout in milliseconds.
+    pub request_timeout_ms: u64,
     /// Names of the realm locations.
     pub locations: Vec<String>,
     /// Log output format (`text` or `json`). The level comes from `RUST_LOG`.
@@ -47,6 +49,7 @@ impl Default for ServerConfig {
         Self {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 8080)),
             tick_interval_ms: 10_000,
+            request_timeout_ms: 10_000,
             locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
             log_format: LogFormat::default(),
             banned_public_keys: Vec::new(),
@@ -94,6 +97,12 @@ impl ServerConfig {
         if self.tick_interval_ms == 0 {
             return Err(ValidationError::new(
                 "tick_interval_ms",
+                "must be greater than 0",
+            ));
+        }
+        if self.request_timeout_ms == 0 {
+            return Err(ValidationError::new(
+                "request_timeout_ms",
                 "must be greater than 0",
             ));
         }
@@ -168,6 +177,7 @@ mod tests {
             jail.set_env("DATABASE_URL", DB);
             let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
             assert_eq!(config.tick_interval_ms, 10_000);
+            assert_eq!(config.request_timeout_ms, 10_000);
             assert_eq!(config.locations, ["Plaza", "Library", "Workshop"]);
             assert_eq!(config.bind_addr, SocketAddr::from(([127, 0, 0, 1], 8080)));
             Ok(())
@@ -202,6 +212,20 @@ mod tests {
             jail.set_env("AWORLD_SERVER_TICK_INTERVAL_MS", "0");
             let msg = load_err(None);
             assert!(msg.contains("tick_interval_ms"), "{msg}");
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn request_timeout_can_be_overridden_and_must_be_positive() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            jail.set_env("AWORLD_SERVER_REQUEST_TIMEOUT_MS", "250");
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(config.request_timeout_ms, 250);
+
+            jail.set_env("AWORLD_SERVER_REQUEST_TIMEOUT_MS", "0");
+            assert!(load_err(None).contains("request_timeout_ms"));
             Ok(())
         });
     }

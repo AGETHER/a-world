@@ -31,7 +31,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
 
-    axum::serve(listener, http::router(registry))
+    axum::serve(listener, http::router(registry, config.request_timeout_ms))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;

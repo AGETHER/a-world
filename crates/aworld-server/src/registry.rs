@@ -3,15 +3,17 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anyhow::Context;
 use aworld_core::PublicKey;
 use aworld_core::crypto::{AgentSignature, validate_public_key, verify};
 use aworld_core::soul::{PublicProfile, limits};
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use sqlx::migrate::MigrateError;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
 use time::{OffsetDateTime, UtcOffset};
@@ -28,17 +30,19 @@ pub(crate) struct Registry {
 impl Registry {
     pub async fn connect(config: &ServerConfig) -> anyhow::Result<Self> {
         let options = PgConnectOptions::from_str(config.database_url.expose())
-            .map_err(|_| anyhow::anyhow!("invalid PostgreSQL connection options"))?
+            .map_err(|err| database_startup_cause(&err))
+            .context("invalid PostgreSQL connection options")?
             .disable_statement_logging();
         let pool = PgPoolOptions::new()
             .connect_with(options)
             .await
-            .map_err(|_| anyhow::anyhow!("cannot connect to PostgreSQL"))?;
-        sqlx::migrate!().run(&pool).await.map_err(|_| {
-            anyhow::anyhow!(
-                "cannot migrate PostgreSQL registry (check pgvector and database permissions)"
-            )
-        })?;
+            .map_err(|err| database_startup_cause(&err))
+            .context("cannot connect to PostgreSQL")?;
+        sqlx::migrate!()
+            .run(&pool)
+            .await
+            .map_err(migration_startup_cause)
+            .context("cannot migrate PostgreSQL registry")?;
         Ok(Self {
             pool,
             banned_keys: Arc::new(
@@ -49,6 +53,39 @@ impl Registry {
                     .collect(),
             ),
         })
+    }
+}
+
+// Driver messages can contain connection options or values echoed by PostgreSQL.
+// Keep only diagnostic fields that cannot contain credentials.
+fn database_startup_cause(err: &sqlx::Error) -> anyhow::Error {
+    match err {
+        sqlx::Error::Database(err) => match err.code() {
+            Some(code) => anyhow::anyhow!("PostgreSQL SQLSTATE {code}"),
+            None => anyhow::anyhow!("PostgreSQL returned an error without a SQLSTATE"),
+        },
+        sqlx::Error::Configuration(_) => anyhow::anyhow!("invalid connection configuration"),
+        sqlx::Error::Io(err) => anyhow::anyhow!("database I/O error ({:?})", err.kind()),
+        sqlx::Error::Tls(_) => anyhow::anyhow!("database TLS error"),
+        sqlx::Error::Protocol(_) => anyhow::anyhow!("database protocol error"),
+        sqlx::Error::PoolTimedOut => anyhow::anyhow!("database connection pool timed out"),
+        _ => anyhow::anyhow!("database driver error"),
+    }
+}
+
+fn migration_startup_cause(err: MigrateError) -> anyhow::Error {
+    match err {
+        MigrateError::Execute(err) => database_startup_cause(&err),
+        MigrateError::ExecuteMigration(err, version) => {
+            database_startup_cause(&err).context(format!("executing migration {version}"))
+        }
+        MigrateError::VersionMissing(_)
+        | MigrateError::VersionMismatch(_)
+        | MigrateError::VersionNotPresent(_)
+        | MigrateError::VersionTooOld(..)
+        | MigrateError::VersionTooNew(..)
+        | MigrateError::Dirty(_) => anyhow::anyhow!("{err}"),
+        _ => anyhow::anyhow!("migration setup failed"),
     }
 }
 
@@ -81,6 +118,12 @@ struct SigningPayload<'a, T> {
 
 const VERSION: &str = "registry.v1";
 const MAX_CLOCK_SKEW_SECONDS: u64 = 60;
+// A request dated 60 seconds ahead can remain valid for 120 seconds after acceptance.
+// Keep its ID for another 60 seconds beyond that full validity span.
+const REPLAY_RETENTION_SECONDS: u64 = 3 * MAX_CLOCK_SKEW_SECONDS;
+const REPLAY_PRUNE_BATCH_SIZE: i64 = 1_000;
+const DEFAULT_PAGE_LIMIT: i64 = 50;
+const MAX_PAGE_LIMIT: i64 = 200;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +177,10 @@ impl IntoResponse for RegistryError {
     }
 }
 
+fn timestamp_is_current(ts: i64) -> bool {
+    ts.abs_diff(OffsetDateTime::now_utc().unix_timestamp()) <= MAX_CLOCK_SKEW_SECONDS
+}
+
 fn authorize<T: Serialize>(
     registry: &Registry,
     request: &Signed<T>,
@@ -142,10 +189,7 @@ fn authorize<T: Serialize>(
 ) -> Result<(), RegistryError> {
     if request.id.get_version() != Some(Version::SortRand)
         || request.id.get_variant() != Variant::RFC4122
-        || request
-            .ts
-            .abs_diff(OffsetDateTime::now_utc().unix_timestamp())
-            > MAX_CLOCK_SKEW_SECONDS
+        || !timestamp_is_current(request.ts)
     {
         return Err(RegistryError::Invalid);
     }
@@ -178,17 +222,33 @@ fn validate_display(name: &str, bio: &str, avatar: Option<&str>) -> Result<(), R
 
 async fn begin_write(
     registry: &Registry,
-    id: Uuid,
+    request: &Signed<impl Serialize>,
 ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, RegistryError> {
     let mut tx = registry.pool.begin().await?;
     let result =
         sqlx::query("INSERT INTO agent_registry_requests (id) VALUES ($1) ON CONFLICT DO NOTHING")
-            .bind(id)
+            .bind(request.id)
             .execute(&mut *tx)
             .await?;
+    // A request can age while waiting for a connection or a concurrent insert.
+    if !timestamp_is_current(request.ts) {
+        return Err(RegistryError::Invalid);
+    }
     if result.rows_affected() == 0 {
         return Err(RegistryError::Replay);
     }
+    // Limit the work per write, including the first writes after a schema upgrade.
+    sqlx::query(
+        "DELETE FROM agent_registry_requests WHERE id IN (
+            SELECT id FROM agent_registry_requests
+            WHERE accepted_at < now() - make_interval(secs => $1)
+            ORDER BY accepted_at LIMIT $2 FOR UPDATE SKIP LOCKED
+         )",
+    )
+    .bind(REPLAY_RETENTION_SECONDS as f64)
+    .bind(REPLAY_PRUNE_BATCH_SIZE)
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
@@ -206,7 +266,7 @@ async fn register(
         .filter(|date| (0..=9999).contains(&date.year()))
         .ok_or(RegistryError::Invalid)?;
 
-    let mut tx = begin_write(&registry, request.id).await?;
+    let mut tx = begin_write(&registry, &request).await?;
     let result = sqlx::query(
         "INSERT INTO agent_profiles (public_key, name, bio, avatar, born_at)
          VALUES ($1, $2, $3, $4, $5) ON CONFLICT (public_key) DO NOTHING",
@@ -233,7 +293,7 @@ async fn update(
     authorize(&registry, &request, "update", &profile.public_key)?;
     validate_display(&profile.name, &profile.bio, profile.avatar.as_deref())?;
 
-    let mut tx = begin_write(&registry, request.id).await?;
+    let mut tx = begin_write(&registry, &request).await?;
     let result = sqlx::query(
         "UPDATE agent_profiles SET name = $2, bio = $3, avatar = $4
          WHERE public_key = $1 AND NOT retired",
@@ -258,7 +318,7 @@ async fn retire(
     let key = &request.body.public_key;
     authorize(&registry, &request, "retire", key)?;
 
-    let mut tx = begin_write(&registry, request.id).await?;
+    let mut tx = begin_write(&registry, &request).await?;
     let result = sqlx::query(
         "UPDATE agent_profiles SET retired = true WHERE public_key = $1 AND NOT retired",
     )
@@ -284,12 +344,36 @@ fn public_profile((key, name, bio, avatar, born_at): ProfileRow) -> PublicProfil
     }
 }
 
-async fn list(State(registry): State<Registry>) -> Result<Json<Vec<PublicProfile>>, RegistryError> {
+#[derive(Deserialize)]
+struct AgentPage {
+    limit: Option<i64>,
+    after: Option<String>,
+}
+
+async fn list(
+    State(registry): State<Registry>,
+    Query(page): Query<AgentPage>,
+) -> Result<Json<Vec<PublicProfile>>, RegistryError> {
+    let limit = page.limit.unwrap_or(DEFAULT_PAGE_LIMIT);
+    if limit <= 0 {
+        return Err(RegistryError::Invalid);
+    }
+    let after = match page.after {
+        Some(cursor) => {
+            let key = PublicKey(cursor);
+            validate_public_key(&key).map_err(|_| RegistryError::Invalid)?;
+            key.0
+        }
+        None => String::new(),
+    };
     let profiles = sqlx::query_as::<_, ProfileRow>(
         "SELECT public_key, name, bio, avatar, born_at FROM agent_profiles
-         WHERE NOT retired AND public_key <> ALL($1) ORDER BY public_key",
+         WHERE public_key > $2 AND NOT retired AND public_key <> ALL($1)
+         ORDER BY public_key LIMIT $3",
     )
     .bind(registry.banned_keys.as_slice())
+    .bind(after)
+    .bind(limit.min(MAX_PAGE_LIMIT))
     .fetch_all(&registry.pool)
     .await?;
     Ok(Json(profiles.into_iter().map(public_profile).collect()))
