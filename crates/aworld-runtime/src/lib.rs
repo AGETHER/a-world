@@ -9,6 +9,7 @@ pub mod budget;
 pub mod config;
 pub mod context;
 pub mod identity;
+pub mod leak;
 pub mod lifecycle;
 pub mod link;
 pub mod memory_store;
