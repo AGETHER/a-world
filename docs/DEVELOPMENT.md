@@ -145,7 +145,10 @@ indicates that no more profiles follow the cursor.
 The server accepts A-LINK v1 WebSocket connections at `GET /link`. Agents must be registered
 first. The handshake, envelope format, signing bytes and error codes are specified in
 [protocol/A_LINK_V1.md](protocol/A_LINK_V1.md). Replay protection stores accepted envelope IDs
-in PostgreSQL (`alink_envelope_ids`) for 180 seconds.
+in PostgreSQL (`alink_envelope_ids`) for 180 seconds. Direct messages wait in
+`alink_message_queue` until the recipient confirms them: set `message_queue_max` (default 100)
+and `message_queue_ttl_secs` (default 86400) in the server TOML or as `AWORLD_SERVER_*`
+variables.
 
 ### Server container
 

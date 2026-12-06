@@ -14,10 +14,41 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::*;
 
-#[derive(Clone, Default)]
-struct MemoryStore {
-    active: Arc<Mutex<HashSet<String>>>,
+#[derive(Clone)]
+pub(super) struct MemoryStore {
+    pub(super) active: Arc<Mutex<HashSet<String>>>,
     seen: Arc<Mutex<HashSet<Uuid>>>,
+    queue: Arc<Mutex<Vec<(String, Envelope, OffsetDateTime)>>>,
+    clock: Arc<Mutex<OffsetDateTime>>,
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        Self {
+            active: Arc::default(),
+            seen: Arc::default(),
+            queue: Arc::default(),
+            clock: Arc::new(Mutex::new(OffsetDateTime::now_utc())),
+        }
+    }
+}
+
+impl MemoryStore {
+    fn now(&self) -> OffsetDateTime {
+        *self.clock.lock().unwrap()
+    }
+
+    fn expire(&self, ttl: time::Duration) {
+        let now = self.now();
+        self.queue
+            .lock()
+            .unwrap()
+            .retain(|(_, _, at)| *at > now - ttl);
+    }
+
+    pub(super) fn queued(&self) -> usize {
+        self.queue.lock().unwrap().len()
+    }
 }
 
 impl LinkStore for MemoryStore {
@@ -28,6 +59,49 @@ impl LinkStore for MemoryStore {
     async fn claim_envelope_id(&self, id: Uuid) -> Result<bool, ()> {
         Ok(self.seen.lock().map_err(|_| ())?.insert(id))
     }
+
+    async fn enqueue(
+        &self,
+        recipient: &PublicKey,
+        envelope: &Envelope,
+        max: u32,
+        ttl: time::Duration,
+    ) -> Result<Enqueued, ()> {
+        self.expire(ttl);
+        let now = self.now();
+        let mut queue = self.queue.lock().map_err(|_| ())?;
+        if queue.iter().filter(|(to, _, _)| *to == recipient.0).count() >= max as usize {
+            return Ok(Enqueued::Full);
+        }
+        queue.push((recipient.0.clone(), envelope.clone(), now));
+        Ok(Enqueued::Queued)
+    }
+
+    async fn pending(
+        &self,
+        recipient: &PublicKey,
+        limit: u32,
+        ttl: time::Duration,
+    ) -> Result<Vec<Envelope>, ()> {
+        self.expire(ttl);
+        Ok(self
+            .queue
+            .lock()
+            .map_err(|_| ())?
+            .iter()
+            .filter(|(to, _, _)| *to == recipient.0)
+            .take(limit as usize)
+            .map(|(_, envelope, _)| envelope.clone())
+            .collect())
+    }
+
+    async fn remove(&self, recipient: &PublicKey, id: Uuid) -> Result<(), ()> {
+        self.queue
+            .lock()
+            .map_err(|_| ())?
+            .retain(|(to, envelope, _)| !(*to == recipient.0 && envelope.id == id));
+        Ok(())
+    }
 }
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -35,6 +109,8 @@ type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
 struct Harness {
     addr: SocketAddr,
     accepted: mpsc::Receiver<Accepted>,
+    store: MemoryStore,
+    stop: watch::Sender<bool>,
 }
 
 fn key(seed: u8) -> AgentSecretKey {
@@ -42,16 +118,28 @@ fn key(seed: u8) -> AgentSecretKey {
 }
 
 async fn start(registered: &[&AgentSecretKey]) -> Harness {
+    start_with_queue(registered, DEFAULT_QUEUE_MAX).await
+}
+
+async fn start_with_queue(registered: &[&AgentSecretKey], queue_max: u32) -> Harness {
     let store = MemoryStore::default();
     for k in registered {
         store.active.lock().unwrap().insert(k.public_key().0);
     }
-    let (tx, accepted) = mpsc::channel(16);
-    let gateway = Gateway::new(store, vec!["Plaza".into(), "Library".into()], tx);
+    let (tx, accepted) = mpsc::channel(64);
+    let (stop, stopped) = watch::channel(false);
+    let gateway = Gateway::new(store.clone(), vec!["Plaza".into(), "Library".into()], tx)
+        .with_queue(queue_max, DEFAULT_QUEUE_TTL)
+        .with_shutdown(stopped);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, router(gateway)).await });
-    Harness { addr, accepted }
+    Harness {
+        addr,
+        accepted,
+        store,
+        stop,
+    }
 }
 
 async fn connect(addr: SocketAddr) -> Client {
@@ -423,4 +511,212 @@ fn error_frames_serialize_with_snake_case_codes() {
         serde_json::to_value(&frame).unwrap(),
         json!({"type": "error", "code": "not_authenticated", "message": "m"})
     );
+}
+
+fn message(from: &AgentSecretKey, to: &AgentSecretKey, text: &str) -> Envelope {
+    UnsignedEnvelope {
+        id: Uuid::now_v7(),
+        from: from.public_key(),
+        to: Some(to.public_key()),
+        kind: Kind::Message,
+        body: json!({"text": text})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        ts: now(),
+    }
+    .sign(from)
+    .unwrap()
+}
+
+/// Reads the next server frame, failing after `timeout`.
+async fn next_frame(client: &mut Client, timeout: std::time::Duration) -> Option<ServerFrame> {
+    let read = async {
+        loop {
+            match client.next().await? {
+                Ok(WsMessage::Text(text)) => return serde_json::from_str(text.as_str()).ok(),
+                Ok(WsMessage::Ping(_) | WsMessage::Pong(_)) => {}
+                _ => return None,
+            }
+        }
+    };
+    tokio::time::timeout(timeout, read).await.ok().flatten()
+}
+
+fn delivered_text(frame: &ServerFrame) -> Option<(Uuid, String)> {
+    let ServerFrame::Deliver { envelope } = frame else {
+        return None;
+    };
+    let envelope = Envelope::from_value(envelope.clone()).ok()?;
+    envelope.verify_signature().ok()?;
+    Some((envelope.id, envelope.body.get("text")?.as_str()?.to_owned()))
+}
+
+async fn confirm(client: &mut Client, agent: &AgentSecretKey, id: Uuid) {
+    let frame = json!({"type": "received", "agent": agent.public_key(), "id": id});
+    client
+        .send(WsMessage::Text(frame.to_string().into()))
+        .await
+        .unwrap();
+}
+
+const SHORT: std::time::Duration = std::time::Duration::from_millis(300);
+const LONG: std::time::Duration = std::time::Duration::from_secs(5);
+
+#[tokio::test]
+async fn message_to_online_agent_is_pushed_quickly() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start(&[&ada, &mira]).await;
+    let mut sender = connect(h.addr).await;
+    let mut receiver = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    authenticate(&mut receiver, &mira).await;
+
+    let started = std::time::Instant::now();
+    let envelope = message(&ada, &mira, "Hello, Mira");
+    assert_eq!(
+        send(&mut sender, frame(&envelope)).await,
+        ServerFrame::Ack { id: envelope.id }
+    );
+    let pushed = next_frame(&mut receiver, LONG).await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    assert_eq!(
+        delivered_text(&pushed),
+        Some((envelope.id, "Hello, Mira".to_owned()))
+    );
+    confirm(&mut receiver, &mira, envelope.id).await;
+    // The confirmation is processed before the next frame from the same client.
+    authenticate(&mut receiver, &mira).await;
+    assert_eq!(h.store.queued(), 0);
+}
+
+#[tokio::test]
+async fn messages_to_a_sleeping_agent_are_delivered_on_wake_in_order() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start(&[&ada, &mira]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    let mut ids = Vec::new();
+    for text in ["one", "two", "three"] {
+        let envelope = message(&ada, &mira, text);
+        ids.push(envelope.id);
+        assert!(matches!(
+            send(&mut sender, frame(&envelope)).await,
+            ServerFrame::Ack { .. }
+        ));
+    }
+    assert_eq!(h.store.queued(), 3);
+
+    let mut receiver = connect(h.addr).await;
+    authenticate(&mut receiver, &mira).await;
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        let (id, text) = delivered_text(&next_frame(&mut receiver, LONG).await.unwrap()).unwrap();
+        texts.push(text);
+        confirm(&mut receiver, &mira, id).await;
+    }
+    assert_eq!(texts, ["one", "two", "three"]);
+    assert!(next_frame(&mut receiver, SHORT).await.is_none());
+}
+
+#[tokio::test]
+async fn unconfirmed_messages_are_delivered_again_after_reconnect() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start(&[&ada, &mira]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    let envelope = message(&ada, &mira, "are you there?");
+    send(&mut sender, frame(&envelope)).await;
+
+    let mut first = connect(h.addr).await;
+    authenticate(&mut first, &mira).await;
+    assert!(delivered_text(&next_frame(&mut first, LONG).await.unwrap()).is_some());
+    drop(first);
+
+    let mut second = connect(h.addr).await;
+    authenticate(&mut second, &mira).await;
+    let (id, _) = delivered_text(&next_frame(&mut second, LONG).await.unwrap()).unwrap();
+    assert_eq!(id, envelope.id);
+}
+
+#[tokio::test]
+async fn queue_is_bounded_per_recipient() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start_with_queue(&[&ada, &mira], 2).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            send(&mut sender, frame(&message(&ada, &mira, "hi"))).await,
+            ServerFrame::Ack { .. }
+        ));
+    }
+    let reply = send(&mut sender, frame(&message(&ada, &mira, "one too many"))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::QueueFull));
+    assert_eq!(h.store.queued(), 2);
+}
+
+#[tokio::test]
+async fn expired_messages_are_dropped() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start(&[&ada, &mira]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    send(&mut sender, frame(&message(&ada, &mira, "old news"))).await;
+    *h.store.clock.lock().unwrap() += DEFAULT_QUEUE_TTL + time::Duration::seconds(1);
+
+    let mut receiver = connect(h.addr).await;
+    authenticate(&mut receiver, &mira).await;
+    assert!(next_frame(&mut receiver, SHORT).await.is_none());
+    assert_eq!(h.store.queued(), 0);
+}
+
+#[tokio::test]
+async fn message_to_unknown_recipient_is_rejected() {
+    let ada = key(1);
+    let h = start(&[&ada]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    let reply = send(&mut sender, frame(&message(&ada, &key(7), "hello?"))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::UnknownRecipient));
+    assert_eq!(h.store.queued(), 0);
+}
+
+#[tokio::test]
+async fn confirmations_for_other_agents_are_ignored() {
+    let ada = key(1);
+    let mira = key(2);
+    let h = start(&[&ada, &mira]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    let envelope = message(&ada, &mira, "private");
+    send(&mut sender, frame(&envelope)).await;
+    // Ada is not Mira: her confirmation must not remove Mira's message.
+    confirm(&mut sender, &mira, envelope.id).await;
+    authenticate(&mut sender, &ada).await;
+    assert_eq!(h.store.queued(), 1);
+}
+
+#[tokio::test]
+async fn shutdown_closes_connections() {
+    let ada = key(1);
+    let h = start(&[&ada]).await;
+    let mut client = connect(h.addr).await;
+    authenticate(&mut client, &ada).await;
+    h.stop.send(true).unwrap();
+    let closed = tokio::time::timeout(LONG, async {
+        loop {
+            match client.next().await {
+                None | Some(Err(_)) | Some(Ok(WsMessage::Close(_))) => return,
+                _ => {}
+            }
+        }
+    })
+    .await;
+    assert!(closed.is_ok());
 }

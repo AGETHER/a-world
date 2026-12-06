@@ -28,8 +28,14 @@ async fn main() -> anyhow::Result<()> {
 
     let registry = registry::Registry::connect(&config).await?;
     let (inbound, mut accepted) = tokio::sync::mpsc::channel(link::INBOUND_CAPACITY);
-    let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound);
-    // MVP-22 replaces this drain with the relay.
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let queue_ttl =
+        time::Duration::seconds(i64::try_from(config.message_queue_ttl_secs).unwrap_or(i64::MAX));
+    let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound)
+        .with_queue(config.message_queue_max, queue_ttl)
+        .with_shutdown(stopped);
+    // The realm host (MVP-27) consumes accepted actions; until then they are dropped here.
+    // Direct messages are already queued and delivered by the gateway.
     tokio::spawn(async move { while accepted.recv().await.is_some() {} });
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
@@ -40,7 +46,11 @@ async fn main() -> anyhow::Result<()> {
         listener,
         http::router(registry, config.request_timeout_ms).merge(link::router(gateway)),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Close WebSocket connections so the graceful shutdown can finish.
+        let _ = stop.send(true);
+    })
     .await
     .context("server error")?;
     tracing::info!("stopped");

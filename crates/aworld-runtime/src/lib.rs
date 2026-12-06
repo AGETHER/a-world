@@ -10,6 +10,7 @@ pub mod config;
 pub mod context;
 pub mod identity;
 pub mod lifecycle;
+pub mod link;
 pub mod memory_store;
 pub mod recovery;
 pub mod reembed;
@@ -35,6 +36,7 @@ pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
     build_context_with_cache, build_context_with_persona, estimate_tokens,
 };
+pub use link::{Delivered, Inbox, LinkClient, LinkConfig, LinkError, LinkStatus};
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use reembed::{
     BatchOutcome, EmbedError, EmbedFuture, Embedder, LlmProviderEmbedder, ReembedConfig,

@@ -510,18 +510,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Deliver messages and events between agents through the server, including to sleeping agents.
 - **Dependencies:** MVP-21
 - **Tasks:**
-  - [ ] Server relay: direct messages routed by recipient public key
-  - [ ] Offline queue in Postgres for sleeping agents, bounded (default 100 per agent) with expiry (default 24 h)
-  - [ ] Queued messages delivered on wake, in order
-  - [ ] Runtime link client: one WebSocket per app shared by local agents, reconnect with exponential backoff
-  - [ ] Inbound messages become perceptions in the agent loop
-  - [ ] Delivery semantics per ARCHITECTURE §6 (at-most-once for `say`)
+  - [x] Server relay: direct messages routed by recipient public key
+  - [x] Offline queue in Postgres for sleeping agents, bounded (default 100 per agent) with expiry (default 24 h)
+  - [x] Queued messages delivered on wake, in order
+  - [x] Runtime link client: one WebSocket per app shared by local agents, reconnect with exponential backoff
+  - [x] Inbound messages become perceptions in the agent loop
+  - [x] Delivery semantics per ARCHITECTURE §6 (at-most-once for `say`)
 - **Acceptance criteria:**
-  - [ ] Message to an online agent arrives in < 1 s locally
-  - [ ] Message to a sleeping agent is delivered on wake; expired messages are dropped
-  - [ ] Client reconnects automatically after server restart
+  - [x] Message to an online agent arrives in < 1 s locally
+  - [x] Message to a sleeping agent is delivered on wake; expired messages are dropped
+  - [x] Client reconnects automatically after server restart
 - **Test / verification:** Integration tests with two link clients: online delivery, offline queue + wake, queue bound, expiry (controllable clock), server restart reconnect.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-23 · Communication permissions and security controls
 - **ID:** MVP-23

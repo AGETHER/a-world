@@ -39,6 +39,10 @@ pub struct ServerConfig {
     pub log_format: LogFormat,
     /// Public keys excluded from the registry.
     pub banned_public_keys: Vec<aworld_core::PublicKey>,
+    /// Maximum undelivered direct messages kept per recipient (A-LINK offline queue).
+    pub message_queue_max: u32,
+    /// Lifetime of an undelivered direct message in seconds.
+    pub message_queue_ttl_secs: u64,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
     pub database_url: Redacted<String>,
@@ -53,6 +57,8 @@ impl Default for ServerConfig {
             locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
             log_format: LogFormat::default(),
             banned_public_keys: Vec::new(),
+            message_queue_max: 100,
+            message_queue_ttl_secs: 24 * 60 * 60,
             database_url: Redacted::default(),
         }
     }
@@ -129,6 +135,18 @@ impl ServerConfig {
                 return Err(ValidationError::new(field, "duplicate location name"));
             }
         }
+        if self.message_queue_max == 0 {
+            return Err(ValidationError::new(
+                "message_queue_max",
+                "must be greater than 0",
+            ));
+        }
+        if !(60..=30 * 24 * 60 * 60).contains(&self.message_queue_ttl_secs) {
+            return Err(ValidationError::new(
+                "message_queue_ttl_secs",
+                "must be between 60 and 2592000 (30 days)",
+            ));
+        }
         for (i, key) in self.banned_public_keys.iter().enumerate() {
             aworld_core::crypto::validate_public_key(key).map_err(|err| {
                 ValidationError::new(format!("banned_public_keys[{i}]"), err.to_string())
@@ -200,6 +218,30 @@ mod tests {
                 config.locations,
                 ["Harbor", "Tower"],
                 "file wins over default"
+            );
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn message_queue_defaults_and_bounds() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(config.message_queue_max, 100);
+            assert_eq!(config.message_queue_ttl_secs, 86_400);
+            jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_MAX", "0");
+            let msg = load_err(None);
+            assert!(msg.contains("message_queue_max"), "{msg}");
+            jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_MAX", "5");
+            jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_TTL_SECS", "59");
+            let msg = load_err(None);
+            assert!(msg.contains("message_queue_ttl_secs"), "{msg}");
+            jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_TTL_SECS", "3600");
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(
+                (config.message_queue_max, config.message_queue_ttl_secs),
+                (5, 3600)
             );
             Ok(())
         });

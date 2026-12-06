@@ -32,6 +32,8 @@ figment = { workspace = true, features = ["test"] }
 tower = { workspace = true, features = ["util"] }
 tokio-tungstenite = { workspace = true }
 futures-util = { workspace = true }
+# End-to-end tests drive the real runtime link client against the gateway (test-only).
+aworld-runtime = { workspace = true }
 
 [lints]
 workspace = true
