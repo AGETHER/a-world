@@ -139,6 +139,14 @@ pub enum IdentityError {
     /// Keychain failure.
     #[error(transparent)]
     Keychain(#[from] KeychainError),
+    /// Storing a new key failed and the attempt to clear the entry also failed.
+    #[error("cannot store new key: {write}; keychain cleanup also failed: {cleanup}")]
+    WriteCleanup {
+        /// Failed write.
+        write: KeychainError,
+        /// Failed cleanup.
+        cleanup: KeychainError,
+    },
     /// The OS random number generator failed.
     #[error("cannot generate a key: {0}")]
     Random(String),
@@ -170,7 +178,12 @@ pub fn create_identity(
     let mut bytes = key.to_bytes();
     let stored = store.set(&account, &bytes);
     bytes.fill(0);
-    stored?;
+    if let Err(write) = stored {
+        return match store.delete(&account) {
+            Ok(_) => Err(write.into()),
+            Err(cleanup) => Err(IdentityError::WriteCleanup { write, cleanup }),
+        };
+    }
     Ok(key.public_key())
 }
 

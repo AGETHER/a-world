@@ -74,6 +74,8 @@ pub struct RuntimeConfig {
     pub realm_url: String,
     /// Run agents in the local offline sandbox instead of the shared server.
     pub sandbox: bool,
+    /// Maximum number of local agents with a soul, including retired agents.
+    pub max_agents: u32,
     /// Default budgets for new agents.
     pub budgets: Budgets,
 }
@@ -84,6 +86,7 @@ impl Default for RuntimeConfig {
             data_dir: PathBuf::from("aworld-data"),
             realm_url: "ws://127.0.0.1:8080/ws".to_owned(),
             sandbox: false,
+            max_agents: 3,
             budgets: Budgets::default(),
         }
     }
@@ -135,6 +138,9 @@ impl RuntimeConfig {
                 "must start with ws:// or wss://",
             ));
         }
+        if self.max_agents == 0 {
+            return Err(ValidationError::new("max_agents", "must be greater than 0"));
+        }
         self.budgets.validate()
     }
 }
@@ -185,11 +191,13 @@ mod tests {
                 "sandbox = true\nrealm_url = \"wss://realm.example\"\n[budgets]\ncalls_per_hour = 60\n",
             )?;
             jail.set_env("AWORLD_RUNTIME_REALM_URL", "ws://localhost:9000/ws");
+            jail.set_env("AWORLD_RUNTIME_MAX_AGENTS", "2");
             jail.set_env("AWORLD_RUNTIME_BUDGETS__CALLS_PER_HOUR", "30");
 
             let config =
                 RuntimeConfig::load(Some(Path::new("runtime.toml"))).map_err(|e| e.to_string())?;
             assert!(config.sandbox, "file value wins over default");
+            assert_eq!(config.max_agents, 2);
             assert_eq!(
                 config.realm_url, "ws://localhost:9000/ws",
                 "env wins over file"

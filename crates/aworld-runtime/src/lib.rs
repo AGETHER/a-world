@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod identity;
+pub mod lifecycle;
 pub mod store;
 pub mod telemetry;
 
