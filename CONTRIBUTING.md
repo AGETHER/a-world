@@ -16,7 +16,7 @@ From Phase 2 on, nobody pushes to `main` directly; all changes go through PRs.
 **Team members** (write access via the `agether` organization)
 
 1. Pick or open an issue. Assign yourself.
-2. Branch from `main`: `mvp-17-agent-loop` (task ID + short slug).
+2. Branch from `main`: `mvp-17-agent-loop` (task ID + short slug); web viewer tasks use `world-5-map-view`.
 3. Keep PRs small — one task, ideally under ~400 changed lines.
 4. Open a PR that links the issue and includes the report from [AGENTS.md §6](AGENTS.md#6-reporting) (what changed, how verified, what was not verified).
 5. At least one approving review. CI must be green. Squash-merge by a maintainer.
