@@ -1,8 +1,10 @@
-//! HTTP routes. Networking for the realm and A-LINK arrives in MVP-20/21.
+//! HTTP routes for health checks and the agent registry.
 
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
+
+use crate::registry::{self, Registry};
 
 /// Body of `GET /health`.
 #[derive(Debug, Serialize)]
@@ -14,7 +16,11 @@ pub struct Health {
 }
 
 /// Builds the HTTP router.
-pub fn router() -> Router {
+pub fn router(registry: Registry) -> Router {
+    health_router().merge(registry::router(registry))
+}
+
+pub(crate) fn health_router() -> Router {
     Router::new().route("/health", get(health))
 }
 
@@ -32,11 +38,11 @@ mod tests {
     use axum::http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    use super::router;
+    use super::health_router;
 
     #[tokio::test]
     async fn health_returns_status_and_version() {
-        let response = router()
+        let response = health_router()
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
             .await
             .unwrap();
@@ -51,7 +57,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_route_is_404() {
-        let response = router()
+        let response = health_router()
             .oneshot(Request::get("/nope").body(Body::empty()).unwrap())
             .await
             .unwrap();

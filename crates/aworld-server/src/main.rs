@@ -2,13 +2,14 @@
 //!
 //! Responsibility (ARCHITECTURE §1/§2): hosts the shared realm, the WebSocket gateway and the
 //! A-LINK relay. It never runs an LLM and never stores private agent memories (ROADMAP D1).
-//! Today it serves `GET /health`; realm and A-LINK networking start in MVP-20.
+//! Serves health checks and public agent profiles.
 //!
 //! Usage: `aworld-server [CONFIG.toml]`. Settings can also come from `AWORLD_SERVER_*`
 //! environment variables; `DATABASE_URL` is required. Log level: `RUST_LOG`.
 
 mod config;
 mod http;
+mod registry;
 mod telemetry;
 
 use std::path::PathBuf;
@@ -24,12 +25,13 @@ async fn main() -> anyhow::Result<()> {
     telemetry::init(config.log_format)?;
     telemetry::log_startup(&config);
 
+    let registry = registry::Registry::connect(&config).await?;
     let listener = tokio::net::TcpListener::bind(config.bind_addr)
         .await
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
 
-    axum::serve(listener, http::router())
+    axum::serve(listener, http::router(registry))
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("server error")?;
@@ -94,7 +96,7 @@ mod tests {
             ..ServerConfig::default()
         };
         crate::telemetry::log_startup(&config);
-        let _ = crate::http::router()
+        let _ = crate::http::health_router()
             .oneshot(Request::get("/health").body(Body::empty()).unwrap())
             .await
             .unwrap();

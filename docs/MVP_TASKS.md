@@ -475,7 +475,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [ ] Only public-profile fields are accepted and stored
   - [ ] Banned keys cannot register or update
 - **Test / verification:** Integration tests against Postgres from docker compose (CI service container): register, update, retire, bad signature, ban.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-21 · Agent-to-agent communication protocol
 - **ID:** MVP-21

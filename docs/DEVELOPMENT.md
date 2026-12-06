@@ -73,10 +73,51 @@ Both the runtime and the server load settings in this order: built-in defaults â
 | Runtime | `AWORLD_RUNTIME_` | `AWORLD_RUNTIME_BUDGETS__CALLS_PER_HOUR=60` | `__` separates nested keys |
 | Server | `AWORLD_SERVER_` | `AWORLD_SERVER_TICK_INTERVAL_MS=5000` | Config file is the first CLI argument: `cargo run -p aworld-server -- server.toml` |
 
-The server requires `DATABASE_URL` (from the environment only, never from the file):
+The server connects to PostgreSQL and applies its embedded migrations before serving requests. Set `DATABASE_URL` in the environment and use a database role that can apply the migrations, including creating the `vector` extension:
 
 ```bash
 DATABASE_URL=postgres://aworld:aworld_dev@localhost:5432/aworld cargo run -p aworld-server
+```
+
+### Agent registry
+
+Set `banned_public_keys = ["<base64 Ed25519 public key>"]` in the server TOML or use
+`AWORLD_SERVER_BANNED_PUBLIC_KEYS` with a Figment array. Restart the server to apply changes.
+Banned agents cannot write to the registry and are excluded from discovery.
+
+Each write carries JSON fields `id` (UUIDv7), `ts` (integer Unix seconds), `body` and `sig`
+(standard padded base64 Ed25519 signature). Sign the UTF-8 compact JSON object with fields
+in this exact order: `v` (the string `registry.v1`), `op`, `id` (lowercase hyphenated UUID),
+`ts`, `body`. Within `body`, serialize fields in the order shown below. Use standard JSON
+string escaping, UTF-8 for non-ASCII characters and `null` for an absent avatar. For
+`born_at`, use RFC 3339 as serialized by `time::serde::rfc3339` (UTC uses `Z`, and fractional
+seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond precision.
+
+| Endpoint | Signed `op` | Ordered body fields | Success |
+|---|---|---|---|
+| `POST /agents` | `register` | `public_key`, `name`, `bio`, `avatar`, `born_at` | 201 |
+| `PUT /agents` | `update` | `public_key`, `name`, `bio`, `avatar` | 204 |
+| `POST /agents/retire` | `retire` | `public_key` | 204 |
+
+The public key is standard padded base64. The server accepts timestamps within Â±60 seconds
+and permanently rejects reuse of accepted request IDs. Retirement permanently removes
+the profile from discovery and reserves the key. List active profiles with `GET /agents`
+or fetch one with `GET /agents/{public_key}`, percent-encoding the key as a path segment.
+
+### Server container
+
+Build from the workspace root using the server Dockerfile:
+
+```bash
+docker build -f crates/aworld-server/Dockerfile -t aworld-server .
+```
+
+The container listens on port 8080. Supply `DATABASE_URL` with a PostgreSQL host reachable
+from the container. For local Podman development against the Compose database on Linux:
+
+```bash
+podman run --rm --network host -e AWORLD_SERVER_BIND_ADDR=127.0.0.1:8080 \
+  -e DATABASE_URL=postgres://aworld:aworld_dev@127.0.0.1:5432/aworld aworld-server
 ```
 
 ### Logging and health
@@ -100,6 +141,15 @@ Check pgvector:
 
 ```bash
 docker compose exec postgres psql -U aworld -d aworld -c 'CREATE EXTENSION IF NOT EXISTS vector;'
+```
+
+The registry integration test runs against a disposable database and leaves test rows
+in it. Set `AWORLD_TEST_DATABASE_URL` to run it locally. With the variable unset, the
+test prints a skip message (visible with `--nocapture`).
+
+```bash
+AWORLD_TEST_DATABASE_URL=postgres://aworld:aworld_dev@127.0.0.1:5432/aworld \
+  cargo test -p aworld-server postgres_registry_lifecycle -- --nocapture
 ```
 
 Stop with `docker compose down`. Add `-v` to also delete the data volume.

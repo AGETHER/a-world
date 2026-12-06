@@ -35,6 +35,8 @@ pub struct ServerConfig {
     pub locations: Vec<String>,
     /// Log output format (`text` or `json`). The level comes from `RUST_LOG`.
     pub log_format: LogFormat,
+    /// Public keys excluded from the registry.
+    pub banned_public_keys: Vec<aworld_core::PublicKey>,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
     pub database_url: Redacted<String>,
@@ -47,6 +49,7 @@ impl Default for ServerConfig {
             tick_interval_ms: 10_000,
             locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
             log_format: LogFormat::default(),
+            banned_public_keys: Vec::new(),
             database_url: Redacted::default(),
         }
     }
@@ -116,6 +119,11 @@ impl ServerConfig {
             if !seen.insert(trimmed.to_lowercase()) {
                 return Err(ValidationError::new(field, "duplicate location name"));
             }
+        }
+        for (i, key) in self.banned_public_keys.iter().enumerate() {
+            aworld_core::crypto::validate_public_key(key).map_err(|err| {
+                ValidationError::new(format!("banned_public_keys[{i}]"), err.to_string())
+            })?;
         }
         let url = self.database_url.expose();
         if url.is_empty() {
@@ -265,6 +273,24 @@ mod tests {
             jail.set_env("AWORLD_SERVER_LOG_FORMAT", "json");
             let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
             assert_eq!(config.log_format, aworld_core::LogFormat::Json);
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn ban_list_from_environment_validates_public_keys() {
+        Jail::expect_with(|jail| {
+            jail.set_env("DATABASE_URL", DB);
+            let key = aworld_core::crypto::AgentSecretKey::from_bytes(&[3; 32]).public_key();
+            jail.set_env(
+                "AWORLD_SERVER_BANNED_PUBLIC_KEYS",
+                format!(r#"["{}"]"#, key.0),
+            );
+            let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
+            assert_eq!(config.banned_public_keys, [key]);
+
+            jail.set_env("AWORLD_SERVER_BANNED_PUBLIC_KEYS", r#"["invalid"]"#);
+            assert!(load_err(None).contains("banned_public_keys[0]"));
             Ok(())
         });
     }
