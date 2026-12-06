@@ -550,3 +550,82 @@ async fn postgres_link_store() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn postgres_event_log_persists_queries_and_prunes() {
+    use crate::events::{EventKind, EventLog, EventQuery, LogEvent};
+
+    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
+        eprintln!("Skipping PostgreSQL event log test: AWORLD_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let _serial = POSTGRES_TEST_LOCK.lock().await;
+    let config = ServerConfig {
+        database_url: Redacted::new(url),
+        ..ServerConfig::default()
+    };
+    // A location name unique to this run keeps earlier rows out of the results.
+    let place = format!("L{}", &Uuid::now_v7().simple().to_string()[20..]);
+    let now = OffsetDateTime::now_utc();
+    let event = |kind, location: Option<&str>, from: Option<&str>, minutes_ago: i64| LogEvent {
+        kind,
+        agent: PublicKey("agent".into()),
+        location: location.map(str::to_owned),
+        from_location: from.map(str::to_owned),
+        recipient: None,
+        text: (kind == EventKind::Said).then(|| "hi".to_owned()),
+        at: now - time::Duration::minutes(minutes_ago),
+    };
+    {
+        let registry = Registry::connect(&config).await.unwrap();
+        registry
+            .append(&event(EventKind::Arrived, Some(&place), None, 50))
+            .await
+            .unwrap();
+        registry
+            .append(&event(EventKind::Said, Some(&place), None, 40))
+            .await
+            .unwrap();
+        registry
+            .append(&event(
+                EventKind::Moved,
+                Some("Elsewhere"),
+                Some(&place),
+                30,
+            ))
+            .await
+            .unwrap();
+        registry
+            .append(&event(EventKind::Said, Some(&place), None, 60 * 24 * 40))
+            .await
+            .unwrap();
+        registry.pool.close().await;
+    }
+
+    // A new connection pool stands in for a server restart.
+    let registry = Registry::connect(&config).await.unwrap();
+    let query = |since: Option<OffsetDateTime>, after: i64, limit: u32| EventQuery {
+        location: Some(place.clone()),
+        since,
+        until: None,
+        after,
+        limit,
+    };
+    let all = registry.query(&query(None, 0, 10)).await.unwrap();
+    assert_eq!(all.len(), 4);
+    assert!(all.windows(2).all(|w| w[0].seq < w[1].seq));
+    let recent = registry
+        .query(&query(Some(now - time::Duration::hours(1)), 0, 10))
+        .await
+        .unwrap();
+    let kinds: Vec<_> = recent.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        [EventKind::Arrived, EventKind::Said, EventKind::Moved]
+    );
+    let page = registry.query(&query(None, all[1].seq, 1)).await.unwrap();
+    assert_eq!(page[0].seq, all[2].seq);
+
+    assert!(registry.prune(time::Duration::days(30)).await.unwrap() >= 1);
+    assert_eq!(registry.query(&query(None, 0, 10)).await.unwrap().len(), 3);
+}

@@ -47,6 +47,8 @@ pub struct ServerConfig {
     pub rate_limit_agent_per_minute: u32,
     /// A-LINK frames one connection may send per minute.
     pub rate_limit_connection_per_minute: u32,
+    /// Days public realm events are kept in the event log.
+    pub event_retention_days: u32,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
     pub database_url: Redacted<String>,
@@ -65,6 +67,7 @@ impl Default for ServerConfig {
             message_queue_ttl_secs: 24 * 60 * 60,
             rate_limit_agent_per_minute: 30,
             rate_limit_connection_per_minute: 120,
+            event_retention_days: crate::events::DEFAULT_RETENTION_DAYS,
             database_url: Redacted::default(),
         }
     }
@@ -158,6 +161,7 @@ impl ServerConfig {
                 "rate_limit_agent_per_minute",
                 self.rate_limit_agent_per_minute,
             ),
+            ("event_retention_days", self.event_retention_days),
             (
                 "rate_limit_connection_per_minute",
                 self.rate_limit_connection_per_minute,
@@ -252,6 +256,7 @@ mod tests {
             assert_eq!(config.message_queue_ttl_secs, 86_400);
             assert_eq!(config.rate_limit_agent_per_minute, 30);
             assert_eq!(config.rate_limit_connection_per_minute, 120);
+            assert_eq!(config.event_retention_days, 30);
             jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_MAX", "0");
             let msg = load_err(None);
             assert!(msg.contains("message_queue_max"), "{msg}");

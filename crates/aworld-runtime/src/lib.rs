@@ -13,6 +13,7 @@ pub mod leak;
 pub mod lifecycle;
 pub mod link;
 pub mod memory_store;
+pub mod message_history;
 pub mod recovery;
 pub mod reembed;
 pub mod retrieval;
@@ -39,6 +40,9 @@ pub use context::{
 };
 pub use link::{Delivered, Inbox, LinkClient, LinkConfig, LinkError, LinkStatus, check_outgoing};
 pub use memory_store::{MemoryStore, MemoryStoreError};
+pub use message_history::{
+    DEFAULT_MESSAGE_RETENTION_DAYS, Direction, HistoryEntry, MessageHistory, MessageKind,
+};
 pub use reembed::{
     BatchOutcome, EmbedError, EmbedFuture, Embedder, LlmProviderEmbedder, ReembedConfig,
     ReembedError, ReembedHandle, ReembedJob, ReembedProgress,

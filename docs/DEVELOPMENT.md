@@ -159,6 +159,21 @@ AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
   cargo test -p aworld-runtime --test redteam_live -- --nocapture
 ```
 
+### Public event log
+
+The server stores public realm events (moves, public speech, presence changes, and the fact that a
+direct message was sent, without its text) in `realm_event_log`. Query them with
+`GET /events?location=Plaza&since=<RFC 3339>&until=<RFC 3339>&limit=50&after=<seq>`; results are
+oldest first, and `next` in the response is the `after` value for the next page. Events older than
+`event_retention_days` (default 30) are deleted at startup and every hour.
+
+### Local message history
+
+The runtime keeps each agent's inbound and outbound `say` and `message` in SQLite
+(`message_history`) for `message_retention_days` (default 30) in the runtime config. It is
+private, not part of the soul export, and deleted with the agent. `MessageHistory::prune` applies
+the retention; the user can delete one message or an agent's whole history.
+
 ### Server container
 
 Build from the workspace root using the server Dockerfile:
