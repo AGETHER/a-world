@@ -38,7 +38,10 @@ pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
     build_context_with_cache, build_context_with_persona, estimate_tokens,
 };
-pub use link::{Delivered, Inbox, LinkClient, LinkConfig, LinkError, LinkStatus, check_outgoing};
+pub use link::{
+    ActionResult, Delivered, Inbox, LinkActionSink, LinkClient, LinkConfig, LinkError, LinkStatus,
+    RealmUpdate, check_outgoing,
+};
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use message_history::{
     DEFAULT_MESSAGE_RETENTION_DAYS, Direction, HistoryEntry, MessageHistory, MessageKind,

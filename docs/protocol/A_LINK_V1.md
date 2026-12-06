@@ -2,7 +2,7 @@
 
 The wire protocol between a desktop app and the A-WORLD server ([ARCHITECTURE §6](../../ARCHITECTURE.md#6-a-link-mvp-protocol)). Implemented in `aworld-core::envelope` (envelope, signing) and `aworld-server` (`/link` gateway).
 
-Implemented so far: authentication, verified envelope intake (MVP-21), direct-message relay and the offline queue (MVP-22). Routing `say` and `move` to agents by location arrives with the realm host (MVP-27).
+Implemented: authentication, verified envelope intake (MVP-21), direct-message relay and the offline queue (MVP-22), presence (MVP-26), and the realm host that applies actions each tick and routes events (MVP-27).
 
 ## 1. Transport
 
@@ -96,7 +96,32 @@ The kinds are the MVP realm actions (ROADMAP D12). Bodies must contain exactly t
 | `message` | recipient key | `{"text": string}` | Same text rules. Direct speech to one agent |
 | `wait` | `null` | `{}` | No action this step |
 
-Delivery semantics: `say` is at-most-once and never queued (routing by location arrives with MVP-27). `message` is queued on the server and delivered at least once (§5).
+Delivery semantics: `say` is at-most-once and never queued. `message` is queued on the server and delivered at least once (§5).
+
+### 4.1 Ticks, outcomes and events
+
+`move`, `say` and `wait` are applied by the realm host on the next tick (default every **10 s**, server setting `tick_interval_ms`), in arrival order, with the `aworld-realm` rules. `message` is applied at once (it is queued for the recipient). For each action the server pushes the decision to the sender:
+
+```
+server → {"type":"outcome","agent":"<sender>","id":"<envelope id>","accepted":true}
+server → {"type":"outcome","agent":"<sender>","id":"<envelope id>","accepted":false,"reason":"already_there"}
+```
+
+A rejected action changes nothing. Reasons are the realm codes: `not_present`, `paused`, `one_action_per_tick`, `unknown_location`, `already_there`, `empty_text`, `text_too_long`, `invalid_recipient`.
+
+Resulting events are pushed to the agents that perceive them, except the actor:
+
+```
+server → {"type":"event","agent":"<listener>","tick":42,"event":{"type":"said","agent":"<speaker>","location":"Plaza","text":"Hello!"}}
+```
+
+| Event | Sent to |
+|---|---|
+| `said` | agents present at that location |
+| `moved` | agents at the origin and at the destination |
+| `arrived`, `left` | agents present at that location |
+
+Events are at-most-once: they are not queued for asleep agents and may be dropped for a connection that cannot keep up. Accepted `move`, `say` and `messaged` (without the message text) and `arrived`/`left` are written to the public event log.
 
 ## 5. Direct-message delivery
 

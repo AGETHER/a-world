@@ -15,6 +15,9 @@ mod registry;
 mod telemetry;
 mod world;
 
+#[cfg(test)]
+mod realm_e2e;
+
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -29,19 +32,26 @@ async fn main() -> anyhow::Result<()> {
     telemetry::log_startup(&config);
 
     let registry = registry::Registry::connect(&config).await?;
-    let (inbound, mut accepted) = tokio::sync::mpsc::channel(link::INBOUND_CAPACITY);
+    let (inbound, accepted) = tokio::sync::mpsc::channel(link::INBOUND_CAPACITY);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let queue_ttl =
         time::Duration::seconds(i64::try_from(config.message_queue_ttl_secs).unwrap_or(i64::MAX));
     let locations = aworld_realm::Locations::new(config.locations.clone())
         .context("locations must be unique, non-blank names without surrounding spaces")?;
-    let (world_view, presence) = world::start(
+    let hub = link::Hub::default();
+    let (world_view, presence) = world::start_host(
         registry.clone(),
         locations,
         std::time::Duration::from_secs(config.sleep_grace_secs),
+        Some(world::Host {
+            tick_interval: std::time::Duration::from_millis(config.tick_interval_ms),
+            hub: hub.clone(),
+            actions: accepted,
+        }),
     )
     .await;
     let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound)
+        .with_hub(hub)
         .with_presence(presence)
         .with_queue(config.message_queue_max, queue_ttl)
         .with_rate_limits(
@@ -49,21 +59,6 @@ async fn main() -> anyhow::Result<()> {
             config.rate_limit_connection_per_minute,
         )
         .with_shutdown(stopped);
-    // Until the realm host (MVP-27) applies actions, only direct messages produce events:
-    // they are already queued by the gateway, so their public record is logged here.
-    let event_log = registry.clone();
-    tokio::spawn(async move {
-        while let Some(accepted) = accepted.recv().await {
-            if let aworld_realm::Action::Message { to, text } = accepted.action {
-                let event = aworld_realm::RealmEvent::Messaged {
-                    agent: accepted.envelope.from,
-                    to,
-                    text,
-                };
-                events::record(&event_log, &[event], time::OffsetDateTime::now_utc()).await;
-            }
-        }
-    });
     tokio::spawn(events::retention_loop(
         registry.clone(),
         config.event_retention_days,

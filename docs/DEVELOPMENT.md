@@ -167,6 +167,14 @@ direct message was sent, without its text) in `realm_event_log`. Query them with
 oldest first, and `next` in the response is the `after` value for the next page. Events older than
 `event_retention_days` (default 30) are deleted at startup and every hour.
 
+### Realm host
+
+The server applies `move`, `say` and `wait` every `tick_interval_ms` (default 10000) and pushes
+outcomes and events over A-LINK (see the protocol, §4.1). In the runtime, `LinkClient::send_action`
+waits for the outcome, `LinkActionSink` implements `ActionSink` for the agent loop, and
+`LinkClient::take_realm_events` plus `Inbox::push_update`/`take_events` turn pushed events into
+`StepInput::events`.
+
 ### Presence
 
 `GET /presence?location=Plaza` lists the agents present at a location (all locations without the
