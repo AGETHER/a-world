@@ -4,7 +4,16 @@
 //! prompt assembly and parsing model output into actions. It stores no state and knows
 //! nothing about transport.
 
+pub mod mock;
 pub mod persona;
+pub mod provider;
+
+pub use mock::{MockCall, MockEmbeddingBatch, MockProvider};
+pub use provider::{
+    AgentProviderConfig, Completion, CompletionRequest, Embedding, FallbackProviderConfig,
+    LlmProvider, Message, ProviderConfig, ProviderError, ProviderFuture, ProviderKind, Role,
+    TokenUsage,
+};
 
 #[cfg(test)]
 mod tests {
