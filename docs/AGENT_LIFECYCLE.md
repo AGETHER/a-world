@@ -73,16 +73,41 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 { "thought": "Mira is here; I want to ask about maps.", "action": { "type": "say", "text": "Hi Mira! Found any new maps?" } }
 ```
 
+Goal progress notes are sent as untrusted data because they can contain earlier
+model output.
+
 Invalid output → one retry with the validation error appended, subject to the remaining
 step output budget and context limit → fallback `wait` if the model still produces
 invalid output or the retry would exceed those token limits.
 
-For step persistence, keep inference and network calls outside the database write
-transaction. After computing the local updates, put the step's soul, goals, memories
-and lifecycle writes in one `Store::begin_step` transaction. Publish in-memory
-changes only after commit. On restart, SQLite rolls back uncommitted writes and
-the runtime loads the last committed values. The transaction marks the in-progress
-write phase. This does not roll back an action already accepted by the realm.
+For step persistence, keep inference and network calls outside database write
+transactions. A step that sends an action uses two:
+
+1. **Intent**, right before dispatch. Re-read the lifecycle state. If the agent is
+   still Awake, commit the step trace with result `dispatch_pending`, plus step usage
+   and memory access times. Otherwise commit the trace with result `aborted` and the
+   state found, and send nothing. An aborted step writes no episode, relationship or
+   soul changes. A state change after this commit cannot recall the action.
+2. **Result**, after dispatch. Finalize the trace and write the soul, goals, memories
+   and any lifecycle change together.
+
+The result transaction reads the soul again under the write lock and changes only
+loop-owned fields: drive events are applied as deltas, and a goal's progress note is
+written only if that goal was not edited during the step. Concurrent owner edits are
+kept. If the user pauses or puts the agent to sleep during dispatch, the executed
+action is still recorded. For an agent retired during dispatch, only the trace is
+finalized.
+
+Publish in-memory changes only after commit. On restart, SQLite rolls back
+uncommitted writes and the runtime loads the last committed values. This does not
+roll back an action already accepted by the realm. A crash, cancelled step or failed
+result write after the intent leaves the trace as `dispatch_pending`, meaning the
+outcome is unknown. Startup recovery keeps that row unchanged and never sends the
+action again; its episode and soul updates are not reconstructed.
+
+A step stopped by the call budget or an embedding dimension mismatch sends nothing.
+It commits its trace and the pause together, or an `aborted` trace if the agent had
+already left Awake.
 
 **Trace:** each step writes `{step_id, tick, perception, recalled_ids, prompt_hash, raw_output, action, result, tokens, latency_ms, provider}`. Full prompts are kept for the last 200 steps per agent (configurable) for the inspector; older rows retain `prompt_hash` with the prompt text pruned.
 
@@ -94,6 +119,11 @@ write phase. This does not roll back an action already accepted by the realm.
 | Relationship update | After a conversation ends (no exchange for 3 ticks) | Update summary + sentiment for that agent |
 | Drive update | Every tick | Adjust social / curiosity / rest |
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
+
+Reflection selects recent episodes that fit after prompt escaping. A malformed
+reflection reply records its provider, last-attempt time and token usage in a
+trace. A new attempt is eligible after the configured reflection interval
+(default 24 hours), including after restart.
 
 Chat completion attempts share a per-agent counter for each UTC clock hour. The
 runtime commits a slot to SQLite before each think, retry, fallback, recovery probe, or reflection request.
@@ -107,7 +137,10 @@ pause was for an exhausted budget in an earlier UTC hour. User pauses require us
 action.
 
 The MVP-11 context builder budgets prompt content (8,000 estimated tokens by
-default). The runtime also checks the assembled prompt, including on a retry.
+default). The runtime measures the final think prompt after JSON escaping,
+including on a retry. It drops lowest-scored memories first, then relationships,
+then trims incoming text. At most 64 incoming lines of 1,000 characters each enter
+prompt fitting. Only memories sent to a chat provider have their access times updated.
 The output limit (2,000 tokens by default) is sent as `max_tokens`, with corrective
 retries limited to the remaining output tokens for the step.
 
@@ -125,13 +158,15 @@ exclude reflection tokens. Chat cost estimates use only the configured
 |---|---|
 | Timeout, rate limit, or unavailable | At most three attempts. Wait 2 s after the first failure and 4 s after the second. After the third failure, wait 8 s before switching to an approved chat fallback or pausing. |
 | Authentication, model not found, invalid provider response, or unsupported operation | Skip retries. Switch to an approved chat fallback or pause immediately with the error class. |
+| Recall embedding dimension differs from stored embeddings for the same model | Record both dimensions in a failure trace and pause with reason `embedding_dimension_mismatch`. Resume after restoring compatible embeddings or re-embedding memories. |
 | Server unreachable | Reconnect with backoff; after 60 s → Asleep; continue in sandbox only if user chooses |
 | Action rejected by realm | Record as episode ("I couldn't…"), continue |
 | Corrupt soul / DB error | Stop the affected agent and surface the typed error. A database-wide error stops startup. Preserve the data. |
 | Missing, corrupt or mismatched signing key | Keep the affected agent stopped and surface the typed error. Preserve the soul, memories and last committed lifecycle state. |
 
 When recall, chat, or episode embedding ends in a provider failure, dispatch
-`wait` and commit the failure trace and lifecycle pause together. Earlier
+`wait` under the intent rule in §2, then commit the failure result and lifecycle
+pause together. Earlier
 successful calls still count toward usage. Episode embedding uses perception and
 the intended action before dispatch so an embedding failure can still select
 `wait`. Successful steps store the actual dispatch result in the episode.

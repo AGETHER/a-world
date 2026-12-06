@@ -1,8 +1,8 @@
 //! Per-step execution traces and prompt retention (docs/AGENT_LIFECYCLE.md §2, MVP-17).
 //!
-//! Every agent step writes a [`StepTrace`] record inside the step's `Store::begin_step`
-//! transaction. Full prompt text is kept only for the last `max_prompt_history` steps per agent
-//! (default [`DEFAULT_MAX_PROMPT_HISTORY`] = 200); older rows keep their SHA-256 `prompt_hash`
+//! Steps that dispatch an action commit a [`StepTrace`] intent before dispatch and
+//! finalize its result afterwards. Full prompt text is kept only for the last
+//! `max_prompt_history` steps per agent (default [`DEFAULT_MAX_PROMPT_HISTORY`] = 200); older rows keep their SHA-256 `prompt_hash`
 //! while their `prompt` column is cleared to `NULL` (and zeroed on disk under SQLite's
 //! `PRAGMA secure_delete = ON`).
 
@@ -30,6 +30,16 @@ pub const DEFAULT_MAX_PROMPT_HISTORY: usize = 200;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum StepResult {
+    /// Intent committed before dispatch; the outcome is not recorded. A row left in this state
+    /// (crash, cancelled step or failed final write) means the action may or may not have
+    /// reached the realm. Startup recovery keeps it and never dispatches it again.
+    DispatchPending,
+    /// The agent left `Awake` while the step was running, so the step stopped without
+    /// dispatching. [`StepTrace::action`] holds the action that was withheld.
+    Aborted {
+        /// Lifecycle state found right before dispatch or before recording the stop.
+        state: String,
+    },
     /// Skip rule fired: nothing new was perceived and no goal was due (0 LLM / embed calls).
     Skipped,
     /// Action was accepted by the [`crate::ActionSink`] / realm.
@@ -49,6 +59,15 @@ pub enum StepResult {
         /// Present if dispatching the fallback `wait` was also rejected by the sink.
         sink_rejected: Option<String>,
     },
+    /// The embedding provider returned a dimension incompatible with stored memories.
+    EmbeddingDimensionMismatch {
+        /// Expected dimension from the stored embeddings.
+        expected: usize,
+        /// Dimension returned by the provider.
+        found: usize,
+    },
+    /// A reflection completion returned an invalid response body.
+    ReflectionParseFailed,
     /// A chat or embedding provider call failed; the loop fell back to [`Action::Wait`].
     ProviderError {
         /// Typed provider error class (static, secret-free).
@@ -87,6 +106,8 @@ impl StepResult {
             self,
             Self::Rejected { .. }
                 | Self::InvalidOutputFallback { .. }
+                | Self::EmbeddingDimensionMismatch { .. }
+                | Self::ReflectionParseFailed
                 | Self::ProviderError { .. }
                 | Self::FallbackProviderError { .. }
                 | Self::ContextBudgetExceeded { .. }
@@ -185,6 +206,77 @@ pub enum TraceStoreError {
     },
 }
 
+/// Removes trace copies of a user-deleted memory while preserving the step and its usage.
+pub(crate) async fn redact_memory_on(
+    tx: &mut Transaction<'_, Sqlite>,
+    agent_id: &str,
+    memory_id: &str,
+    content: &str,
+) -> Result<(), sqlx::Error> {
+    const MARKER: &str = "[memory deleted]";
+    const REDACTED_PERCEPTION: &str = r#"{"redacted":"memory deleted"}"#;
+
+    sqlx::query(
+        "UPDATE step_traces
+         SET recalled_ids = (
+                 SELECT json_group_array(value) FROM json_each(recalled_ids) WHERE value != ?2
+             ),
+             perception = ?3, prompt = NULL, prompt_hash = '',
+             raw_output = CASE WHEN raw_output IS NULL THEN NULL ELSE ?4 END
+         WHERE agent_id = ?1
+           AND EXISTS (SELECT 1 FROM json_each(recalled_ids) WHERE value = ?2)",
+    )
+    .bind(agent_id)
+    .bind(memory_id)
+    .bind(REDACTED_PERCEPTION)
+    .bind(MARKER)
+    .execute(&mut **tx)
+    .await?;
+
+    if content.is_empty() {
+        return Ok(());
+    }
+
+    // The trace can contain plain text, JSON string contents, or the angle-bracket
+    // escapes used in the untrusted prompt block.
+    let quoted = serde_json::Value::String(content.to_owned()).to_string();
+    let json = &quoted[1..quoted.len() - 1];
+    let untrusted = json.replace('<', r"\u003c").replace('>', r"\u003e");
+    sqlx::query(
+        "UPDATE step_traces
+         SET prompt = replace(replace(replace(prompt, ?4, ?5), ?3, ?5), ?2, ?5),
+             prompt_hash = CASE
+                 WHEN instr(prompt, ?4) OR instr(prompt, ?3) OR instr(prompt, ?2) THEN ''
+                 ELSE prompt_hash END,
+             perception = CASE
+                 WHEN instr(perception, ?3) OR instr(perception, ?2) THEN ?6
+                 ELSE perception END,
+             raw_output = replace(replace(replace(raw_output, ?4, ?5), ?3, ?5), ?2, ?5),
+             action = json_patch(action, (
+                 SELECT json_group_object(key, replace(value, ?2, ?5)) FROM json_each(action)
+                 WHERE key IN ('text', 'location') AND instr(value, ?2)
+             )),
+             result = json_patch(result, (
+                 SELECT json_group_object(key, replace(value, ?2, ?5)) FROM json_each(result)
+                 WHERE key IN ('detail', 'reason', 'sink_rejected') AND instr(value, ?2)
+             ))
+         WHERE agent_id = ?1
+           AND (instr(prompt, ?4) OR instr(prompt, ?3) OR instr(prompt, ?2)
+                OR instr(perception, ?3) OR instr(perception, ?2)
+                OR instr(raw_output, ?4) OR instr(raw_output, ?3) OR instr(raw_output, ?2)
+                OR instr(action, ?3) OR instr(result, ?3))",
+    )
+    .bind(agent_id)
+    .bind(content)
+    .bind(json)
+    .bind(untrusted)
+    .bind(MARKER)
+    .bind(REDACTED_PERCEPTION)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Persistent SQLite store for per-step agent traces.
 #[derive(Debug, Clone)]
 pub struct TraceStore {
@@ -223,6 +315,23 @@ impl TraceStore {
         current
             .checked_add(1)
             .ok_or_else(|| ValidationError::new("trace.step_id", "step_id overflow").into())
+    }
+
+    pub(crate) async fn last_failed_reflection_at(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<OffsetDateTime>, TraceStoreError> {
+        let at: Option<String> = sqlx::query_scalar(
+            "SELECT created_at FROM step_traces
+             WHERE agent_id = ? AND json_extract(result, '$.status') = 'reflection_parse_failed'
+             ORDER BY step_id DESC LIMIT 1",
+        )
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(at
+            .map(|at| OffsetDateTime::parse(&at, &Rfc3339))
+            .transpose()?)
     }
 
     /// Inserts `trace` and prunes full prompts older than the most recent `max_prompt_history`
@@ -280,6 +389,27 @@ impl TraceStore {
         .map_err(|err| map_fk_error(err, trace.agent_id))?;
 
         Self::prune_prompts_on(tx, trace.agent_id, max_prompt_history).await?;
+        Ok(())
+    }
+
+    /// Replaces the [`StepResult::DispatchPending`] result of a committed intent.
+    pub(crate) async fn finish_dispatch_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        trace: &StepTrace,
+    ) -> Result<(), TraceStoreError> {
+        let result = sqlx::query(
+            "UPDATE step_traces SET result = ?
+             WHERE agent_id = ? AND step_id = ?
+               AND json_extract(result, '$.status') = 'dispatch_pending'",
+        )
+        .bind(serde_json::to_string(&trace.result)?)
+        .bind(trace.agent_id.to_string())
+        .bind(u64_to_i64("trace.step_id", trace.step_id)?)
+        .execute(&mut **tx)
+        .await?;
+        if result.rows_affected() != 1 {
+            return Err(sqlx::Error::RowNotFound.into());
+        }
         Ok(())
     }
 
