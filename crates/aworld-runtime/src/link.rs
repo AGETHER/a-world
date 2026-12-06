@@ -159,15 +159,40 @@ impl Delivered {
     }
 }
 
-/// A realm event perceived by one of this client's agents (at-most-once).
+/// Realm information pushed to one of this client's agents (at-most-once).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RealmUpdate {
-    /// The local agent that perceived it.
-    pub agent: PublicKey,
-    /// Realm tick of the event.
-    pub tick: u64,
-    /// What happened.
-    pub event: aworld_realm::RealmEvent,
+pub enum RealmUpdate {
+    /// A realm event the agent perceived.
+    Event {
+        /// The local agent that perceived it.
+        agent: PublicKey,
+        /// Realm tick of the event.
+        tick: u64,
+        /// What happened.
+        event: aworld_realm::RealmEvent,
+    },
+    /// The agent's location and who else is there (on wake and after each move).
+    Presence {
+        /// The local agent.
+        agent: PublicKey,
+        /// Realm tick.
+        tick: u64,
+        /// Current location.
+        location: String,
+        /// Every location of the realm.
+        locations: Vec<String>,
+        /// Other agents present at `location`.
+        present: Vec<PublicKey>,
+    },
+}
+
+impl RealmUpdate {
+    /// The local agent the update is for.
+    pub fn agent(&self) -> &PublicKey {
+        match self {
+            Self::Event { agent, .. } | Self::Presence { agent, .. } => agent,
+        }
+    }
 }
 
 /// The realm's decision on an action.
@@ -233,14 +258,17 @@ impl Inbox {
 
     /// Stores a realm event for its agent's next step ([`crate::StepInput::events`]).
     pub fn push_update(&self, update: &RealmUpdate) {
+        let RealmUpdate::Event { agent, event, .. } = update else {
+            return;
+        };
         let Ok(mut events) = self.events.lock() else {
             return;
         };
-        let queue = events.entry(update.agent.clone()).or_default();
+        let queue = events.entry(agent.clone()).or_default();
         if queue.len() == self.limit {
             queue.pop_front();
         }
-        queue.push_back(update.event.clone());
+        queue.push_back(event.clone());
     }
 
     /// Removes and returns `agent`'s buffered realm events, oldest first.
@@ -452,6 +480,13 @@ enum ServerFrame {
         tick: u64,
         event: aworld_realm::RealmEvent,
     },
+    Presence {
+        agent: PublicKey,
+        tick: u64,
+        location: String,
+        locations: Vec<String>,
+        present: Vec<PublicKey>,
+    },
     Outcome {
         #[allow(dead_code)]
         agent: PublicKey,
@@ -618,7 +653,19 @@ where
                     ServerFrame::Event { agent, tick, event } => {
                         if authed.contains(&agent) {
                             // At-most-once: a full channel drops the event.
-                            let _ = outputs.updates.try_send(RealmUpdate { agent, tick, event });
+                            let _ = outputs.updates.try_send(RealmUpdate::Event { agent, tick, event });
+                        }
+                        continue;
+                    }
+                    ServerFrame::Presence { agent, tick, location, locations, present } => {
+                        if authed.contains(&agent) {
+                            let _ = outputs.updates.try_send(RealmUpdate::Presence {
+                                agent,
+                                tick,
+                                location,
+                                locations,
+                                present,
+                            });
                         }
                         continue;
                     }

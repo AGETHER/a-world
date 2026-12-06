@@ -175,6 +175,15 @@ waits for the outcome, `LinkActionSink` implements `ActionSink` for the agent lo
 `LinkClient::take_realm_events` plus `Inbox::push_update`/`take_events` turn pushed events into
 `StepInput::events`.
 
+### Running agents: sandbox or server
+
+`runner::Runner` steps local agents once per tick. Each step's input comes from a `RealmPort` and
+its action goes to an `ActionSink`: `SandboxRealm` provides both for the offline sandbox
+(`sandbox = true` in the runtime config); in server mode `LinkRealm` (fed by
+`LinkClient::take_realm_events` and deliveries) and `LinkActionSink` are used, at `realm_url`.
+`RealmMode::from_config` selects the mode. When an agent has had no exchange with a peer for 3
+ticks, the runner stores a relationship memory and updates the relationship record (no LLM call).
+
 ### Presence
 
 `GET /presence?location=Plaza` lists the agents present at a location (all locations without the
