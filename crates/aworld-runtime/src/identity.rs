@@ -327,7 +327,15 @@ mod tests {
                 quirks: vec![],
             },
             motivation: Motivation {
-                goals: vec![],
+                goals: vec![Goal {
+                    id: uuid::Uuid::from_u128(9_000),
+                    text: "Meet someone new".to_owned(),
+                    origin: GoalOrigin::User,
+                    parent_id: None,
+                    priority: Priority::Medium,
+                    status: GoalStatus::Active,
+                    progress_note: String::new(),
+                }],
                 drives: Drives {
                     social: 0,
                     curiosity: 0,

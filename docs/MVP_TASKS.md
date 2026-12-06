@@ -223,7 +223,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Persona block stays under 150 tokens (approx. 600 chars) — also at maximum field lengths (lower-priority sections are shortened)
   - [x] Invalid values are rejected with field-level errors
 - **Test / verification:** Snapshot tests (`insta`) of persona blocks for 5 reference personalities; validation unit tests; length test.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #8)
 
 ### MVP-09 · Goals and motivation model
 - **ID:** MVP-09
@@ -232,17 +232,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement goals and simulated drives as pure, testable logic.
 - **Dependencies:** MVP-06
 - **Tasks:**
-  - [ ] Goal type per spec (origin, parent, priority, status, progress note); 1–3 user goals
-  - [ ] Rules: agent goals must have a user-goal parent; only the user can drop a user goal
-  - [ ] Drives `social`, `curiosity`, `rest` (0–100) with pure update functions per tick and per event
-  - [ ] One-line drive summary for prompts, labelled as simulated values
-  - [ ] Persist goals and drives in the SQLite store
+  - [x] Goal type per spec (origin, parent, priority, status, progress note); 1–3 user goals
+  - [x] Rules: agent goals must have a user-goal parent; only the user can drop a user goal (+ max 20 goals in total to bound prompt size)
+  - [x] Drives `social`, `curiosity`, `rest` (0–100) with pure update functions per tick and per event
+  - [x] One-line drive summary for prompts, labelled as simulated values
+  - [x] Persist goals and drives in the SQLite store (part of the soul JSON)
 - **Acceptance criteria:**
-  - [ ] Goal rule violations return typed errors
-  - [ ] Drives stay within 0–100 under any sequence of updates
-  - [ ] Goals and drives persist across restarts
+  - [x] Goal rule violations return typed errors
+  - [x] Drives stay within 0–100 under any sequence of updates
+  - [x] Goals and drives persist across restarts
 - **Test / verification:** Unit tests for goal rules; `proptest` for drive bounds; persistence test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-10 · Persistent memory infrastructure
 - **ID:** MVP-10

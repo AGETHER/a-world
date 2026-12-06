@@ -6,6 +6,7 @@
 pub mod crypto;
 pub mod error;
 pub mod log_format;
+pub mod motivation;
 pub mod redact;
 pub mod soul;
 

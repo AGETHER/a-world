@@ -399,6 +399,7 @@ impl Soul {
         list("personality.values", &p.values, l::VALUES_COUNT, l::VALUE)?;
         max_chars("personality.style", &p.style, l::STYLE)?;
         list("personality.quirks", &p.quirks, l::QUIRKS_COUNT, l::QUIRK)?;
+        self.motivation.validate()?;
         for (i, goal) in self.motivation.goals.iter().enumerate() {
             if goal.text.trim().is_empty() {
                 return Err(ValidationError::new(
