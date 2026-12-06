@@ -1,12 +1,14 @@
 //! Local lifecycle state and its persisted transition history (AGENT_LIFECYCLE §1).
 
+use aworld_core::memory::{Memory, MemoryId, MemoryKind};
 use aworld_core::soul::{AgentId, SOUL_SCHEMA, Soul};
-use sqlx::SqliteConnection;
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 use time::OffsetDateTime;
 
 use crate::config::RuntimeConfig;
 use crate::identity::{self, IdentityError, SecretStore};
 use crate::store::{Store, StoreError, rfc3339};
+use crate::{MemoryStore, MemoryStoreError};
 
 /// The local lifecycle state of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +148,9 @@ pub enum LifecycleError {
     /// The local store operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The birth episode could not be stored.
+    #[error(transparent)]
+    Memory(#[from] MemoryStoreError),
     /// The agent identity operation failed.
     #[error(transparent)]
     Identity(#[from] IdentityError),
@@ -297,7 +302,7 @@ impl Store {
         soul.meta.updated_at = at;
         let result = async {
             Self::insert_soul_on(&mut tx, &soul).await?;
-            write_birth_memory(&mut tx, &soul)?;
+            write_birth_memory(&mut tx, &soul).await?;
             record_event(
                 &mut tx,
                 Some(id),
@@ -346,7 +351,8 @@ impl Store {
             return Ok(to);
         }
 
-        delete_agent_artifacts(&mut tx, id)?;
+        // The soul deletion cascades to memories, their source index and relationships.
+        // Trace (MVP-17) and local message history (MVP-24) purges are pending.
         for query in [
             "DELETE FROM agent_lifecycle_events WHERE agent_id = ?",
             "DELETE FROM souls WHERE agent_id = ?",
@@ -395,18 +401,26 @@ fn with_recovery(
     }
 }
 
-// MVP-10 adds the birth episode here, using this transaction so the soul,
-// episode and Born event commit together.
-#[allow(clippy::unnecessary_wraps)]
-fn write_birth_memory(_conn: &mut SqliteConnection, _soul: &Soul) -> Result<(), StoreError> {
-    Ok(())
-}
-
-// MVP-10, MVP-17 and MVP-24 add memory, trace and local message purges here,
-// inside the transaction and before removing the soul. Those tables do not exist yet.
-#[allow(clippy::unnecessary_wraps)]
-fn delete_agent_artifacts(_conn: &mut SqliteConnection, _id: AgentId) -> Result<(), StoreError> {
-    Ok(())
+async fn write_birth_memory(
+    tx: &mut Transaction<'_, Sqlite>,
+    soul: &Soul,
+) -> Result<(), MemoryStoreError> {
+    MemoryStore::insert_memory_on(
+        tx,
+        &Memory {
+            id: MemoryId::new(),
+            agent_id: soul.identity.agent_id,
+            kind: MemoryKind::Episode,
+            content: "I was born.".to_owned(),
+            embedding: None,
+            importance: 10,
+            created_at: soul.identity.born_at,
+            last_accessed_at: None,
+            subjects: vec![],
+            source_ids: vec![],
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

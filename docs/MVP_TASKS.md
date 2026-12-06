@@ -295,13 +295,15 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] States Draft, Born, Awake, Paused, Asleep, Retired, Deleted with an explicit transition table
   - [x] Illegal transitions return typed errors
   - [x] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
-  - [ ] Draft → Born creates keypair, soul v1 and a birth memory atomically
-  - [ ] Delete removes soul, memories, traces, local message history and keychain entry; Retired makes the soul read-only
+  - [x] Draft → Born creates keypair, soul v1 and a birth memory atomically
+  - [x] Delete removes soul, memories, memory source index, relationships and keychain entry; Retired makes the soul read-only
+  - [ ] Delete removes traces (MVP-17) and local message history (MVP-24)
   - [x] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
   - [x] Every transition in the lifecycle table is implemented and no other
   - [x] Failed Draft → Born leaves no partial data
-  - [ ] Deleted agent leaves no rows and no keychain entry
+  - [x] Deleted agent leaves no linked rows in the implemented tables and no keychain entry
+  - [ ] Verify deletion of trace and local message history rows when those tables exist
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
 - **Status:** `IN REVIEW`
 

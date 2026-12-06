@@ -96,20 +96,22 @@ impl MemoryStore {
     /// Enforces field validation, owning-agent existence, unique memory ID, and consistent
     /// embedding dimension for `(agent_id, embedding.model)`.
     pub async fn insert_memory(&self, memory: &Memory) -> Result<(), MemoryStoreError> {
-        memory.validate()?;
         let mut tx = self.pool.begin().await?;
-        if let Some(embedding) = &memory.embedding {
-            check_existing_dimension(
-                &mut tx,
-                memory.agent_id,
-                &embedding.model,
-                embedding.dimension(),
-            )
-            .await?;
-        }
-        insert_memory_in_tx(&mut tx, memory).await?;
+        Self::insert_memory_on(&mut tx, memory).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    pub(crate) async fn insert_memory_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        memory: &Memory,
+    ) -> Result<(), MemoryStoreError> {
+        memory.validate()?;
+        if let Some(embedding) = &memory.embedding {
+            check_existing_dimension(tx, memory.agent_id, &embedding.model, embedding.dimension())
+                .await?;
+        }
+        insert_memory_in_tx(tx, memory).await
     }
 
     /// Inserts a slice of memories in a single atomic transaction.
