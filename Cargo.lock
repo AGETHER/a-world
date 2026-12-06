@@ -227,6 +227,11 @@ version = "0.1.0"
 dependencies = [
  "aworld-core",
  "insta",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "time",
+ "tokio",
 ]
 
 [[package]]

@@ -335,17 +335,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** One provider-neutral interface for chat and embeddings ([PROJECT_RULES §8](../PROJECT_RULES.md#8-provider-independence)).
 - **Dependencies:** MVP-04, MVP-05
 - **Tasks:**
-  - [ ] `LlmProvider` trait in `aworld-mind`: `complete(CompletionRequest)`, `embed(&[String])`
-  - [ ] Neutral request/response types: messages, max tokens, temperature, JSON-output hint, usage (input/output tokens), latency
-  - [ ] Typed provider errors: auth, rate limit, timeout, unavailable, invalid response, model not found
-  - [ ] Provider config type (kind, base URL, chat model, embedding model; secret referenced by keychain ID only)
-  - [ ] Chat and embedding providers configurable independently per agent
-  - [ ] Deterministic `MockProvider` with scripted responses and recorded usage
+  - [x] `LlmProvider` trait in `aworld-mind`: `complete(CompletionRequest)`, `embed(&[String])`
+  - [x] Neutral request/response types: messages, max tokens, temperature, JSON-output hint, usage (input/output tokens), latency
+  - [x] Typed provider errors: auth, rate limit, timeout, unavailable, invalid response, model not found
+  - [x] Provider config type (kind, base URL, chat model, embedding model; secret referenced by keychain ID only)
+  - [x] Chat and embedding providers configurable independently per agent
+  - [x] Deterministic `MockProvider` with scripted responses and recorded usage
 - **Acceptance criteria:**
-  - [ ] No provider-specific type is visible outside provider implementations
-  - [ ] All other crates' tests can run against `MockProvider` with no network
+  - [x] No provider-specific type is visible outside provider implementations
+  - [x] All other crates' tests can run against `MockProvider` with no network
 - **Test / verification:** Unit tests for MockProvider; compile-time check that runtime code only references the trait (code review in PR).
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-15 · First AI providers (OpenAI-compatible + Anthropic)
 - **ID:** MVP-15
