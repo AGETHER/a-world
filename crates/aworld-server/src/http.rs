@@ -1,8 +1,12 @@
 //! HTTP routes for health checks and the agent registry.
 
+use std::time::Duration;
+
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Serialize;
+use tower_http::timeout::TimeoutLayer;
 
 use crate::registry::{self, Registry};
 
@@ -16,8 +20,13 @@ pub struct Health {
 }
 
 /// Builds the HTTP router.
-pub fn router(registry: Registry) -> Router {
-    health_router().merge(registry::router(registry))
+pub fn router(registry: Registry, request_timeout_ms: u64) -> Router {
+    health_router()
+        .merge(registry::router(registry))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_millis(request_timeout_ms),
+        ))
 }
 
 pub(crate) fn health_router() -> Router {
