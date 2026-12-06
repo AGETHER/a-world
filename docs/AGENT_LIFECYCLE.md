@@ -136,6 +136,7 @@ exclude reflection tokens. Chat cost estimates use only the configured
 |---|---|
 | Timeout, rate limit, or unavailable | At most three attempts. Wait 2 s after the first failure and 4 s after the second. After the third failure, wait 8 s before switching to an approved chat fallback or pausing. |
 | Authentication, model not found, invalid provider response, or unsupported operation | Skip retries. Switch to an approved chat fallback or pause immediately with the error class. |
+| Recall embedding dimension differs from stored embeddings for the same model | Record both dimensions in a failure trace and pause with reason `embedding_dimension_mismatch`. Resume after restoring compatible embeddings or re-embedding memories. |
 | Server unreachable | Reconnect with backoff; after 60 s → Asleep; continue in sandbox only if user chooses |
 | Action rejected by realm | Record as episode ("I couldn't…"), continue |
 | Corrupt soul / DB error | Stop the affected agent and surface the typed error. A database-wide error stops startup. Preserve the data. |

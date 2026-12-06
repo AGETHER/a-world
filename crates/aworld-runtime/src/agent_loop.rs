@@ -1054,9 +1054,35 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 self.config.retrieval.clone(),
                 self.clock.clone(),
             )?;
-            let retrieved = retriever
-                .retrieve(self.agent_id, &query_emb, &other_present)
-                .await?;
+            let retrieved = match retriever.retrieve(self.agent_id, &query_emb, &other_present).await {
+                Ok(retrieved) => retrieved,
+                Err(RetrievalError::QueryDimensionMismatch { expected, found, .. }) => {
+                    let reason = "embedding_dimension_mismatch";
+                    trace.result = StepResult::EmbeddingDimensionMismatch { expected, found };
+                    embedding_label.clone_into(&mut trace.provider);
+                    let mut tx = self.store.begin_step(self.agent_id).await?;
+                    record_provider_pause_on(&mut tx, self.agent_id, self.clock.now(), reason).await?;
+                    self.persist_step_trace(&mut tx, &trace, 0).await?;
+                    tx.commit().await.map_err(StoreError::from)?;
+                    self.fallback_session = None;
+                    return Ok(StepOutcome {
+                        step_id,
+                        tick: input.tick,
+                        skipped: false,
+                        thought: None,
+                        action: Action::Wait,
+                        action_outcome: ActionOutcome::Rejected { reason: reason.to_owned() },
+                        trace,
+                        episode_id: None,
+                        llm_calls: 0,
+                        embed_calls,
+                        provider_error: None,
+                        paused_by_budget: false,
+                        reflections_created: Vec::new(),
+                    });
+                }
+                Err(error) => return Err(error.into()),
+            };
             // Progress notes can contain prior model output. Keep them out of the
             // trusted goal text, including notes already stored on disk.
             let mut motivation = soul.motivation.clone();

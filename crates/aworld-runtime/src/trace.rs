@@ -49,6 +49,13 @@ pub enum StepResult {
         /// Present if dispatching the fallback `wait` was also rejected by the sink.
         sink_rejected: Option<String>,
     },
+    /// The embedding provider returned a dimension incompatible with stored memories.
+    EmbeddingDimensionMismatch {
+        /// Expected dimension from the stored embeddings.
+        expected: usize,
+        /// Dimension returned by the provider.
+        found: usize,
+    },
     /// A reflection completion returned an invalid response body.
     ReflectionParseFailed,
     /// A chat or embedding provider call failed; the loop fell back to [`Action::Wait`].
@@ -89,6 +96,7 @@ impl StepResult {
             self,
             Self::Rejected { .. }
                 | Self::InvalidOutputFallback { .. }
+                | Self::EmbeddingDimensionMismatch { .. }
                 | Self::ReflectionParseFailed
                 | Self::ProviderError { .. }
                 | Self::FallbackProviderError { .. }
