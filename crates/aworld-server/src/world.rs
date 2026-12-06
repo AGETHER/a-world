@@ -243,9 +243,6 @@ impl<S: PresenceStore + EventLog> World<S> {
 
     /// Sends `event` to every present agent that perceives it, except its actor.
     fn route(&self, tick: u64, event: &RealmEvent) {
-        let Some(state) = self.state.lock().ok().map(|s| s.clone()) else {
-            return;
-        };
         let (actor, places): (&PublicKey, Vec<&str>) = match event {
             RealmEvent::Said {
                 agent, location, ..
@@ -258,17 +255,26 @@ impl<S: PresenceStore + EventLog> World<S> {
             | RealmEvent::ActionAccepted { .. }
             | RealmEvent::ActionRejected { .. } => return,
         };
-        for place in places {
-            for listener in state.agents_at(place).filter(|a| *a != actor) {
-                self.push(
-                    listener,
-                    ServerFrame::Event {
-                        agent: listener.clone(),
-                        tick,
-                        event: event.clone(),
-                    },
-                );
-            }
+        // Collect only the listeners under the lock instead of cloning the whole realm.
+        let Some(listeners) = self.with_state(|state| {
+            places
+                .iter()
+                .flat_map(|place| state.agents_at(place))
+                .filter(|agent| *agent != actor)
+                .cloned()
+                .collect::<Vec<_>>()
+        }) else {
+            return;
+        };
+        for listener in listeners {
+            self.push(
+                &listener,
+                ServerFrame::Event {
+                    agent: listener.clone(),
+                    tick,
+                    event: event.clone(),
+                },
+            );
         }
     }
 
