@@ -51,7 +51,7 @@ impl AgentState {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",
             Self::Born => "born",
@@ -96,7 +96,7 @@ pub enum TransitionReason {
 }
 
 impl TransitionReason {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::WizardFinished => "wizard_finished",
             Self::FirstWake => "first_wake",
@@ -142,6 +142,12 @@ pub enum LifecycleError {
         /// Configured limit.
         limit: u32,
     },
+    /// Startup cleared an interrupted birth reservation before its write began.
+    #[error("birth reservation was cleared during startup; retry birth")]
+    BirthInterrupted,
+    /// An agent must be Awake to persist a step.
+    #[error("agent {0} is not awake")]
+    StepNotAwake(AgentId),
     /// Birth also needs wizard data and must use the birth API.
     #[error("use the birth operation to finish the wizard")]
     BirthRequired,
@@ -196,7 +202,7 @@ pub(crate) async fn latest_state(
     })
 }
 
-async fn current_state(
+pub(crate) async fn current_state(
     conn: &mut SqliteConnection,
     id: AgentId,
 ) -> Result<Option<AgentState>, StoreError> {
@@ -211,7 +217,7 @@ async fn current_state(
     Ok(exists.then_some(AgentState::Born))
 }
 
-async fn record_event(
+pub(crate) async fn record_event(
     conn: &mut SqliteConnection,
     id: Option<AgentId>,
     state: AgentState,
@@ -272,15 +278,27 @@ impl Store {
         keychain: &dyn SecretStore,
         config: &RuntimeConfig,
     ) -> Result<Soul, LifecycleError> {
+        let id = draft.unwrap_or_default();
+        sqlx::query("INSERT OR IGNORE INTO pending_births (agent_id) VALUES (?)")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let (id, from) = match draft {
-            Some(id) => (
-                id,
-                current_state(&mut tx, id)
-                    .await?
-                    .ok_or(StoreError::NotFound(id))?,
-            ),
-            None => (AgentId::new(), AgentState::Draft),
+        let reserved: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pending_births WHERE agent_id = ?)")
+                .bind(id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        if !reserved {
+            return Err(LifecycleError::BirthInterrupted);
+        }
+        let from = if draft.is_some() {
+            current_state(&mut tx, id)
+                .await?
+                .ok_or(StoreError::NotFound(id))?
+        } else {
+            AgentState::Draft
         };
         check_transition(from, AgentState::Born)?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM souls")
@@ -311,6 +329,7 @@ impl Store {
                 TransitionReason::WizardFinished.as_str(),
             )
             .await?;
+            clear_birth_intent(&mut tx, id).await?;
             tx.commit().await?;
             Ok::<(), LifecycleError>(())
         }
@@ -344,6 +363,15 @@ impl Store {
         if to == AgentState::Born {
             return Err(LifecycleError::BirthRequired);
         }
+        if to == AgentState::Awake {
+            let data: String =
+                sqlx::query_scalar("SELECT public_key FROM souls WHERE agent_id = ?")
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(StoreError::NotFound(id))?;
+            identity::verify_identity(keychain, id, &aworld_core::soul::PublicKey(data))?;
+        }
         let at = OffsetDateTime::now_utc();
         if to != AgentState::Deleted {
             record_event(&mut tx, Some(id), to, at, reason.as_str()).await?;
@@ -362,6 +390,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        clear_birth_intent(&mut tx, id).await?;
         record_event(&mut tx, None, to, at, reason.as_str()).await?;
 
         let account = identity::key_account(id);
@@ -386,6 +415,17 @@ impl Store {
         }
         Ok(to)
     }
+}
+
+pub(crate) async fn clear_birth_intent(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM pending_births WHERE agent_id = ?")
+        .bind(id.to_string())
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 fn with_recovery(

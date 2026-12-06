@@ -76,6 +76,8 @@ pub struct RuntimeConfig {
     pub sandbox: bool,
     /// Maximum number of local agents with a soul, including retired agents.
     pub max_agents: u32,
+    /// Automatically resume agents that were Awake when the app stopped.
+    pub resume_awake_on_startup: bool,
     /// Default budgets for new agents.
     pub budgets: Budgets,
 }
@@ -87,6 +89,7 @@ impl Default for RuntimeConfig {
             realm_url: "ws://127.0.0.1:8080/ws".to_owned(),
             sandbox: false,
             max_agents: 3,
+            resume_awake_on_startup: true,
             budgets: Budgets::default(),
         }
     }
@@ -169,6 +172,7 @@ mod tests {
         assert_eq!(config.budgets.max_output_tokens_per_step, 2_000);
         assert_eq!(config.budgets.max_context_tokens, 8_000);
         assert!(!config.sandbox);
+        assert!(config.resume_awake_on_startup);
         assert!(config.validate().is_ok());
     }
 
@@ -192,12 +196,14 @@ mod tests {
             )?;
             jail.set_env("AWORLD_RUNTIME_REALM_URL", "ws://localhost:9000/ws");
             jail.set_env("AWORLD_RUNTIME_MAX_AGENTS", "2");
+            jail.set_env("AWORLD_RUNTIME_RESUME_AWAKE_ON_STARTUP", "false");
             jail.set_env("AWORLD_RUNTIME_BUDGETS__CALLS_PER_HOUR", "30");
 
             let config =
                 RuntimeConfig::load(Some(Path::new("runtime.toml"))).map_err(|e| e.to_string())?;
             assert!(config.sandbox, "file value wins over default");
             assert_eq!(config.max_agents, 2);
+            assert!(!config.resume_awake_on_startup);
             assert_eq!(
                 config.realm_url, "ws://localhost:9000/ws",
                 "env wins over file"

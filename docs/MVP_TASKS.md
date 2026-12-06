@@ -314,17 +314,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Guarantee no agent data or state is lost across restarts or crashes ([PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity)).
 - **Dependencies:** MVP-07, MVP-10, MVP-12
 - **Tasks:**
-  - [ ] On startup, load all agents and their last persisted state
-  - [ ] Agents that were Awake at shutdown resume Awake (configurable); others keep their state
-  - [ ] Crash recovery: an agent found mid-step is restored to its last committed state; partial step data rolled back
-  - [ ] Soul export/import (JSON, never with private key or API keys); import rejects a duplicate `public_key`
-  - [ ] Corrupt DB or missing key: stop that agent, surface an error, never auto-delete
+  - [x] On startup, load all agents and their last persisted state
+  - [x] Agents that were Awake at shutdown resume Awake (configurable); others keep their state
+  - [x] Crash recovery: an agent found mid-step is restored to its last committed state; partial step data rolled back
+  - [x] Detect and retain orphaned keychain entries from interrupted births
+  - [x] Soul export/import (JSON, never with private key or API keys); import rejects a duplicate `public_key`
+  - [x] Corrupt DB or missing key: stop that agent, surface an error, never auto-delete
 - **Acceptance criteria:**
-  - [ ] Kill -9 during a step, restart: soul, memories, goals and state equal the last committed values
-  - [ ] Export → delete → import restores an identical soul (except private key handling documented)
-  - [ ] Missing keychain entry produces a visible error, not data loss
+  - [x] Kill -9 during a step, restart: soul, memories, goals and state equal the last committed values
+  - [x] Export → delete → import restores an identical soul (except private key handling documented)
+  - [x] Missing keychain entry produces a visible error, not data loss
 - **Test / verification:** Integration test that kills the runtime process mid-step and verifies DB state after restart; export/import round-trip test; corrupt-DB test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ---
 

@@ -24,6 +24,9 @@ static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// SQLite or a stored agent record failed an integrity check.
+    #[error("local database integrity error: {0}")]
+    Corrupt(&'static str),
     /// The data directory could not be created.
     #[error("cannot create data directory {path}: {source}")]
     Io {
@@ -176,13 +179,21 @@ impl Store {
                 ValidationError::new("meta.soul_version", "a new soul must start at 1").into(),
             );
         }
-        let exists = sqlx::query("SELECT 1 FROM souls WHERE agent_id = ?")
-            .bind(soul.identity.agent_id.to_string())
-            .fetch_optional(&mut *conn)
-            .await?;
-        if exists.is_some() {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM souls WHERE agent_id = ?)")
+                .bind(soul.identity.agent_id.to_string())
+                .fetch_one(&mut *conn)
+                .await?;
+        if exists {
             return Err(StoreError::Duplicate { field: "agent_id" });
         }
+        Self::write_validated_soul_on(conn, soul).await
+    }
+
+    pub(crate) async fn write_validated_soul_on(
+        conn: &mut SqliteConnection,
+        soul: &Soul,
+    ) -> Result<(), StoreError> {
         sqlx::query(
             "INSERT INTO souls (agent_id, public_key, name, schema, soul_version, data, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -191,7 +202,7 @@ impl Store {
         .bind(&soul.identity.public_key.0)
         .bind(&soul.identity.name)
         .bind(&soul.schema)
-        .bind(1_i64)
+        .bind(version_i64(soul.meta.soul_version)?)
         .bind(serde_json::to_string(soul)?)
         .bind(rfc3339(soul.meta.created_at)?)
         .bind(rfc3339(soul.meta.updated_at)?)
@@ -227,15 +238,25 @@ impl Store {
     /// fails with [`StoreError::Conflict`] if the stored version is not the one in `soul`.
     /// `agent_id`, `public_key` and `born_at` are immutable.
     pub async fn update_soul(&self, soul: &mut Soul) -> Result<(), StoreError> {
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let next = Self::update_soul_on(&mut tx, soul).await?;
+        tx.commit().await?;
+        *soul = next;
+        Ok(())
+    }
+
+    pub(crate) async fn update_soul_on(
+        conn: &mut SqliteConnection,
+        soul: &Soul,
+    ) -> Result<Soul, StoreError> {
         soul.validate()?;
         let id = soul.identity.agent_id;
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        if latest_state(&mut tx, id).await? == Some(AgentState::Retired) {
+        if latest_state(conn, id).await? == Some(AgentState::Retired) {
             return Err(StoreError::ReadOnly(id));
         }
         let row = sqlx::query("SELECT soul_version, data FROM souls WHERE agent_id = ?")
             .bind(id.to_string())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *conn)
             .await?
             .ok_or(StoreError::NotFound(id))?;
         let found = u64::try_from(row.try_get::<i64, _>("soul_version")?).unwrap_or(0);
@@ -267,7 +288,7 @@ impl Store {
         .bind(rfc3339(next.meta.updated_at)?)
         .bind(id.to_string())
         .bind(version_i64(found)?)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
         if result.rows_affected() != 1 {
             return Err(StoreError::Conflict {
@@ -276,9 +297,7 @@ impl Store {
                 found: found + 1,
             });
         }
-        tx.commit().await?;
-        *soul = next;
-        Ok(())
+        Ok(next)
     }
 
     /// Deletes a legacy soul. Returns `false` if it did not exist.

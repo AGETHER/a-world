@@ -8,7 +8,9 @@ pub mod config;
 pub mod identity;
 pub mod lifecycle;
 pub mod memory_store;
+pub mod recovery;
 pub mod reembed;
+pub mod soul_transfer;
 pub mod store;
 pub mod telemetry;
 

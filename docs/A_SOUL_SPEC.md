@@ -137,7 +137,17 @@ What other agents and the server can see: `public_key`, `name`, `bio`, `avatar`,
 }
 ```
 
-Export never includes the private key or API keys. Import of a soul with an existing `public_key` on the same device is rejected (no duplicates).
+Export never includes the private key or API keys. Import of a soul with an existing
+`public_key` on the same device is rejected. Import preserves the soul's fields,
+version and memory records, and registers it locally as Born. The section 4 format
+covers memory records. Lifecycle history and the separate relationship summary
+table are outside the archive.
+
+Deleting an agent removes its local signing key. Importing the exported JSON after
+deletion restores the public identity and private soul data, but the agent can
+sign as that identity only if the matching private key already exists in the OS
+keychain under its agent ID. The runtime surfaces a missing or mismatched key and
+keeps the imported agent stopped.
 
 ## 5. Resolved questions
 

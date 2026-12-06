@@ -156,6 +156,9 @@ pub enum IdentityError {
     /// The agent's key is missing from the keychain.
     #[error("private key of agent {0} is missing from the OS keychain")]
     Missing(AgentId),
+    /// The signing key belongs to a different public identity.
+    #[error("private key of agent {0} does not match its public key")]
+    KeyMismatch(AgentId),
     /// The stored key is not a valid Ed25519 key.
     #[error("private key of agent {0} in the OS keychain is corrupt")]
     Corrupt(AgentId),
@@ -192,10 +195,23 @@ pub fn load_secret_key(
     store: &dyn SecretStore,
     agent_id: AgentId,
 ) -> Result<AgentSecretKey, IdentityError> {
-    let bytes = store
+    let mut bytes = store
         .get(&key_account(agent_id))?
         .ok_or(IdentityError::Missing(agent_id))?;
-    AgentSecretKey::from_slice(&bytes).map_err(|_| IdentityError::Corrupt(agent_id))
+    let key = AgentSecretKey::from_slice(&bytes).map_err(|_| IdentityError::Corrupt(agent_id));
+    bytes.fill(0);
+    key
+}
+
+pub(crate) fn verify_identity(
+    store: &dyn SecretStore,
+    agent_id: AgentId,
+    public_key: &PublicKey,
+) -> Result<(), IdentityError> {
+    if load_secret_key(store, agent_id)?.public_key() != *public_key {
+        return Err(IdentityError::KeyMismatch(agent_id));
+    }
+    Ok(())
 }
 
 /// Deletes the private key of `agent_id`. Returns `false` if there was none.

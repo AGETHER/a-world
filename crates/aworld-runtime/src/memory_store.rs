@@ -214,6 +214,14 @@ impl MemoryStore {
         agent_id: AgentId,
         kind: Option<MemoryKind>,
     ) -> Result<Vec<Memory>, MemoryStoreError> {
+        Self::list_memories_on(&self.pool, agent_id, kind).await
+    }
+
+    pub(crate) async fn list_memories_on<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        agent_id: AgentId,
+        kind: Option<MemoryKind>,
+    ) -> Result<Vec<Memory>, MemoryStoreError> {
         let rows =
             match kind {
                 Some(kind) => sqlx::query(
@@ -225,7 +233,7 @@ impl MemoryStore {
                 )
                 .bind(agent_id.to_string())
                 .bind(kind.as_str())
-                .fetch_all(&self.pool)
+                .fetch_all(executor)
                 .await?,
                 None => sqlx::query(
                     "SELECT id, agent_id, kind, content, embedding, embedding_model, embedding_dim,
@@ -235,7 +243,7 @@ impl MemoryStore {
                      ORDER BY created_at ASC, id ASC",
                 )
                 .bind(agent_id.to_string())
-                .fetch_all(&self.pool)
+                .fetch_all(executor)
                 .await?,
             };
         rows.iter().map(decode_memory_row).collect()
