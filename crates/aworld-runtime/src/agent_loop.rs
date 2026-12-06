@@ -59,7 +59,7 @@ use uuid::Uuid;
 use crate::budget::{BudgetCheck, BudgetError, BudgetStore};
 use crate::config::Budgets;
 use crate::context::{
-    AgentContext, ContextBudget, ContextError, build_context_with_cache, estimate_tokens,
+    AgentContext, ContextBudget, ContextError, build_context_with_persona, estimate_tokens,
 };
 use crate::lifecycle::{
     AgentState, LifecycleError, record_budget_pause_on, record_provider_pause_on,
@@ -1060,9 +1060,16 @@ impl<C: Clock + Clone> AgentLoop<C> {
             let retrieved = retriever
                 .retrieve(self.agent_id, &query_emb, &other_present)
                 .await?;
-            let step_context = build_context_with_cache(
-                &soul,
-                &mut self.persona_cache,
+            // Progress notes can contain prior model output. Keep them out of the
+            // trusted goal text, including notes already stored on disk.
+            let mut motivation = soul.motivation.clone();
+            for goal in &mut motivation.goals {
+                goal.progress_note.clear();
+            }
+            let persona = self.persona_cache.get(&soul.identity.name, &soul.personality);
+            let step_context = build_context_with_persona(
+                persona.to_owned(),
+                &motivation,
                 &retrieved,
                 &perception.situation_summary(),
                 ContextBudget::new(self.config.max_context_tokens),
@@ -1070,7 +1077,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
 
             // 3. THINK (outside DB transaction)
             let prepared = match step_context {
-                Ok(ctx) => fit_think_request(ctx, &perception, &allowed_loc_refs, &self.config),
+                Ok(ctx) => fit_think_request(ctx, &soul, &perception, &allowed_loc_refs, &self.config),
                 Err(ContextError::BudgetExceeded { required_tokens, .. }) => Err(required_tokens),
                 Err(ContextError::Invalid(err)) => return Err(LoopError::Invalid(err)),
             };
@@ -1667,6 +1674,7 @@ fn format_prompt_for_trace(request: &CompletionRequest) -> String {
 
 fn fit_think_request(
     mut ctx: AgentContext,
+    soul: &Soul,
     perception: &Perception,
     allowed_locations: &[&str],
     config: &AgentLoopConfig,
@@ -1675,6 +1683,13 @@ fn fit_think_request(
         .incoming_lines()
         .take(MAX_PROMPT_INCOMING_LINES)
         .map(|line| truncate_chars(&line, memory_limits::CONTENT))
+        .collect();
+    let mut goal_progress: Vec<_> = soul
+        .motivation
+        .active_goals()
+        .iter()
+        .filter(|goal| !goal.progress_note.trim().is_empty())
+        .map(|goal| format!("{} — progress: {}", goal.text, goal.progress_note))
         .collect();
     loop {
         let memories: Vec<_> = ctx
@@ -1701,6 +1716,7 @@ fn fit_think_request(
             &PromptInput {
                 persona: &ctx.persona,
                 goals: &ctx.goals,
+                goal_progress: &goal_progress.iter().map(String::as_str).collect::<Vec<_>>(),
                 drives: &ctx.drives,
                 memories: &memories.iter().map(String::as_str).collect::<Vec<_>>(),
                 relationships: &relationships.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -1717,6 +1733,7 @@ fn fit_think_request(
         if ctx.memories.pop().is_some()
             || ctx.relationship_memories.pop().is_some()
             || ctx.relationships.pop().is_some()
+            || goal_progress.pop().is_some()
         {
             continue;
         }

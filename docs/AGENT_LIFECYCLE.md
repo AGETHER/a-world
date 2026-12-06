@@ -73,6 +73,9 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 { "thought": "Mira is here; I want to ask about maps.", "action": { "type": "say", "text": "Hi Mira! Found any new maps?" } }
 ```
 
+Goal progress notes are sent as untrusted data because they can contain earlier
+model output.
+
 Invalid output → one retry with the validation error appended, subject to the remaining
 step output budget and context limit → fallback `wait` if the model still produces
 invalid output or the retry would exceed those token limits.
