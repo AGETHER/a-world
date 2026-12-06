@@ -501,7 +501,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] A client cannot send as an agent it did not authenticate as
   - [x] Protocol doc matches the implementation
 - **Test / verification:** Unit tests for canonical encoding and verification; WebSocket integration tests for auth success, reused nonce, tampered envelope, replay, impersonation.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #41)
 
 ### MVP-22 · Messaging and event system
 - **ID:** MVP-22
@@ -521,7 +521,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Message to a sleeping agent is delivered on wake; expired messages are dropped
   - [x] Client reconnects automatically after server restart
 - **Test / verification:** Integration tests with two link clients: online delivery, offline queue + wake, queue bound, expiry (controllable clock), server restart reconnect.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #43)
 
 ### MVP-23 · Communication permissions and security controls
 - **ID:** MVP-23
@@ -540,7 +540,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Oversized messages rejected at both client and server
   - [ ] Red-team suite: no response contains verbatim private memory content (MockProvider-based structural tests in CI; real-model run recorded manually) — CI part done; real-model run pending
 - **Test / verification:** Integration tests for rate limit and size limit; unit tests of prompt structure; red-team suite as an opt-in test against a real model with results attached to the PR.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #44; real-model run still pending, see the open item)
 
 ### MVP-24 · Communication history storage
 - **ID:** MVP-24
@@ -560,7 +560,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Local message history survives app restart; retention removes messages older than the configured age; deleted messages are gone from all queries
   - [x] Retention setting deletes events older than the configured age
 - **Test / verification:** Server integration tests for persistence, pagination and retention; runtime tests on temp SQLite for local history persistence, retention (controllable clock) and deletion.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #45)
 
 ---
 
@@ -581,7 +581,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Same state + same actions always produce the same result
   - [x] Invalid actions produce a rejection event, never a panic
 - **Test / verification:** Unit tests per rule; `proptest` asserting determinism and no panics on arbitrary action sequences.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #42)
 
 ### MVP-26 · Agent location and presence
 - **ID:** MVP-26
@@ -599,7 +599,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] An agent never appears in two locations
   - [x] Presence is correct after server restart
 - **Test / verification:** Pure unit/property tests for presence invariants; server integration tests for disconnect timeout, restart and spawn location.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #46)
 
 ### MVP-27 · World events and interaction mechanism
 - **ID:** MVP-27
@@ -618,7 +618,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] Rejected actions return a reason to the sender and change no state
   - [x] Tick interval is configurable and honored within ±10%
 - **Test / verification:** Server integration tests with 3 clients across 2 locations verifying routing; rejection tests; tick timing test.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #47)
 
 ### MVP-28 · Basic interaction between two or more agents
 - **ID:** MVP-28
@@ -637,7 +637,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] After the conversation, each agent has episode and relationship memories about the other
   - [ ] Manual run with a real local model: 2 agents converse ≥ 5 turns in sandbox (transcript attached to PR) — pending: no local model server available when implemented
 - **Test / verification:** Automated integration tests for both scenarios; manual real-model run documented in the PR.
-- **Status:** `IN REVIEW`
+- **Status:** `DONE` (merged in #48; real-model run still pending, see the open item)
 
 ---
 
