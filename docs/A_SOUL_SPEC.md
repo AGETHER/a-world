@@ -109,6 +109,8 @@ Drives, personality and any mood are **simulated parameters**, not feelings. UI 
 
 Drives (MVP): `social` rises when alone, falls after conversations; `curiosity` rises in a familiar location; `rest` rises with activity and lowers the probability of acting. These are injected as one line into the prompt; they do not hard-code behavior.
 
+Deltas (`aworld_core::motivation::deltas`): per tick social +2 when alone, curiosity +1, rest +3 when active / −5 when idle; per conversation social −10; on arriving at a new place curiosity −20. Levels are clamped to 0–100. Goal limits: 1–3 user goals, at most 20 goals in total; agent sub-goals hang directly under a user goal (one level).
+
 ### 2.5 Meta
 
 `schema`, `soul_version` (monotonic counter on edits), `created_at`, `updated_at`, `mind` (provider id, chat model, embedding model, optional `fallback` = {provider id, chat model, `consented_at`} — no secrets). A `fallback` without `consented_at` is invalid. Rules: [AGENT_LIFECYCLE §5](AGENT_LIFECYCLE.md#5-fallback-provider).

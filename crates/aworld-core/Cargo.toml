@@ -20,6 +20,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 serde_json = { workspace = true }
 time = { workspace = true, features = ["macros"] }
+proptest = { workspace = true }
 
 [lints]
 workspace = true

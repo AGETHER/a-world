@@ -292,7 +292,15 @@ mod tests {
                 quirks: vec![],
             },
             motivation: Motivation {
-                goals: vec![],
+                goals: vec![Goal {
+                    id: Uuid::from_u128(9_000),
+                    text: "Meet someone new".to_owned(),
+                    origin: GoalOrigin::User,
+                    parent_id: None,
+                    priority: Priority::Medium,
+                    status: GoalStatus::Active,
+                    progress_note: String::new(),
+                }],
                 drives: Drives {
                     social: 50,
                     curiosity: 50,
@@ -441,6 +449,51 @@ mod tests {
             store.insert_soul(&a).await,
             Err(StoreError::Invalid(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn goals_and_drives_persist_across_reopen() {
+        use aworld_core::motivation::{Actor, DriveEvent};
+
+        let dir = temp_dir();
+        let mut a = soul(1);
+        let user_goal = a.motivation.goals[0].id;
+        {
+            let store = Store::open(&dir).await.unwrap();
+            store.insert_soul(&a).await.unwrap();
+            let sub = a
+                .motivation
+                .add_agent_goal(user_goal, "visit the Library", Priority::High)
+                .unwrap();
+            a.motivation
+                .set_status(sub, GoalStatus::Done, Actor::Agent)
+                .unwrap();
+            a.motivation
+                .set_progress_note(user_goal, "met one agent")
+                .unwrap();
+            a.motivation.drives.apply(DriveEvent::Conversation);
+            store.update_soul(&mut a).await.unwrap();
+            store.close().await;
+        }
+        let store = Store::open(&dir).await.unwrap();
+        let back = store.get_soul(a.identity.agent_id).await.unwrap().unwrap();
+        assert_eq!(back.motivation, a.motivation);
+        assert_eq!(back.motivation.goals.len(), 2);
+        assert_eq!(back.motivation.drives.social, 40);
+        store.close().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_goals_are_rejected_by_the_store() {
+        let store = Store::open_in_memory().await.unwrap();
+        let mut a = soul(1);
+        a.motivation.goals.clear();
+        let err = store.insert_soul(&a).await.unwrap_err();
+        assert!(
+            matches!(&err, StoreError::Invalid(e) if e.field == "motivation.goals"),
+            "{err}"
+        );
     }
 
     #[tokio::test]
