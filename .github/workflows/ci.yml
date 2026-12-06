@@ -47,6 +47,9 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
           AWORLD_TEST_DATABASE_URL: postgres://aworld:aworld_dev@127.0.0.1:5432/aworld
+      # Latency acceptance criterion of MVP-11; the benchmarks are ignored in debug builds.
+      - name: Retrieval latency (release)
+        run: cargo test --release -p aworld-runtime retrieval_over_ten_thousand -- --include-ignored --nocapture --test-threads=1
       - name: Crate rules
         run: .github/scripts/check-crate-rules.sh
 

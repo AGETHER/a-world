@@ -15,7 +15,7 @@
 //!
 //! # Candidate filtering
 //!
-//! - Only memories embedded with the query's embedding model are scored (delegating to
+//! - Only memories embedded with the query's embedding model are scored (the candidate set of
 //!   [`MemoryStore::list_retrieval_candidates`], ROADMAP D17).
 //! - Low-importance (`importance <= low_importance_threshold`, default `3`), never-accessed
 //!   (`last_accessed_at == None`) [`MemoryKind::Episode`] memories strictly older than
@@ -23,9 +23,15 @@
 //!   remaining stored and visible to the user elsewhere.
 //! - Top-k ranked memories (default 8) are returned alongside all relationship records and
 //!   [`MemoryKind::Relationship`] memories for agents currently present.
+//!
+//! # Two-phase loading
+//!
+//! Candidates are first scored from their scoring columns and raw embedding blob only; full
+//! records (including content) are then loaded just for the selected memories. Both phases
+//! read the same database snapshot.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use aworld_core::ValidationError;
@@ -39,7 +45,7 @@ use tracing::Instrument;
 use crate::context::{
     AgentContext, ContextBudget, ContextError, build_context, build_context_with_cache,
 };
-use crate::memory_store::{MemoryStore, MemoryStoreError};
+use crate::memory_store::{MemoryStore, MemoryStoreError, ScoringRow};
 use crate::telemetry;
 
 /// Default recency weight (`w_r` in A_SOUL_SPEC §2.3).
@@ -346,17 +352,46 @@ fn vector_norm(v: &[f32]) -> f64 {
     sum_sq.sqrt()
 }
 
+/// Number of independent accumulators in [`dot_and_norm_sq`]; lets the compiler vectorise the
+/// loop, which a single floating-point accumulator would prevent.
+const LANES: usize = 8;
+
+/// Computes `(query · candidate, |candidate|²)` in one pass over the common prefix.
+///
+/// Both decoded vectors and raw blobs go through this function, so they score bit-identically.
+fn dot_and_norm_sq<T: Copy>(
+    query: &[f32],
+    candidate: &[T],
+    value: impl Fn(T) -> f32,
+) -> (f64, f64) {
+    let len = query.len().min(candidate.len());
+    let (query_lanes, query_tail) = query[..len].as_chunks::<LANES>();
+    let (cand_lanes, cand_tail) = candidate[..len].as_chunks::<LANES>();
+    let mut dot = [0.0_f64; LANES];
+    let mut norm_sq = [0.0_f64; LANES];
+    for (q, c) in query_lanes.iter().zip(cand_lanes) {
+        for i in 0..LANES {
+            let cf = f64::from(value(c[i]));
+            dot[i] += f64::from(q[i]) * cf;
+            norm_sq[i] += cf * cf;
+        }
+    }
+    for (i, (&q, &c)) in query_tail.iter().zip(cand_tail).enumerate() {
+        let cf = f64::from(value(c));
+        dot[i] += f64::from(q) * cf;
+        norm_sq[i] += cf * cf;
+    }
+    (dot.iter().sum(), norm_sq.iter().sum())
+}
+
 fn cosine_with_query_norm(query: &[f32], query_norm: f64, candidate: &[f32]) -> f64 {
+    let (dot, cand_norm_sq) = dot_and_norm_sq(query, candidate, |v| v);
+    cosine_from_parts(dot, query_norm, cand_norm_sq)
+}
+
+fn cosine_from_parts(dot: f64, query_norm: f64, cand_norm_sq: f64) -> f64 {
     if query_norm == 0.0 || !query_norm.is_finite() {
         return 0.0;
-    }
-    let mut dot = 0.0_f64;
-    let mut cand_norm_sq = 0.0_f64;
-    for (&q, &c) in query.iter().zip(candidate.iter()) {
-        let qf = f64::from(q);
-        let cf = f64::from(c);
-        dot += qf * cf;
-        cand_norm_sq += cf * cf;
     }
     let denom = query_norm * cand_norm_sq.sqrt();
     if denom == 0.0 || !denom.is_finite() {
@@ -388,10 +423,28 @@ pub fn is_stale_low_importance_episode(
     now: OffsetDateTime,
     config: &RetrievalConfig,
 ) -> bool {
-    memory.kind == MemoryKind::Episode
-        && memory.importance <= config.low_importance_threshold
-        && memory.last_accessed_at.is_none()
-        && (now - memory.created_at) > config.stale_episode_max_age
+    is_stale_episode(
+        memory.kind,
+        memory.importance,
+        memory.created_at,
+        memory.last_accessed_at,
+        now,
+        config,
+    )
+}
+
+fn is_stale_episode(
+    kind: MemoryKind,
+    importance: u8,
+    created_at: OffsetDateTime,
+    last_accessed_at: Option<OffsetDateTime>,
+    now: OffsetDateTime,
+    config: &RetrievalConfig,
+) -> bool {
+    kind == MemoryKind::Episode
+        && importance <= config.low_importance_threshold
+        && last_accessed_at.is_none()
+        && (now - created_at) > config.stale_episode_max_age
 }
 
 /// Scores a single memory against `query_embedding` at timestamp `now`.
@@ -442,35 +495,110 @@ fn score_with_precomputed(
         .map(|emb| cosine_with_query_norm(query_values, query_norm, &emb.values))
         .unwrap_or(0.0);
     let reference_ts = memory.last_accessed_at.unwrap_or(memory.created_at);
-    let recency = recency_score(reference_ts, now);
-    let importance = importance_norm(memory.importance);
-    let score =
-        weights.recency * recency + weights.importance * importance + weights.relevance * cosine;
+    let (score, breakdown) = weighted_score(cosine, reference_ts, memory.importance, now, weights);
     ScoredMemory {
         memory,
         score,
-        breakdown: ScoreBreakdown {
-            recency,
-            importance,
-            cosine,
-        },
+        breakdown,
     }
 }
 
-/// Deterministic descending ranking order for [`ScoredMemory`].
-///
-/// Higher score wins; ties break by effective recency timestamp (newer first), then higher
-/// importance, then ascending [`MemoryId`].
-pub(crate) fn compare_scored_memories(a: &ScoredMemory, b: &ScoredMemory) -> Ordering {
+fn weighted_score(
+    cosine: f64,
+    reference_ts: OffsetDateTime,
+    importance: u8,
+    now: OffsetDateTime,
+    weights: ScoringWeights,
+) -> (f64, ScoreBreakdown) {
+    let recency = recency_score(reference_ts, now);
+    let importance = importance_norm(importance);
+    let score =
+        weights.recency * recency + weights.importance * importance + weights.relevance * cosine;
+    let breakdown = ScoreBreakdown {
+        recency,
+        importance,
+        cosine,
+    };
+    (score, breakdown)
+}
+
+/// The fields that determine a candidate's position in the ranking.
+#[derive(Debug, Clone, Copy)]
+struct RankKey {
+    score: f64,
+    reference_ts: OffsetDateTime,
+    importance: u8,
+    id: MemoryId,
+}
+
+/// Deterministic descending ranking order: higher score wins; ties break by effective recency
+/// timestamp (newer first), then higher importance, then ascending [`MemoryId`].
+fn compare_rank_keys(a: &RankKey, b: &RankKey) -> Ordering {
     b.score
         .total_cmp(&a.score)
-        .then_with(|| {
-            let a_ts = a.memory.last_accessed_at.unwrap_or(a.memory.created_at);
-            let b_ts = b.memory.last_accessed_at.unwrap_or(b.memory.created_at);
-            b_ts.cmp(&a_ts)
-        })
-        .then_with(|| b.memory.importance.cmp(&a.memory.importance))
-        .then_with(|| a.memory.id.cmp(&b.memory.id))
+        .then_with(|| b.reference_ts.cmp(&a.reference_ts))
+        .then_with(|| b.importance.cmp(&a.importance))
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+/// [`compare_rank_keys`] applied to [`ScoredMemory`].
+pub(crate) fn compare_scored_memories(a: &ScoredMemory, b: &ScoredMemory) -> Ordering {
+    let key = |s: &ScoredMemory| RankKey {
+        score: s.score,
+        reference_ts: s.memory.last_accessed_at.unwrap_or(s.memory.created_at),
+        importance: s.memory.importance,
+        id: s.memory.id,
+    };
+    compare_rank_keys(&key(a), &key(b))
+}
+
+/// A scored candidate whose full record has not been loaded yet.
+#[derive(Debug, Clone, Copy)]
+struct RankedCandidate {
+    key: RankKey,
+    breakdown: ScoreBreakdown,
+}
+
+/// Scores one candidate straight from its stored blob. Returns `None` if the forgetting rule
+/// excludes it from retrieval.
+fn rank_scoring_row(
+    row: &ScoringRow<'_>,
+    query_values: &[f32],
+    query_norm: f64,
+    now: OffsetDateTime,
+    config: &RetrievalConfig,
+) -> Result<Option<RankedCandidate>, MemoryStoreError> {
+    let (dot, cand_norm_sq) = dot_and_norm_sq(query_values, row.embedding, f32::from_le_bytes);
+    // Squares of finite `f32` values cannot overflow `f64`, so this detects NaN and infinity.
+    if !cand_norm_sq.is_finite() {
+        return Err(MemoryStoreError::CorruptData {
+            field: "embedding",
+            detail: "embedding must contain only finite numbers".to_owned(),
+        });
+    }
+    if is_stale_episode(
+        row.kind,
+        row.importance,
+        row.created_at,
+        row.last_accessed_at,
+        now,
+        config,
+    ) {
+        return Ok(None);
+    }
+    let cosine = cosine_from_parts(dot, query_norm, cand_norm_sq);
+    let reference_ts = row.last_accessed_at.unwrap_or(row.created_at);
+    let (score, breakdown) =
+        weighted_score(cosine, reference_ts, row.importance, now, config.weights);
+    Ok(Some(RankedCandidate {
+        key: RankKey {
+            score,
+            reference_ts,
+            importance: row.importance,
+            id: row.id,
+        },
+        breakdown,
+    }))
 }
 
 fn compare_relationship_memories(a: &Memory, b: &Memory) -> Ordering {
@@ -559,74 +687,88 @@ impl<C: Clock> MemoryRetriever<C> {
             let present_set: HashSet<&str> =
                 present_agents.iter().map(|pk| pk.0.as_str()).collect();
 
-            let (relationships, relationship_memories, present_rel_ids) = if present_set.is_empty()
-            {
-                (Vec::new(), Vec::new(), HashSet::new())
+            let relationships = if present_set.is_empty() {
+                Vec::new()
             } else {
-                let rel_records = self
-                    .store
+                self.store
                     .list_relationships_for_peers(agent_id, present_agents)
-                    .await?;
-                let mut rel_mems: Vec<Memory> = self
-                    .store
-                    .list_memories(agent_id, Some(MemoryKind::Relationship))
                     .await?
-                    .into_iter()
-                    .filter(|m| {
-                        m.subjects
-                            .iter()
-                            .any(|pk| present_set.contains(pk.0.as_str()))
-                    })
-                    .collect();
-                rel_mems.sort_by(compare_relationship_memories);
-                let rel_ids: HashSet<MemoryId> = rel_mems.iter().map(|m| m.id).collect();
-                (rel_records, rel_mems, rel_ids)
             };
 
-            let candidates = self
-                .store
-                .list_retrieval_candidates(agent_id, &query_embedding.model)
+            let mut tx = self.store.begin_read().await?;
+
+            let mut relationship_memories = if present_set.is_empty() {
+                Vec::new()
+            } else {
+                let ids =
+                    MemoryStore::list_relationship_memory_ids_on(&mut tx, agent_id, &present_set)
+                        .await?;
+                MemoryStore::get_memories_on(&mut tx, &ids).await?
+            };
+            relationship_memories.sort_by(compare_relationship_memories);
+            let present_rel_ids: HashSet<MemoryId> =
+                relationship_memories.iter().map(|m| m.id).collect();
+
+            // Phase 1: score every candidate without loading its content.
+            let query_values = query_embedding.values.as_slice();
+            let query_norm = vector_norm(query_values);
+            let mut total_candidates = 0_usize;
+            let mut ranked: Vec<RankedCandidate> = Vec::new();
+            let candidate_dim =
+                MemoryStore::candidate_dimension_on(&mut tx, agent_id, &query_embedding.model)
+                    .await?;
+            if let Some(dim) = candidate_dim {
+                if dim != query_embedding.dimension() {
+                    return Err(RetrievalError::QueryDimensionMismatch {
+                        model: query_embedding.model.clone(),
+                        expected: dim,
+                        found: query_embedding.dimension(),
+                    });
+                }
+                MemoryStore::visit_scoring_rows_on(
+                    &mut tx,
+                    agent_id,
+                    &query_embedding.model,
+                    dim,
+                    |row| {
+                        total_candidates += 1;
+                        let candidate =
+                            rank_scoring_row(&row, query_values, query_norm, now, &self.config)?;
+                        if self.config.top_k > 0 && !present_rel_ids.contains(&row.id) {
+                            ranked.extend(candidate);
+                        }
+                        Ok::<(), RetrievalError>(())
+                    },
+                )
                 .await?;
-
-            if let Some(first_dim) = candidates
-                .first()
-                .and_then(|m| m.embedding.as_ref().map(Embedding::dimension))
-                && first_dim != query_embedding.dimension()
-            {
-                return Err(RetrievalError::QueryDimensionMismatch {
-                    model: query_embedding.model.clone(),
-                    expected: first_dim,
-                    found: query_embedding.dimension(),
-                });
             }
 
-            let total_candidates = candidates.len();
-            let mut scored = Vec::new();
-            if self.config.top_k > 0 {
-                let query_norm = vector_norm(&query_embedding.values);
-                scored.reserve(candidates.len());
-                for memory in candidates {
-                    if present_rel_ids.contains(&memory.id) {
-                        continue;
-                    }
-                    if is_stale_low_importance_episode(&memory, now, &self.config) {
-                        continue;
-                    }
-                    scored.push(score_with_precomputed(
+            let compare =
+                |a: &RankedCandidate, b: &RankedCandidate| compare_rank_keys(&a.key, &b.key);
+            if ranked.len() > self.config.top_k {
+                ranked.select_nth_unstable_by(self.config.top_k, compare);
+                ranked.truncate(self.config.top_k);
+            }
+            ranked.sort_by(compare);
+
+            // Phase 2: load full records for the selected memories only.
+            let ids: Vec<MemoryId> = ranked.iter().map(|c| c.key.id).collect();
+            let mut loaded: HashMap<MemoryId, Memory> = MemoryStore::get_memories_on(&mut tx, &ids)
+                .await?
+                .into_iter()
+                .map(|m| (m.id, m))
+                .collect();
+            tx.commit().await.map_err(MemoryStoreError::from)?;
+            let scored: Vec<ScoredMemory> = ranked
+                .into_iter()
+                .filter_map(|c| {
+                    loaded.remove(&c.key.id).map(|memory| ScoredMemory {
                         memory,
-                        &query_embedding.values,
-                        query_norm,
-                        now,
-                        self.config.weights,
-                    ));
-                }
-
-                if scored.len() > self.config.top_k {
-                    scored.select_nth_unstable_by(self.config.top_k, compare_scored_memories);
-                    scored.truncate(self.config.top_k);
-                }
-                scored.sort_by(compare_scored_memories);
-            }
+                        score: c.key.score,
+                        breakdown: c.breakdown,
+                    })
+                })
+                .collect();
 
             tracing::debug!(
                 embedding_model = %query_embedding.model,
@@ -1586,11 +1728,152 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn two_phase_ranking_across_pages_matches_scoring_full_records() {
+        let store = Store::open_in_memory().await.unwrap();
+        let soul = test_soul(20);
+        let agent = soul.identity.agent_id;
+        store.insert_soul(&soul).await.unwrap();
+        let mems = store.memories();
+
+        let now = ts(1_806_000_000);
+        // Several scoring pages, and a dimension that leaves a remainder after the SIMD lanes.
+        let batch: Vec<Memory> = (0..700_usize)
+            .map(|i| {
+                let values: Vec<f32> = (0..19)
+                    .map(|d| ((i * 19 + d) as f32 * 0.37).sin())
+                    .collect();
+                make_memory(
+                    agent,
+                    MemoryKind::Episode,
+                    &format!("Observed event #{i}."),
+                    Some(Embedding::new("embed-v1", values).unwrap()),
+                    ((i % 10) + 1) as u8,
+                    (now - Duration::hours(i as i64 * 2)).unix_timestamp(),
+                )
+            })
+            .collect();
+        mems.insert_memories_batch(&batch).await.unwrap();
+
+        let config = RetrievalConfig::default().with_top_k(25);
+        let query_values: Vec<f32> = (0..19).map(|d| (d as f32 * 0.91).cos()).collect();
+        let query = Embedding::new("embed-v1", query_values).unwrap();
+
+        let mut expected: Vec<ScoredMemory> = mems
+            .list_retrieval_candidates(agent, "embed-v1")
+            .await
+            .unwrap()
+            .iter()
+            .filter(|m| !is_stale_low_importance_episode(m, now, &config))
+            .map(|m| score_memory(m, &query, now, config.weights).unwrap())
+            .collect();
+        expected.sort_by(compare_scored_memories);
+        expected.truncate(config.top_k);
+
+        let retriever =
+            MemoryRetriever::with_config_and_clock(mems, config, FixedClock::new(now)).unwrap();
+        let result = retriever.retrieve(agent, &query, &[]).await.unwrap();
+
+        // Exact equality: same records, order, scores and breakdowns.
+        assert_eq!(result.memories, expected);
+    }
+
+    #[tokio::test]
+    async fn retrieval_reports_corrupt_and_mixed_dimension_embeddings() {
+        let store = Store::open_in_memory().await.unwrap();
+        let soul = test_soul(21);
+        let agent = soul.identity.agent_id;
+        store.insert_soul(&soul).await.unwrap();
+        let mems = store.memories();
+
+        let now = ts(1_806_100_000);
+        let first = make_memory(
+            agent,
+            MemoryKind::Fact,
+            "First",
+            Some(Embedding::new("embed-v1", vec![1.0, 0.0]).unwrap()),
+            5,
+            now.unix_timestamp(),
+        );
+        let second = make_memory(
+            agent,
+            MemoryKind::Fact,
+            "Second",
+            Some(Embedding::new("embed-v1", vec![0.0, 1.0]).unwrap()),
+            5,
+            now.unix_timestamp(),
+        );
+        mems.insert_memories_batch(&[first, second.clone()])
+            .await
+            .unwrap();
+        let retriever = MemoryRetriever::with_config_and_clock(
+            mems,
+            RetrievalConfig::default(),
+            FixedClock::new(now),
+        )
+        .unwrap();
+        let query = Embedding::new("embed-v1", vec![1.0, 0.0]).unwrap();
+
+        // A NaN written behind the store's back must not enter the ranking.
+        let nan_blob: Vec<u8> = [f32::NAN, 0.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        sqlx::query("UPDATE memories SET embedding = ? WHERE id = ?")
+            .bind(nan_blob)
+            .bind(second.id.to_string())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            retriever.retrieve(agent, &query, &[]).await,
+            Err(RetrievalError::Store(MemoryStoreError::CorruptData {
+                field: "embedding",
+                ..
+            }))
+        ));
+
+        sqlx::query("UPDATE memories SET embedding = ?, embedding_dim = 1 WHERE id = ?")
+            .bind(1.0_f32.to_le_bytes().to_vec())
+            .bind(second.id.to_string())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            retriever.retrieve(agent, &query, &[]).await,
+            Err(RetrievalError::Store(
+                MemoryStoreError::EmbeddingDimensionMismatch { .. }
+            ))
+        ));
+    }
+
+    #[tokio::test]
     #[cfg_attr(
         debug_assertions,
         ignore = "10,000-memory <100ms latency AC is verified in release mode (`cargo test --release`)"
     )]
-    async fn retrieval_over_ten_thousand_memories_completes_under_100ms() {
+    async fn retrieval_over_ten_thousand_128_dim_memories_completes_under_100ms() {
+        assert_ten_thousand_retrieval_under_100ms(128).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "10,000-memory <100ms latency AC is verified in release mode (`cargo test --release`)"
+    )]
+    async fn retrieval_over_ten_thousand_768_dim_memories_completes_under_100ms() {
+        assert_ten_thousand_retrieval_under_100ms(768).await;
+    }
+
+    #[tokio::test]
+    #[cfg_attr(
+        debug_assertions,
+        ignore = "10,000-memory <100ms latency AC is verified in release mode (`cargo test --release`)"
+    )]
+    async fn retrieval_over_ten_thousand_1536_dim_memories_completes_under_100ms() {
+        assert_ten_thousand_retrieval_under_100ms(1536).await;
+    }
+
+    async fn assert_ten_thousand_retrieval_under_100ms(dim: usize) {
         let store = Store::open_in_memory().await.unwrap();
         let soul = test_soul(100);
         let agent = soul.identity.agent_id;
@@ -1599,13 +1882,13 @@ mod tests {
 
         let base_ts = 1_800_000_000_i64;
         let total = 10_000_usize;
-        let dim = 128_usize;
 
         let batch: Vec<Memory> = (0..total)
             .map(|i| {
-                let mut vec = vec![0.0_f32; dim];
+                let mut vec: Vec<f32> = (0..dim)
+                    .map(|d| ((i * 31 + d) as f32 * 0.0001).sin() * 0.05)
+                    .collect();
                 vec[i % dim] = 1.0;
-                vec[(i + 1) % dim] = (i as f32 * 0.0001).sin();
                 make_memory(
                     agent,
                     MemoryKind::Episode,

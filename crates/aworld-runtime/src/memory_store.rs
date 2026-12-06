@@ -21,6 +21,8 @@ use time::{OffsetDateTime, UtcOffset};
 use crate::store::Store;
 
 const PEER_QUERY_CHUNK_SIZE: usize = 500;
+const ID_QUERY_CHUNK_SIZE: usize = 500;
+const SCORING_PAGE_SIZE: i64 = 256;
 
 /// Errors from the memory and relationship store.
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +70,18 @@ pub enum MemoryStoreError {
         /// Human-readable description without private memory content.
         detail: String,
     },
+}
+
+/// The columns retrieval needs to score one candidate, borrowed from the SQLite row so that
+/// neither content nor a decoded vector is materialised for memories that are not selected.
+pub(crate) struct ScoringRow<'a> {
+    pub(crate) id: MemoryId,
+    pub(crate) kind: MemoryKind,
+    /// Packed little-endian `f32` values; the length matches the stored `embedding_dim`.
+    pub(crate) embedding: &'a [[u8; 4]],
+    pub(crate) importance: u8,
+    pub(crate) created_at: OffsetDateTime,
+    pub(crate) last_accessed_at: Option<OffsetDateTime>,
 }
 
 /// Persistent memory and relationship store backed by the local SQLite database.
@@ -334,6 +348,147 @@ impl MemoryStore {
             candidates.push(memory);
         }
         Ok(candidates)
+    }
+
+    /// Starts a transaction so the multi-query retrieval phases read one consistent snapshot.
+    pub(crate) async fn begin_read(
+        &self,
+    ) -> Result<Transaction<'static, Sqlite>, MemoryStoreError> {
+        Ok(self.pool.begin().await?)
+    }
+
+    /// Returns the embedding dimension shared by the retrieval candidates of `agent_id` for
+    /// `embedding_model`, or `None` if there are none. Answered from the index alone.
+    pub(crate) async fn candidate_dimension_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        agent_id: AgentId,
+        embedding_model: &str,
+    ) -> Result<Option<usize>, MemoryStoreError> {
+        validate_model_name("embedding_model", embedding_model)?;
+        let row = sqlx::query(
+            "SELECT MIN(embedding_dim) AS min_dim, MAX(embedding_dim) AS max_dim
+             FROM memories
+             WHERE agent_id = ? AND embedding_model = ?",
+        )
+        .bind(agent_id.to_string())
+        .bind(embedding_model)
+        .fetch_one(&mut **tx)
+        .await?;
+        let min: Option<i64> = row.try_get("min_dim")?;
+        let max: Option<i64> = row.try_get("max_dim")?;
+        let to_dim = |value: i64| {
+            usize::try_from(value).map_err(|_| MemoryStoreError::CorruptData {
+                field: "embedding_dim",
+                detail: format!("invalid stored dimension: {value}"),
+            })
+        };
+        match (min, max) {
+            (Some(min), Some(max)) if min != max => {
+                Err(MemoryStoreError::EmbeddingDimensionMismatch {
+                    agent_id,
+                    model: embedding_model.to_owned(),
+                    expected: to_dim(min)?,
+                    found: to_dim(max)?,
+                })
+            }
+            (Some(min), _) => Ok(Some(to_dim(min)?)),
+            _ => Ok(None),
+        }
+    }
+
+    /// Calls `visit` for every retrieval candidate of `agent_id` embedded with
+    /// `embedding_model` at `dimension` (see [`Self::candidate_dimension_on`]), loading only
+    /// the scoring columns.
+    ///
+    /// Rows are read in pages of [`SCORING_PAGE_SIZE`], so the memory held for embedding blobs
+    /// does not grow with the number of memories.
+    pub(crate) async fn visit_scoring_rows_on<E>(
+        tx: &mut Transaction<'_, Sqlite>,
+        agent_id: AgentId,
+        embedding_model: &str,
+        dimension: usize,
+        mut visit: impl FnMut(ScoringRow<'_>) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<MemoryStoreError>,
+    {
+        let agent_str = agent_id.to_string();
+        let dim_i64 = dim_to_i64(dimension)?;
+        let mut after_rowid = i64::MIN;
+        loop {
+            // Served by `idx_memories_agent_model`, whose entries end in the rowid.
+            let rows = sqlx::query(
+                "SELECT rowid AS row_id, id, kind, embedding, embedding_dim, importance,
+                        created_at, last_accessed_at
+                 FROM memories
+                 WHERE agent_id = ? AND embedding_model = ? AND embedding_dim = ? AND rowid > ?
+                 ORDER BY rowid
+                 LIMIT ?",
+            )
+            .bind(&agent_str)
+            .bind(embedding_model)
+            .bind(dim_i64)
+            .bind(after_rowid)
+            .bind(SCORING_PAGE_SIZE)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(MemoryStoreError::from)?;
+            let Some(last) = rows.last() else {
+                return Ok(());
+            };
+            after_rowid = last.try_get("row_id").map_err(MemoryStoreError::from)?;
+            for row in &rows {
+                visit(decode_scoring_row(row)?)?;
+            }
+        }
+    }
+
+    /// Returns the IDs of [`MemoryKind::Relationship`] memories of `agent_id` that have at
+    /// least one subject in `peers`, without loading content or embeddings.
+    pub(crate) async fn list_relationship_memory_ids_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        agent_id: AgentId,
+        peers: &HashSet<&str>,
+    ) -> Result<Vec<MemoryId>, MemoryStoreError> {
+        let rows = sqlx::query("SELECT id, subjects FROM memories WHERE agent_id = ? AND kind = ?")
+            .bind(agent_id.to_string())
+            .bind(MemoryKind::Relationship.as_str())
+            .fetch_all(&mut **tx)
+            .await?;
+        let mut ids = Vec::new();
+        for row in &rows {
+            let subjects: Vec<PublicKey> = serde_json::from_str(row.try_get("subjects")?)?;
+            if subjects.iter().any(|pk| peers.contains(pk.0.as_str())) {
+                ids.push(decode_memory_id(row)?);
+            }
+        }
+        Ok(ids)
+    }
+
+    /// Loads the full records for `ids`, in no particular order. Unknown IDs are omitted.
+    pub(crate) async fn get_memories_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        ids: &[MemoryId],
+    ) -> Result<Vec<Memory>, MemoryStoreError> {
+        let mut memories = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(ID_QUERY_CHUNK_SIZE) {
+            let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+                "SELECT id, agent_id, kind, content, embedding, embedding_model, embedding_dim,
+                        importance, created_at, last_accessed_at, subjects, source_ids
+                 FROM memories
+                 WHERE id IN (",
+            );
+            let mut separated = qb.separated(", ");
+            for id in chunk {
+                separated.push_bind(id.to_string());
+            }
+            separated.push_unseparated(")");
+            let rows = qb.build().fetch_all(&mut **tx).await?;
+            for row in &rows {
+                memories.push(decode_memory_row(row)?);
+            }
+        }
+        Ok(memories)
     }
 
     /// Returns the total number of memories stored for `agent_id`.
@@ -765,22 +920,78 @@ async fn insert_memory_in_tx(
     Ok(())
 }
 
-fn decode_memory_row(row: &SqliteRow) -> Result<Memory, MemoryStoreError> {
+fn decode_memory_id(row: &SqliteRow) -> Result<MemoryId, MemoryStoreError> {
     let id_str: &str = row.try_get("id")?;
-    let id = MemoryId::from_str(id_str).map_err(|err| MemoryStoreError::CorruptData {
+    MemoryId::from_str(id_str).map_err(|err| MemoryStoreError::CorruptData {
         field: "id",
         detail: err.to_string(),
-    })?;
+    })
+}
+
+fn decode_kind(row: &SqliteRow) -> Result<MemoryKind, MemoryStoreError> {
+    let kind_str: &str = row.try_get("kind")?;
+    MemoryKind::from_str(kind_str).map_err(|err| MemoryStoreError::CorruptData {
+        field: "kind",
+        detail: err.to_string(),
+    })
+}
+
+fn decode_importance(row: &SqliteRow) -> Result<u8, MemoryStoreError> {
+    let importance_i64: i64 = row.try_get("importance")?;
+    u8::try_from(importance_i64).map_err(|_| MemoryStoreError::CorruptData {
+        field: "importance",
+        detail: format!("out-of-range importance: {importance_i64}"),
+    })
+}
+
+/// Returns `(created_at, last_accessed_at)`.
+fn decode_timestamps(
+    row: &SqliteRow,
+) -> Result<(OffsetDateTime, Option<OffsetDateTime>), MemoryStoreError> {
+    let created_str: &str = row.try_get("created_at")?;
+    let created_at = OffsetDateTime::parse(created_str, &Rfc3339)?;
+    let last_accessed_str: Option<&str> = row.try_get("last_accessed_at")?;
+    let last_accessed_at = last_accessed_str
+        .map(|s| OffsetDateTime::parse(s, &Rfc3339))
+        .transpose()?;
+    Ok((created_at, last_accessed_at))
+}
+
+fn decode_scoring_row(row: &SqliteRow) -> Result<ScoringRow<'_>, MemoryStoreError> {
+    let bytes: &[u8] = row.try_get("embedding")?;
+    let dim: i64 = row.try_get("embedding_dim")?;
+    let (embedding, remainder) = bytes.as_chunks::<4>();
+    if embedding.is_empty()
+        || !remainder.is_empty()
+        || usize::try_from(dim).ok() != Some(embedding.len())
+    {
+        return Err(MemoryStoreError::CorruptData {
+            field: "embedding_dim",
+            detail: format!(
+                "stored dimension {dim} does not match blob length ({} bytes)",
+                bytes.len()
+            ),
+        });
+    }
+    let (created_at, last_accessed_at) = decode_timestamps(row)?;
+    Ok(ScoringRow {
+        id: decode_memory_id(row)?,
+        kind: decode_kind(row)?,
+        embedding,
+        importance: decode_importance(row)?,
+        created_at,
+        last_accessed_at,
+    })
+}
+
+fn decode_memory_row(row: &SqliteRow) -> Result<Memory, MemoryStoreError> {
+    let id = decode_memory_id(row)?;
     let agent_str: &str = row.try_get("agent_id")?;
     let agent_id = AgentId::from_str(agent_str).map_err(|err| MemoryStoreError::CorruptData {
         field: "agent_id",
         detail: err.to_string(),
     })?;
-    let kind_str: &str = row.try_get("kind")?;
-    let kind = MemoryKind::from_str(kind_str).map_err(|err| MemoryStoreError::CorruptData {
-        field: "kind",
-        detail: err.to_string(),
-    })?;
+    let kind = decode_kind(row)?;
     let content: String = row.try_get("content")?;
 
     let blob: Option<Vec<u8>> = row.try_get("embedding")?;
@@ -819,18 +1030,8 @@ fn decode_memory_row(row: &SqliteRow) -> Result<Memory, MemoryStoreError> {
         }
     };
 
-    let importance_i64: i64 = row.try_get("importance")?;
-    let importance = u8::try_from(importance_i64).map_err(|_| MemoryStoreError::CorruptData {
-        field: "importance",
-        detail: format!("out-of-range importance: {importance_i64}"),
-    })?;
-
-    let created_str: &str = row.try_get("created_at")?;
-    let created_at = OffsetDateTime::parse(created_str, &Rfc3339)?;
-    let last_accessed_str: Option<&str> = row.try_get("last_accessed_at")?;
-    let last_accessed_at = last_accessed_str
-        .map(|s| OffsetDateTime::parse(s, &Rfc3339))
-        .transpose()?;
+    let importance = decode_importance(row)?;
+    let (created_at, last_accessed_at) = decode_timestamps(row)?;
 
     let subjects_json: &str = row.try_get("subjects")?;
     let subjects: Vec<PublicKey> = serde_json::from_str(subjects_json)?;
