@@ -796,3 +796,58 @@ async fn oversized_text_is_rejected_by_the_server() {
     let reply = send(&mut client, frame(&say(&ada, &"x".repeat(1_000), now()))).await;
     assert!(matches!(reply, ServerFrame::Ack { .. }));
 }
+
+#[tokio::test]
+async fn gateway_reports_presence_changes() {
+    use crate::world::PresenceSignal;
+
+    let ada = key(1);
+    let store = MemoryStore::default();
+    store.active.lock().unwrap().insert(ada.public_key().0);
+    let (tx, _accepted) = mpsc::channel(16);
+    let (presence_tx, mut presence) = mpsc::channel(16);
+    let gateway = Gateway::new(store, vec!["Plaza".into()], tx).with_presence(presence_tx);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router(gateway)).await });
+
+    let mut client = connect(addr).await;
+    let status = json!({"type": "status", "agent": ada.public_key(), "state": "paused"});
+    // Status before authentication is refused.
+    assert_eq!(
+        code(&send(&mut client, status.clone()).await),
+        Some(ErrorCode::NotAuthenticated)
+    );
+    authenticate(&mut client, &ada).await;
+    assert_eq!(
+        presence.recv().await,
+        Some(PresenceSignal::Connected(ada.public_key()))
+    );
+    assert_eq!(
+        send(&mut client, status).await,
+        ServerFrame::Status {
+            agent: ada.public_key(),
+            state: ReportedState::Paused
+        }
+    );
+    assert_eq!(
+        presence.recv().await,
+        Some(PresenceSignal::Paused(ada.public_key(), true))
+    );
+
+    // A second connection takes over; closing the first one reports nothing.
+    let mut second = connect(addr).await;
+    authenticate(&mut second, &ada).await;
+    assert_eq!(
+        presence.recv().await,
+        Some(PresenceSignal::Connected(ada.public_key()))
+    );
+    drop(client);
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(presence.try_recv().is_err());
+    drop(second);
+    assert_eq!(
+        tokio::time::timeout(LONG, presence.recv()).await.unwrap(),
+        Some(PresenceSignal::Disconnected(ada.public_key()))
+    );
+}

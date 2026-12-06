@@ -353,3 +353,100 @@ proptest! {
         prop_assert_eq!(next.positions(), &expected);
     }
 }
+
+#[test]
+fn join_uses_last_location_or_the_default() {
+    let mut state = realm(&[]);
+    assert_eq!(
+        state.join(&key(1), Some("Library")),
+        Some(RealmEvent::Arrived {
+            agent: key(1),
+            location: "Library".into()
+        })
+    );
+    // First wake, and a last location that no longer exists, use the default location.
+    state.join(&key(2), None);
+    state.join(&key(3), Some("Moon"));
+    assert_eq!(state.location_of(&key(2)), Some("Plaza"));
+    assert_eq!(state.location_of(&key(3)), Some("Plaza"));
+    // Joining again keeps the agent where it is.
+    assert_eq!(state.join(&key(1), Some("Workshop")), None);
+    assert_eq!(state.location_of(&key(1)), Some("Library"));
+}
+
+#[test]
+fn leave_makes_the_agent_asleep() {
+    let mut state = realm(&[(1, "Workshop")]);
+    assert_eq!(
+        state.leave(&key(1)),
+        Some(RealmEvent::Left {
+            agent: key(1),
+            location: "Workshop".into()
+        })
+    );
+    assert_eq!(state.presence(&key(1)), PresenceState::Asleep);
+    assert_eq!(state.leave(&key(1)), None);
+}
+
+#[test]
+fn paused_agents_stay_present_but_cannot_act() {
+    let mut state = realm(&[(1, "Plaza")]);
+    assert!(state.set_paused(&key(1), true));
+    assert_eq!(state.presence(&key(1)), PresenceState::Paused);
+    assert_eq!(state.agents_at("Plaza").count(), 1);
+    let (state, events) = tick(state, &[(key(1), say("hi"))]);
+    assert_eq!(events, [rejected(1, reject::PAUSED)]);
+    let mut state = state;
+    assert!(
+        !state.set_paused(&key(9), true),
+        "asleep agents cannot be paused"
+    );
+    // Waking clears the pause.
+    state.join(&key(1), None);
+    assert_eq!(state.presence(&key(1)), PresenceState::Awake);
+}
+
+#[derive(Debug, Clone)]
+enum PresenceOp {
+    Join(u8, usize),
+    Leave(u8),
+    Pause(u8, bool),
+    Move(u8, usize),
+}
+
+fn arb_op() -> impl Strategy<Value = PresenceOp> {
+    prop_oneof![
+        (1u8..5, 0usize..4).prop_map(|(a, l)| PresenceOp::Join(a, l)),
+        (1u8..5).prop_map(PresenceOp::Leave),
+        (1u8..5, any::<bool>()).prop_map(|(a, p)| PresenceOp::Pause(a, p)),
+        (1u8..5, 0usize..4).prop_map(|(a, l)| PresenceOp::Move(a, l)),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn an_agent_is_never_in_two_locations(ops in proptest::collection::vec(arb_op(), 0..60)) {
+        let names = ["Plaza", "Library", "Workshop", "Moon"];
+        let mut state = realm(&[]);
+        for op in ops {
+            match op {
+                PresenceOp::Join(a, l) => { state.join(&key(a), Some(names[l])); }
+                PresenceOp::Leave(a) => { state.leave(&key(a)); }
+                PresenceOp::Pause(a, p) => { state.set_paused(&key(a), p); }
+                PresenceOp::Move(a, l) => {
+                    let action = Action::Move { location: names[l].into() };
+                    state = tick(state, &[(key(a), action)]).0;
+                }
+            }
+            for seed in 1u8..5 {
+                let agent = key(seed);
+                let places = DEFAULT_LOCATIONS
+                    .iter()
+                    .filter(|l| state.agents_at(l).any(|a| *a == agent))
+                    .count();
+                let expected = usize::from(state.presence(&agent) != PresenceState::Asleep);
+                prop_assert_eq!(places, expected);
+            }
+        }
+    }
+}

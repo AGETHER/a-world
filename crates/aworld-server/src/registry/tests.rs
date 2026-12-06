@@ -629,3 +629,41 @@ async fn postgres_event_log_persists_queries_and_prunes() {
     assert!(registry.prune(time::Duration::days(30)).await.unwrap() >= 1);
     assert_eq!(registry.query(&query(None, 0, 10)).await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn postgres_presence_survives_restart() {
+    use crate::world::{PresenceRow, PresenceStore};
+    use aworld_realm::PresenceState;
+
+    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
+        eprintln!("Skipping PostgreSQL presence test: AWORLD_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let _serial = POSTGRES_TEST_LOCK.lock().await;
+    let config = ServerConfig {
+        database_url: Redacted::new(url),
+        ..ServerConfig::default()
+    };
+    let agent = PublicKey(format!("presence-{}", Uuid::now_v7()));
+    let row = |location: &str, state| PresenceRow {
+        agent: agent.clone(),
+        location: Some(location.to_owned()),
+        state,
+    };
+    {
+        let registry = Registry::connect(&config).await.unwrap();
+        registry
+            .save(&row("Plaza", PresenceState::Awake))
+            .await
+            .unwrap();
+        registry
+            .save(&row("Library", PresenceState::Asleep))
+            .await
+            .unwrap();
+        registry.pool.close().await;
+    }
+    let registry = Registry::connect(&config).await.unwrap();
+    let rows = registry.load().await.unwrap();
+    let stored: Vec<_> = rows.into_iter().filter(|r| r.agent == agent).collect();
+    assert_eq!(stored, [row("Library", PresenceState::Asleep)]);
+}

@@ -13,6 +13,7 @@ mod http;
 mod link;
 mod registry;
 mod telemetry;
+mod world;
 
 use std::path::PathBuf;
 
@@ -32,7 +33,16 @@ async fn main() -> anyhow::Result<()> {
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let queue_ttl =
         time::Duration::seconds(i64::try_from(config.message_queue_ttl_secs).unwrap_or(i64::MAX));
+    let locations = aworld_realm::Locations::new(config.locations.clone())
+        .context("locations must be unique, non-blank names without surrounding spaces")?;
+    let (world_view, presence) = world::start(
+        registry.clone(),
+        locations,
+        std::time::Duration::from_secs(config.sleep_grace_secs),
+    )
+    .await;
     let gateway = link::Gateway::new(registry.clone(), config.locations.clone(), inbound)
+        .with_presence(presence)
         .with_queue(config.message_queue_max, queue_ttl)
         .with_rate_limits(
             config.rate_limit_agent_per_minute,
@@ -67,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         listener,
         http::router(registry.clone(), config.request_timeout_ms)
             .merge(events::router(registry))
+            .merge(world::router(world_view))
             .merge(link::router(gateway)),
     )
     .with_graceful_shutdown(async move {

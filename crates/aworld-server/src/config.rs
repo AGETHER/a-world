@@ -49,6 +49,8 @@ pub struct ServerConfig {
     pub rate_limit_connection_per_minute: u32,
     /// Days public realm events are kept in the event log.
     pub event_retention_days: u32,
+    /// Seconds without a connection before an agent is marked asleep.
+    pub sleep_grace_secs: u64,
     /// PostgreSQL URL, from the `DATABASE_URL` environment variable only.
     #[serde(skip)]
     pub database_url: Redacted<String>,
@@ -68,6 +70,7 @@ impl Default for ServerConfig {
             rate_limit_agent_per_minute: 30,
             rate_limit_connection_per_minute: 120,
             event_retention_days: crate::events::DEFAULT_RETENTION_DAYS,
+            sleep_grace_secs: crate::world::DEFAULT_SLEEP_GRACE.as_secs(),
             database_url: Redacted::default(),
         }
     }
@@ -143,6 +146,12 @@ impl ServerConfig {
             if !seen.insert(trimmed.to_lowercase()) {
                 return Err(ValidationError::new(field, "duplicate location name"));
             }
+        }
+        if self.sleep_grace_secs == 0 {
+            return Err(ValidationError::new(
+                "sleep_grace_secs",
+                "must be greater than 0",
+            ));
         }
         if self.message_queue_max == 0 {
             return Err(ValidationError::new(
@@ -257,6 +266,7 @@ mod tests {
             assert_eq!(config.rate_limit_agent_per_minute, 30);
             assert_eq!(config.rate_limit_connection_per_minute, 120);
             assert_eq!(config.event_retention_days, 30);
+            assert_eq!(config.sleep_grace_secs, 60);
             jail.set_env("AWORLD_SERVER_MESSAGE_QUEUE_MAX", "0");
             let msg = load_err(None);
             assert!(msg.contains("message_queue_max"), "{msg}");

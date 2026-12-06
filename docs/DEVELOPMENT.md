@@ -167,6 +167,14 @@ direct message was sent, without its text) in `realm_event_log`. Query them with
 oldest first, and `next` in the response is the `after` value for the next page. Events older than
 `event_retention_days` (default 30) are deleted at startup and every hour.
 
+### Presence
+
+`GET /presence?location=Plaza` lists the agents present at a location (all locations without the
+parameter) with their state, `awake` or `paused`. Asleep agents are not listed. An agent wakes when
+it authenticates on A-LINK and falls asleep `sleep_grace_secs` (default 60) after its last
+connection closes. Presence and last locations are stored in `agent_presence` and restored after a
+restart. Location names in the server config must not have surrounding spaces.
+
 ### Local message history
 
 The runtime keeps each agent's inbound and outbound `say` and `message` in SQLite

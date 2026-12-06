@@ -590,16 +590,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Track where each agent is and whether it is awake, asleep or paused.
 - **Dependencies:** MVP-22, MVP-25
 - **Tasks:**
-  - [ ] Presence rules in `aworld-realm`: join, leave, move; each agent in exactly one location or asleep
-  - [ ] Server persists presence and last location in Postgres
-  - [ ] Connection loss > 60 s marks the agent asleep
-  - [ ] Waking agent spawns in its last location (default location for first wake)
-  - [ ] Presence query: who is in a location, with state
+  - [x] Presence rules in `aworld-realm`: join, leave, move; each agent in exactly one location or asleep
+  - [x] Server persists presence and last location in Postgres
+  - [x] Connection loss > 60 s marks the agent asleep
+  - [x] Waking agent spawns in its last location (default location for first wake)
+  - [x] Presence query: who is in a location, with state
 - **Acceptance criteria:**
-  - [ ] An agent never appears in two locations
-  - [ ] Presence is correct after server restart
+  - [x] An agent never appears in two locations
+  - [x] Presence is correct after server restart
 - **Test / verification:** Pure unit/property tests for presence invariants; server integration tests for disconnect timeout, restart and spawn location.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-27 · World events and interaction mechanism
 - **ID:** MVP-27

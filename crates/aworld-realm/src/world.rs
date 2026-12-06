@@ -103,6 +103,8 @@ impl From<Locations> for Vec<String> {
 pub mod reject {
     /// The acting agent is not present in the realm.
     pub const NOT_PRESENT: &str = "not_present";
+    /// The agent is present but paused (e.g. budget exceeded) and cannot act.
+    pub const PAUSED: &str = "paused";
     /// The agent already acted in this tick.
     pub const ONE_ACTION_PER_TICK: &str = "one_action_per_tick";
     /// The destination is not a configured location.
@@ -124,6 +126,21 @@ pub struct RealmState {
     pub tick: u64,
     locations: Locations,
     positions: BTreeMap<PublicKey, String>,
+    /// Present agents that are paused. Always a subset of `positions`' keys.
+    #[serde(default)]
+    paused: BTreeSet<PublicKey>,
+}
+
+/// Presence of one agent (ARCHITECTURE §5): in exactly one location, or asleep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceState {
+    /// Present and acting.
+    Awake,
+    /// Present but not acting (e.g. budget exceeded or paused by the owner).
+    Paused,
+    /// Not present in any location.
+    Asleep,
 }
 
 impl RealmState {
@@ -133,6 +150,7 @@ impl RealmState {
             tick: 0,
             locations,
             positions: BTreeMap::new(),
+            paused: BTreeSet::new(),
         }
     }
 
@@ -152,7 +170,62 @@ impl RealmState {
             tick,
             locations,
             positions,
+            paused: BTreeSet::new(),
         })
+    }
+
+    /// `agent`'s presence state.
+    pub fn presence(&self, agent: &PublicKey) -> PresenceState {
+        if !self.positions.contains_key(agent) {
+            PresenceState::Asleep
+        } else if self.paused.contains(agent) {
+            PresenceState::Paused
+        } else {
+            PresenceState::Awake
+        }
+    }
+
+    /// Makes `agent` present (awake) at `last_location` if it is still configured, otherwise at
+    /// the default location. An agent that is already present stays where it is and becomes
+    /// awake; no event is produced then. Returns the `Arrived` event for a newly present agent.
+    pub fn join(&mut self, agent: &PublicKey, last_location: Option<&str>) -> Option<RealmEvent> {
+        self.paused.remove(agent);
+        if self.positions.contains_key(agent) {
+            return None;
+        }
+        let location = last_location
+            .filter(|name| self.locations.contains(name))
+            .unwrap_or_else(|| self.locations.default_location())
+            .to_owned();
+        self.positions.insert(agent.clone(), location.clone());
+        Some(RealmEvent::Arrived {
+            agent: agent.clone(),
+            location,
+        })
+    }
+
+    /// Makes `agent` asleep. Returns the `Left` event if it was present.
+    pub fn leave(&mut self, agent: &PublicKey) -> Option<RealmEvent> {
+        self.paused.remove(agent);
+        self.positions
+            .remove(agent)
+            .map(|location| RealmEvent::Left {
+                agent: agent.clone(),
+                location,
+            })
+    }
+
+    /// Pauses or resumes a present agent. Returns `false` if the agent is asleep.
+    pub fn set_paused(&mut self, agent: &PublicKey, paused: bool) -> bool {
+        if !self.positions.contains_key(agent) {
+            return false;
+        }
+        if paused {
+            self.paused.insert(agent.clone());
+        } else {
+            self.paused.remove(agent);
+        }
+        true
     }
 
     /// The configured locations.
@@ -222,6 +295,9 @@ fn apply(
     let Some(here) = state.positions.get(agent).cloned() else {
         return Err(reject::NOT_PRESENT);
     };
+    if state.paused.contains(agent) {
+        return Err(reject::PAUSED);
+    }
     if acted.contains(agent) {
         return Err(reject::ONE_ACTION_PER_TICK);
     }

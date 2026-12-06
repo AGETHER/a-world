@@ -109,10 +109,21 @@ impl Hub {
         }
     }
 
-    fn unregister(&self, connection: u64) {
-        if let Ok(mut routes) = self.routes.lock() {
-            routes.retain(|_, (owner, _)| *owner != connection);
-        }
+    /// Removes `connection`'s routes and returns the agents that had their latest route there
+    /// (agents that re-authenticated on another connection are not returned).
+    fn unregister(&self, connection: u64) -> Vec<String> {
+        let Ok(mut routes) = self.routes.lock() else {
+            return Vec::new();
+        };
+        let mut gone = Vec::new();
+        routes.retain(|agent, (owner, _)| {
+            let keep = *owner != connection;
+            if !keep {
+                gone.push(agent.clone());
+            }
+            keep
+        });
+        gone
     }
 
     /// Asks the recipient's connection, if any, to flush its queue.
@@ -147,6 +158,7 @@ pub(crate) struct Gateway<S> {
     queue_ttl: time::Duration,
     shutdown: watch::Receiver<bool>,
     agent_limit: rate::AgentLimiter,
+    presence: Option<mpsc::Sender<crate::world::PresenceSignal>>,
     connection_per_minute: u32,
 }
 
@@ -163,6 +175,7 @@ impl<S: LinkStore> Gateway<S> {
             shutdown,
             agent_limit: rate::AgentLimiter::new(rate::DEFAULT_AGENT_PER_MINUTE),
             connection_per_minute: rate::DEFAULT_CONNECTION_PER_MINUTE,
+            presence: None,
         }
     }
 
@@ -180,6 +193,21 @@ impl<S: LinkStore> Gateway<S> {
         self.queue_max = max;
         self.queue_ttl = ttl;
         self
+    }
+
+    /// Reports connections, disconnections and pause changes to the realm host.
+    #[must_use]
+    pub fn with_presence(mut self, presence: mpsc::Sender<crate::world::PresenceSignal>) -> Self {
+        self.presence = Some(presence);
+        self
+    }
+
+    async fn signal(&self, signal: crate::world::PresenceSignal) {
+        if let Some(presence) = &self.presence
+            && presence.send(signal).await.is_err()
+        {
+            tracing::warn!("realm host is not running; presence change dropped");
+        }
     }
 
     /// Closes every connection when `shutdown` becomes `true`.
@@ -223,6 +251,18 @@ enum ClientFrame {
         agent: PublicKey,
         id: Uuid,
     },
+    Status {
+        agent: PublicKey,
+        state: ReportedState,
+    },
+}
+
+/// Presence states a client may report for its agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReportedState {
+    Awake,
+    Paused,
 }
 
 /// Frames sent by the server.
@@ -241,6 +281,10 @@ pub(crate) enum ServerFrame {
     },
     Deliver {
         envelope: Value,
+    },
+    Status {
+        agent: PublicKey,
+        state: ReportedState,
     },
     Error {
         code: ErrorCode,
@@ -302,6 +346,8 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
     let connection = gateway.hub.connection_id();
     let (notify_tx, mut notify_rx) = mpsc::channel::<String>(NOTIFY_CAPACITY);
     let mut shutdown = gateway.shutdown.clone();
+    // Without a live shutdown sender there is nothing to wait for.
+    let mut watch_shutdown = true;
     tracing::debug!("a-link connection opened");
     loop {
         let frames = tokio::select! {
@@ -326,8 +372,10 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
                 }
             }
             Some(agent) = notify_rx.recv() => flush_queue(&gateway, &mut session, &agent).await,
-            changed = shutdown.changed() => {
-                if changed.is_err() || *shutdown.borrow() {
+            changed = shutdown.changed(), if watch_shutdown => {
+                if changed.is_err() {
+                    watch_shutdown = false;
+                } else if *shutdown.borrow() {
                     let _ = socket.send(Message::Close(None)).await;
                     break;
                 }
@@ -338,7 +386,11 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
             break;
         }
     }
-    gateway.hub.unregister(connection);
+    for agent in gateway.hub.unregister(connection) {
+        gateway
+            .signal(crate::world::PresenceSignal::Disconnected(PublicKey(agent)))
+            .await;
+    }
     tracing::debug!(
         agents = session.authenticated.len(),
         "a-link connection closed"
@@ -424,7 +476,7 @@ async fn handle_text<S: LinkStore>(
             Some(error(
                 ErrorCode::BadFrame,
                 None,
-                "expected a JSON object with type hello, auth, envelope or received",
+                "expected a JSON object with type hello, auth, envelope, received or status",
             )),
             None,
         );
@@ -434,7 +486,12 @@ async fn handle_text<S: LinkStore>(
         ClientFrame::Auth { agent, sig } => {
             let reply = auth(session, agent, &sig);
             let flush = match &reply {
-                ServerFrame::Authenticated { agent } => Some(agent.0.clone()),
+                ServerFrame::Authenticated { agent } => {
+                    gateway
+                        .signal(crate::world::PresenceSignal::Connected(agent.clone()))
+                        .await;
+                    Some(agent.0.clone())
+                }
                 _ => None,
             };
             (Some(reply), flush)
@@ -456,6 +513,25 @@ async fn handle_text<S: LinkStore>(
                 }
             }
             (None, None)
+        }
+        ClientFrame::Status { agent, state } => {
+            if !session.authenticated.contains(&agent.0) {
+                return (
+                    Some(error(
+                        ErrorCode::NotAuthenticated,
+                        None,
+                        "agent is not authenticated on this connection",
+                    )),
+                    None,
+                );
+            }
+            gateway
+                .signal(crate::world::PresenceSignal::Paused(
+                    agent.clone(),
+                    state == ReportedState::Paused,
+                ))
+                .await;
+            (Some(ServerFrame::Status { agent, state }), None)
         }
     }
 }
