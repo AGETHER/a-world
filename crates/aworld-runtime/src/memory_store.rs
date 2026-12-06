@@ -96,20 +96,22 @@ impl MemoryStore {
     /// Enforces field validation, owning-agent existence, unique memory ID, and consistent
     /// embedding dimension for `(agent_id, embedding.model)`.
     pub async fn insert_memory(&self, memory: &Memory) -> Result<(), MemoryStoreError> {
-        memory.validate()?;
         let mut tx = self.pool.begin().await?;
-        if let Some(embedding) = &memory.embedding {
-            check_existing_dimension(
-                &mut tx,
-                memory.agent_id,
-                &embedding.model,
-                embedding.dimension(),
-            )
-            .await?;
-        }
-        insert_memory_in_tx(&mut tx, memory).await?;
+        Self::insert_memory_on(&mut tx, memory).await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    pub(crate) async fn insert_memory_on(
+        tx: &mut Transaction<'_, Sqlite>,
+        memory: &Memory,
+    ) -> Result<(), MemoryStoreError> {
+        memory.validate()?;
+        if let Some(embedding) = &memory.embedding {
+            check_existing_dimension(tx, memory.agent_id, &embedding.model, embedding.dimension())
+                .await?;
+        }
+        insert_memory_in_tx(tx, memory).await
     }
 
     /// Inserts a slice of memories in a single atomic transaction.
@@ -212,6 +214,14 @@ impl MemoryStore {
         agent_id: AgentId,
         kind: Option<MemoryKind>,
     ) -> Result<Vec<Memory>, MemoryStoreError> {
+        Self::list_memories_on(&self.pool, agent_id, kind).await
+    }
+
+    pub(crate) async fn list_memories_on<'e>(
+        executor: impl sqlx::SqliteExecutor<'e>,
+        agent_id: AgentId,
+        kind: Option<MemoryKind>,
+    ) -> Result<Vec<Memory>, MemoryStoreError> {
         let rows =
             match kind {
                 Some(kind) => sqlx::query(
@@ -223,7 +233,7 @@ impl MemoryStore {
                 )
                 .bind(agent_id.to_string())
                 .bind(kind.as_str())
-                .fetch_all(&self.pool)
+                .fetch_all(executor)
                 .await?,
                 None => sqlx::query(
                     "SELECT id, agent_id, kind, content, embedding, embedding_model, embedding_dim,
@@ -233,7 +243,7 @@ impl MemoryStore {
                      ORDER BY created_at ASC, id ASC",
                 )
                 .bind(agent_id.to_string())
-                .fetch_all(&self.pool)
+                .fetch_all(executor)
                 .await?,
             };
         rows.iter().map(decode_memory_row).collect()

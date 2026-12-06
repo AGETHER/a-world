@@ -1,12 +1,14 @@
 //! Local lifecycle state and its persisted transition history (AGENT_LIFECYCLE §1).
 
+use aworld_core::memory::{Memory, MemoryId, MemoryKind};
 use aworld_core::soul::{AgentId, SOUL_SCHEMA, Soul};
-use sqlx::SqliteConnection;
+use sqlx::{Sqlite, SqliteConnection, Transaction};
 use time::OffsetDateTime;
 
 use crate::config::RuntimeConfig;
 use crate::identity::{self, IdentityError, SecretStore};
 use crate::store::{Store, StoreError, rfc3339};
+use crate::{MemoryStore, MemoryStoreError};
 
 /// The local lifecycle state of an agent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,7 +51,7 @@ impl AgentState {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Draft => "draft",
             Self::Born => "born",
@@ -94,7 +96,7 @@ pub enum TransitionReason {
 }
 
 impl TransitionReason {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::WizardFinished => "wizard_finished",
             Self::FirstWake => "first_wake",
@@ -140,12 +142,21 @@ pub enum LifecycleError {
         /// Configured limit.
         limit: u32,
     },
+    /// Startup cleared an interrupted birth reservation before its write began.
+    #[error("birth reservation was cleared during startup; retry birth")]
+    BirthInterrupted,
+    /// An agent must be Awake to persist a step.
+    #[error("agent {0} is not awake")]
+    StepNotAwake(AgentId),
     /// Birth also needs wizard data and must use the birth API.
     #[error("use the birth operation to finish the wizard")]
     BirthRequired,
     /// The local store operation failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The birth episode could not be stored.
+    #[error(transparent)]
+    Memory(#[from] MemoryStoreError),
     /// The agent identity operation failed.
     #[error(transparent)]
     Identity(#[from] IdentityError),
@@ -191,7 +202,7 @@ pub(crate) async fn latest_state(
     })
 }
 
-async fn current_state(
+pub(crate) async fn current_state(
     conn: &mut SqliteConnection,
     id: AgentId,
 ) -> Result<Option<AgentState>, StoreError> {
@@ -206,7 +217,7 @@ async fn current_state(
     Ok(exists.then_some(AgentState::Born))
 }
 
-async fn record_event(
+pub(crate) async fn record_event(
     conn: &mut SqliteConnection,
     id: Option<AgentId>,
     state: AgentState,
@@ -267,15 +278,27 @@ impl Store {
         keychain: &dyn SecretStore,
         config: &RuntimeConfig,
     ) -> Result<Soul, LifecycleError> {
+        let id = draft.unwrap_or_default();
+        sqlx::query("INSERT OR IGNORE INTO pending_births (agent_id) VALUES (?)")
+            .bind(id.to_string())
+            .execute(&self.pool)
+            .await?;
+
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let (id, from) = match draft {
-            Some(id) => (
-                id,
-                current_state(&mut tx, id)
-                    .await?
-                    .ok_or(StoreError::NotFound(id))?,
-            ),
-            None => (AgentId::new(), AgentState::Draft),
+        let reserved: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pending_births WHERE agent_id = ?)")
+                .bind(id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        if !reserved {
+            return Err(LifecycleError::BirthInterrupted);
+        }
+        let from = if draft.is_some() {
+            current_state(&mut tx, id)
+                .await?
+                .ok_or(StoreError::NotFound(id))?
+        } else {
+            AgentState::Draft
         };
         check_transition(from, AgentState::Born)?;
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM souls")
@@ -297,7 +320,7 @@ impl Store {
         soul.meta.updated_at = at;
         let result = async {
             Self::insert_soul_on(&mut tx, &soul).await?;
-            write_birth_memory(&mut tx, &soul)?;
+            write_birth_memory(&mut tx, &soul).await?;
             record_event(
                 &mut tx,
                 Some(id),
@@ -306,6 +329,7 @@ impl Store {
                 TransitionReason::WizardFinished.as_str(),
             )
             .await?;
+            clear_birth_intent(&mut tx, id).await?;
             tx.commit().await?;
             Ok::<(), LifecycleError>(())
         }
@@ -339,6 +363,15 @@ impl Store {
         if to == AgentState::Born {
             return Err(LifecycleError::BirthRequired);
         }
+        if to == AgentState::Awake {
+            let data: String =
+                sqlx::query_scalar("SELECT public_key FROM souls WHERE agent_id = ?")
+                    .bind(id.to_string())
+                    .fetch_optional(&mut *tx)
+                    .await?
+                    .ok_or(StoreError::NotFound(id))?;
+            identity::verify_identity(keychain, id, &aworld_core::soul::PublicKey(data))?;
+        }
         let at = OffsetDateTime::now_utc();
         if to != AgentState::Deleted {
             record_event(&mut tx, Some(id), to, at, reason.as_str()).await?;
@@ -346,7 +379,8 @@ impl Store {
             return Ok(to);
         }
 
-        delete_agent_artifacts(&mut tx, id)?;
+        // The soul deletion cascades to memories, their source index and relationships.
+        // Trace (MVP-17) and local message history (MVP-24) purges are pending.
         for query in [
             "DELETE FROM agent_lifecycle_events WHERE agent_id = ?",
             "DELETE FROM souls WHERE agent_id = ?",
@@ -356,6 +390,7 @@ impl Store {
                 .execute(&mut *tx)
                 .await?;
         }
+        clear_birth_intent(&mut tx, id).await?;
         record_event(&mut tx, None, to, at, reason.as_str()).await?;
 
         let account = identity::key_account(id);
@@ -382,6 +417,17 @@ impl Store {
     }
 }
 
+pub(crate) async fn clear_birth_intent(
+    conn: &mut SqliteConnection,
+    id: AgentId,
+) -> Result<(), StoreError> {
+    sqlx::query("DELETE FROM pending_births WHERE agent_id = ?")
+        .bind(id.to_string())
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
 fn with_recovery(
     operation: LifecycleError,
     recovery: Result<impl Sized, IdentityError>,
@@ -395,18 +441,26 @@ fn with_recovery(
     }
 }
 
-// MVP-10 adds the birth episode here, using this transaction so the soul,
-// episode and Born event commit together.
-#[allow(clippy::unnecessary_wraps)]
-fn write_birth_memory(_conn: &mut SqliteConnection, _soul: &Soul) -> Result<(), StoreError> {
-    Ok(())
-}
-
-// MVP-10, MVP-17 and MVP-24 add memory, trace and local message purges here,
-// inside the transaction and before removing the soul. Those tables do not exist yet.
-#[allow(clippy::unnecessary_wraps)]
-fn delete_agent_artifacts(_conn: &mut SqliteConnection, _id: AgentId) -> Result<(), StoreError> {
-    Ok(())
+async fn write_birth_memory(
+    tx: &mut Transaction<'_, Sqlite>,
+    soul: &Soul,
+) -> Result<(), MemoryStoreError> {
+    MemoryStore::insert_memory_on(
+        tx,
+        &Memory {
+            id: MemoryId::new(),
+            agent_id: soul.identity.agent_id,
+            kind: MemoryKind::Episode,
+            content: "I was born.".to_owned(),
+            embedding: None,
+            importance: 10,
+            created_at: soul.identity.born_at,
+            last_accessed_at: None,
+            subjects: vec![],
+            source_ids: vec![],
+        },
+    )
+    .await
 }
 
 #[cfg(test)]

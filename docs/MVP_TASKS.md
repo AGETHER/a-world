@@ -295,13 +295,15 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
   - [x] States Draft, Born, Awake, Paused, Asleep, Retired, Deleted with an explicit transition table
   - [x] Illegal transitions return typed errors
   - [x] Each transition is persisted with timestamp and reason (e.g. `budget_exceeded`, `user_pause`)
-  - [ ] Draft → Born creates keypair, soul v1 and a birth memory atomically
-  - [ ] Delete removes soul, memories, traces, local message history and keychain entry; Retired makes the soul read-only
+  - [x] Draft → Born creates keypair, soul v1 and a birth memory atomically
+  - [x] Delete removes soul, memories, memory source index, relationships and keychain entry; Retired makes the soul read-only
+  - [ ] Delete removes traces (MVP-17) and local message history (MVP-24)
   - [x] Agent limit per device (default 3) enforced on Born
 - **Acceptance criteria:**
   - [x] Every transition in the lifecycle table is implemented and no other
   - [x] Failed Draft → Born leaves no partial data
-  - [ ] Deleted agent leaves no rows and no keychain entry
+  - [x] Deleted agent leaves no linked rows in the implemented tables and no keychain entry
+  - [ ] Verify deletion of trace and local message history rows when those tables exist
 - **Test / verification:** Table-driven tests for all legal and illegal transitions; failure-injection test for atomic birth; deletion completeness test.
 - **Status:** `IN REVIEW`
 
@@ -312,17 +314,18 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Guarantee no agent data or state is lost across restarts or crashes ([PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity)).
 - **Dependencies:** MVP-07, MVP-10, MVP-12
 - **Tasks:**
-  - [ ] On startup, load all agents and their last persisted state
-  - [ ] Agents that were Awake at shutdown resume Awake (configurable); others keep their state
-  - [ ] Crash recovery: an agent found mid-step is restored to its last committed state; partial step data rolled back
-  - [ ] Soul export/import (JSON, never with private key or API keys); import rejects a duplicate `public_key`
-  - [ ] Corrupt DB or missing key: stop that agent, surface an error, never auto-delete
+  - [x] On startup, load all agents and their last persisted state
+  - [x] Agents that were Awake at shutdown resume Awake (configurable); others keep their state
+  - [x] Crash recovery: an agent found mid-step is restored to its last committed state; partial step data rolled back
+  - [x] Detect and retain orphaned keychain entries from interrupted births
+  - [x] Soul export/import (JSON, never with private key or API keys); import rejects a duplicate `public_key`
+  - [x] Corrupt DB or missing key: stop that agent, surface an error, never auto-delete
 - **Acceptance criteria:**
-  - [ ] Kill -9 during a step, restart: soul, memories, goals and state equal the last committed values
-  - [ ] Export → delete → import restores an identical soul (except private key handling documented)
-  - [ ] Missing keychain entry produces a visible error, not data loss
+  - [x] Kill -9 during a step, restart: soul, memories, goals and state equal the last committed values
+  - [x] Export → delete → import restores an identical soul (except private key handling documented)
+  - [x] Missing keychain entry produces a visible error, not data loss
 - **Test / verification:** Integration test that kills the runtime process mid-step and verifies DB state after restart; export/import round-trip test; corrupt-DB test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ---
 

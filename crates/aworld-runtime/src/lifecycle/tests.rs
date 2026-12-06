@@ -71,6 +71,11 @@ async fn birth_rolls_back_rows_and_key_on_database_failure() {
         .await
         .unwrap();
     assert_eq!(events, 0);
+    let memories: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memories")
+        .fetch_one(&store.pool)
+        .await
+        .unwrap();
+    assert_eq!(memories, 0);
     assert_eq!(format!("{keychain:?}"), "MemoryKeychain(0 secrets)");
 }
 
@@ -325,4 +330,55 @@ async fn concurrent_births_cannot_share_the_last_slot() {
     assert_eq!(format!("{keychain:?}"), "MemoryKeychain(1 secrets)");
     store.close().await;
     tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() {
+    use aworld_core::memory::RelationshipRecord;
+
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    let agent = store
+        .birth_agent(None, soul(1), &keychain, &RuntimeConfig::default())
+        .await
+        .unwrap();
+    let id = agent.identity.agent_id;
+    let memories = store.memories();
+    let episodes = memories
+        .list_memories(id, Some(MemoryKind::Episode))
+        .await
+        .unwrap();
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(episodes[0].created_at, agent.identity.born_at);
+    let reflection = Memory {
+        id: MemoryId::new(),
+        kind: MemoryKind::Reflection,
+        source_ids: vec![episodes[0].id],
+        ..episodes[0].clone()
+    };
+    memories.insert_memory(&reflection).await.unwrap();
+    memories
+        .upsert_relationship(&RelationshipRecord {
+            agent_id: id,
+            peer_public_key: agent.identity.public_key,
+            summary: "First encounter".to_owned(),
+            sentiment: 0.0,
+            last_seen: agent.identity.born_at,
+        })
+        .await
+        .unwrap();
+    let counts = "SELECT (SELECT COUNT(*) FROM memories), (SELECT COUNT(*) FROM memory_sources), (SELECT COUNT(*) FROM relationships)";
+    let before: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
+    assert_eq!(before, (2, 1, 1));
+    store
+        .transition_agent(
+            id,
+            AgentState::Deleted,
+            TransitionReason::UserDelete,
+            &keychain,
+        )
+        .await
+        .unwrap();
+    let after: (i64, i64, i64) = sqlx::query_as(counts).fetch_one(&store.pool).await.unwrap();
+    assert_eq!(after, (0, 0, 0));
 }

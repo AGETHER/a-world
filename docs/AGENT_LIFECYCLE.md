@@ -36,7 +36,20 @@
 | any → Retired | User retire | Read-only; deregister presence |
 | any → Deleted | User delete + confirm | Hard delete local data and keys; ask server to drop profile and queue |
 
-App start default: agents that were Awake when the app closed wake automatically (configurable).
+At startup, the runtime loads every agent and its last committed state. By default it
+resumes agents last recorded as Awake and agents put to sleep by `app_closed` from
+Awake. Set `resume_awake_on_startup = false` in the runtime TOML file or
+`AWORLD_RUNTIME_RESUME_AWAKE_ON_STARTUP=false` to keep those agents Asleep. User sleep,
+pause, retirement, and draft states remain as recorded. This startup decision is local.
+Realm registration and reconnect are separate work.
+
+Birth records a SQLite intent before creating the keychain entry. The soul, birth
+episode, Born event, and intent removal commit together. On startup, an intent
+without a soul and with a keychain entry produces a warning and a typed report
+entry. The runtime retains the key and intent for explicit owner action. An intent
+without a key is cleared. Startup also checks registered drafts for keys from
+before the migration. The portable keychain API cannot discover older orphan keys
+for unregistered drafts because their agent IDs were never committed.
 
 ## 2. The agent loop (Awake only)
 
@@ -60,6 +73,13 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 
 Invalid output → one retry with the validation error appended → fallback `wait`. Never crash the loop.
 
+For step persistence, keep inference and network calls outside the database write
+transaction. After computing the local updates, put the step's soul, goals, memories
+and lifecycle writes in one `Store::begin_step` transaction. Publish in-memory
+changes only after commit. On restart, SQLite rolls back uncommitted writes and
+the runtime loads the last committed values. The transaction marks the in-progress
+write phase. This does not roll back an action already accepted by the realm.
+
 **Trace:** each step writes `{step_id, tick, perception, recalled_ids, prompt_hash, raw_output, action, result, tokens, latency_ms}`. Full prompts are kept for the last 200 steps per agent (configurable) for the inspector.
 
 ## 3. Background jobs
@@ -78,7 +98,8 @@ Invalid output → one retry with the validation error appended → fallback `wa
 | LLM provider error / timeout | Backoff (2 s, 4 s, 8 s) on the primary chat provider; after 3 fails → fallback provider if one is configured and consented (see §5), otherwise Paused with reason |
 | Server unreachable | Reconnect with backoff; after 60 s → Asleep; continue in sandbox only if user chooses |
 | Action rejected by realm | Record as episode ("I couldn't…"), continue |
-| Corrupt soul / DB error | Stop agent, surface error in UI, never auto-delete data |
+| Corrupt soul / DB error | Stop the affected agent and surface the typed error. A database-wide error stops startup. Preserve the data. |
+| Missing, corrupt or mismatched signing key | Keep the affected agent stopped and surface the typed error. Preserve the soul, memories and last committed lifecycle state. |
 
 ## 5. Fallback provider
 
