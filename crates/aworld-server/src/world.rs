@@ -243,29 +243,12 @@ impl<S: PresenceStore + EventLog> World<S> {
 
     /// Sends `event` to every present agent that perceives it, except its actor.
     fn route(&self, tick: u64, event: &RealmEvent) {
-        let (actor, places): (&PublicKey, Vec<&str>) = match event {
-            RealmEvent::Said {
-                agent, location, ..
-            }
-            | RealmEvent::Arrived { agent, location }
-            | RealmEvent::Left { agent, location } => (agent, vec![location.as_str()]),
-            RealmEvent::Moved { agent, from, to } => (agent, vec![from.as_str(), to.as_str()]),
-            // Direct messages travel through the recipient's queue; outcomes cover the rest.
-            RealmEvent::Messaged { .. }
-            | RealmEvent::ActionAccepted { .. }
-            | RealmEvent::ActionRejected { .. } => return,
-        };
-        // Collect only the listeners under the lock instead of cloning the whole realm.
-        let Some(listeners) = self.with_state(|state| {
-            places
-                .iter()
-                .flat_map(|place| state.agents_at(place))
-                .filter(|agent| *agent != actor)
-                .cloned()
-                .collect::<Vec<_>>()
-        }) else {
-            return;
-        };
+        if let Some(listeners) = self.with_state(|state| state.recipients(event)) {
+            self.deliver(tick, event, listeners);
+        }
+    }
+
+    fn deliver(&self, tick: u64, event: &RealmEvent, listeners: Vec<PublicKey>) {
         for listener in listeners {
             self.push(
                 &listener,
@@ -303,28 +286,29 @@ impl<S: PresenceStore + EventLog> World<S> {
             .iter()
             .map(|(agent, _, action)| (agent.clone(), action.clone()))
             .collect();
-        let Some((tick, results)) = self.with_state(|state| {
-            let (next, results) = aworld_realm::tick(state.clone(), &actions);
-            *state = next;
-            (state.tick, results)
+        let Some((tick, routed)) = self.with_state(|state| {
+            let routed = state.tick_with_recipients(&actions);
+            (state.tick, routed)
         }) else {
             return;
         };
         let now = OffsetDateTime::now_utc();
-        for ((agent, id, _), event) in pending.iter().zip(&results) {
-            match event {
+        let mut results = Vec::with_capacity(routed.len());
+        for ((agent, id, _), (event, listeners)) in pending.iter().zip(routed) {
+            match &event {
                 RealmEvent::ActionRejected { reason, .. } => {
                     self.outcome(agent, *id, Some(reason.clone()));
                 }
                 event => {
                     self.outcome(agent, *id, None);
-                    self.route(tick, event);
+                    self.deliver(tick, event, listeners);
                     if let RealmEvent::Moved { .. } = event {
                         self.persist(agent).await;
                         self.send_presence(agent);
                     }
                 }
             }
+            results.push(event);
         }
         events::record(&self.store, &results, now).await;
     }
