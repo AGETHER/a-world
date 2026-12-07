@@ -443,7 +443,9 @@ proptest! {
                 }
             }
             let mut seen = BTreeSet::new();
-            for location in names {
+            // Scan every configured location, not only the ones the ops target, so the
+            // check stays complete when `arb_state` places agents elsewhere.
+            for location in DEFAULT_LOCATIONS.iter().copied().chain(["Moon"]) {
                 let expected: Vec<_> = state.positions().iter()
                     .filter(|(_, at)| at.as_str() == location)
                     .map(|(agent, _)| agent)
