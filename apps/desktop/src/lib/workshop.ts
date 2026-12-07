@@ -238,6 +238,15 @@ export function colourOf(look: Look, category: ColourCategoryId): string {
   return look.colours[category] ?? optionFor(category, look[category]).color;
 }
 
+/**
+ * A readable summary of the look: one "Category: option" line per category (CHW-9a). The
+ * labels are plain text, never markup, so it can be shown as text or read out loud. It is
+ * the fallback when the 3D preview cannot be drawn.
+ */
+export function describeLook(look: Look): string[] {
+  return CATEGORIES.map(({ id }) => `${PART_HEADING[id]}: ${optionFor(id, look[id]).label}`);
+}
+
 export interface WorkshopState {
   look: Look;
   /** Previous looks, newest last. */

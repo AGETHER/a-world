@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
@@ -6,10 +6,26 @@ import { buildCharacter, disposeCharacter } from "../lib/characterModel";
 import { NO_ASSETS, disposePartAssets, loadPartAssets, type PartAssets } from "../lib/partAssets";
 import { clampDelta, poseFrame, type PoseId } from "../lib/poses";
 import { applyPose } from "../lib/rig";
-import type { Look } from "../lib/workshop";
+import {
+  INITIAL_STAGE,
+  stageIsVisible,
+  stageKeyAction,
+  stageState,
+  watchContext,
+  type StageState,
+} from "../lib/stageControls";
+import { describeLook, type Look } from "../lib/workshop";
 
 /** The shortest time between two animation frames (CHW-6). */
 const FRAME_MS = 1000 / 30 - 2;
+
+/** How far one key press turns the camera, in radians (CHW-9a). */
+const TURN_STEP = Math.PI / 6;
+/** How far one key press tilts the camera, in radians (CHW-9a). */
+const TILT_STEP = Math.PI / 18;
+/** How far one key press zooms the camera (CHW-9a). */
+const ZOOM_IN = 0.85;
+const ZOOM_OUT = 1.18;
 
 interface Scene {
   renderer: THREE.WebGLRenderer;
@@ -33,6 +49,21 @@ function webglAvailable(): boolean {
 }
 
 /**
+ * Shown while the graphics context is lost (CHW-9a): the preview cannot be drawn until the
+ * graphics device comes back.
+ */
+export function ContextLostNotice() {
+  return (
+    <p
+      role="status"
+      className="absolute inset-0 grid place-items-center p-8 text-center text-muted"
+    >
+      The 3D preview paused because the graphics device was reset.
+    </p>
+  );
+}
+
+/**
  * Interactive 3D preview of the character: drag to rotate, wheel or pinch to zoom.
  * The scene is created once; a new look swaps only the character model. The idle animation
  * (CHW-6) runs while the page is visible and the canvas is on screen; with reduced motion
@@ -46,6 +77,8 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
   // The time of the animation, kept across the changes of the pose.
   const clock = useRef(0);
   const [failed] = useState(() => !webglAvailable());
+  // The graphics context can be lost and restored while the app is open (CHW-9a).
+  const [health, setHealth] = useState<StageState>(INITIAL_STAGE);
   // Authored part models load once; until then (or if they fail) the primitives are shown.
   const [assets, setAssets] = useState<PartAssets>(NO_ASSETS);
   useEffect(() => {
@@ -115,7 +148,13 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     controls.maxPolarAngle = Math.PI / 2 - 0.05;
     controls.update();
 
-    const render = () => renderer.render(scene, camera);
+    // Nothing is drawn while the page is hidden or the graphics context is lost (CHW-9a).
+    let contextLost = false;
+    const visible = () => stageIsVisible(document.visibilityState);
+    const render = () => {
+      if (contextLost || !visible()) return;
+      renderer.render(scene, camera);
+    };
     const resize = () => {
       const w = el.clientWidth || 1;
       const h = el.clientHeight || 1;
@@ -131,6 +170,11 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     // Render on demand: damping needs frames only while the user moves the camera.
     let frame = 0;
     const tick = () => {
+      // A hidden page draws nothing, not even the damping frames.
+      if (!visible()) {
+        frame = 0;
+        return;
+      }
       if (controls.update()) {
         render();
         frame = requestAnimationFrame(tick);
@@ -140,9 +184,30 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     };
     const onChange = () => {
       render();
-      if (!frame) frame = requestAnimationFrame(tick);
+      if (!frame && visible()) frame = requestAnimationFrame(tick);
     };
     controls.addEventListener("change", onChange);
+
+    // The camera draws again as soon as the page is visible.
+    const onVisibility = () => {
+      if (!visible()) {
+        if (frame) {
+          cancelAnimationFrame(frame);
+          frame = 0;
+        }
+        return;
+      }
+      render();
+      if (!frame) frame = requestAnimationFrame(tick);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    // The graphics device can be reset while the app is open (CHW-9a).
+    const canvas = renderer.domElement;
+    const stopWatching = watchContext(canvas, (event) => {
+      contextLost = event === "contextlost";
+      setHealth((state) => stageState(state, event));
+    });
 
     stage.current = { renderer, scene, camera, controls, model: null, render };
 
@@ -150,6 +215,8 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
       cancelAnimationFrame(frame);
       observer.disconnect();
       controls.removeEventListener("change", onChange);
+      document.removeEventListener("visibilitychange", onVisibility);
+      stopWatching();
       controls.dispose();
       if (stage.current?.model) disposeCharacter(stage.current.model);
       podium.geometry.dispose();
@@ -164,7 +231,8 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
   // on screen and the motion is not reduced; otherwise a single frame is drawn.
   useEffect(() => {
     const s = stage.current;
-    if (!s) return;
+    // A lost graphics context pauses the animation until the context comes back (CHW-9a).
+    if (!s || health.lost) return;
     const motion =
       typeof window.matchMedia === "function"
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -191,7 +259,7 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
       draw();
     };
 
-    const running = () => !reduced && onScreen && document.visibilityState === "visible";
+    const running = () => !reduced && onScreen && stageIsVisible(document.visibilityState);
 
     const sync = () => {
       if (frame) {
@@ -234,8 +302,10 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
       document.removeEventListener("visibilitychange", onVisibility);
       paint.current = null;
     };
-  }, [pose]);
+  }, [pose, health.lost]);
 
+  // The character is rebuilt when the look changes, when the models arrive and when the
+  // graphics context came back: the model and its materials are made again (CHW-9a).
   useEffect(() => {
     const s = stage.current;
     if (!s) return;
@@ -247,7 +317,7 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     s.scene.add(s.model);
     // The new model is posed right away, so it never shows the rest pose for a frame.
     paint.current?.();
-  }, [look, assets]);
+  }, [look, assets, health.build]);
 
   function turn(by: number) {
     const s = stage.current;
@@ -273,6 +343,22 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     s.render();
   }
 
+  /** Tilt the camera up or down, inside the clamps of the controls. */
+  function tilt(by: number) {
+    const s = stage.current;
+    if (!s) return;
+    const offset = s.camera.position.clone().sub(TARGET);
+    const spherical = new THREE.Spherical().setFromVector3(offset);
+    spherical.phi = THREE.MathUtils.clamp(
+      spherical.phi + by,
+      s.controls.minPolarAngle,
+      s.controls.maxPolarAngle,
+    );
+    s.camera.position.copy(TARGET).add(offset.setFromSpherical(spherical));
+    s.controls.update();
+    s.render();
+  }
+
   function recenter() {
     const s = stage.current;
     if (!s) return;
@@ -282,6 +368,37 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     s.render();
   }
 
+  /** The camera keys of the preview (CHW-9a). Other keys are left to the page. */
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const action = stageKeyAction(event.key);
+    if (!action) return;
+    // The keys belong to the preview while it has the focus.
+    event.preventDefault();
+    switch (action) {
+      case "left":
+        turn(-TURN_STEP);
+        break;
+      case "right":
+        turn(TURN_STEP);
+        break;
+      case "up":
+        tilt(-TILT_STEP);
+        break;
+      case "down":
+        tilt(TILT_STEP);
+        break;
+      case "zoomIn":
+        zoom(ZOOM_IN);
+        break;
+      case "zoomOut":
+        zoom(ZOOM_OUT);
+        break;
+      case "reset":
+        recenter();
+        break;
+    }
+  }
+
   const tool =
     "grid h-10 w-10 place-items-center rounded-full bg-white/90 text-lg text-ink shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:bg-white";
 
@@ -289,18 +406,32 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
     <div className="relative flex-1 min-h-[26rem] w-full overflow-hidden rounded-[2rem] bg-[radial-gradient(circle_at_50%_35%,#fffdf6_0%,#fdf1d8_55%,#f7e2c4_100%)]">
       <div
         ref={host}
-        className="absolute inset-0 cursor-grab active:cursor-grabbing [&>canvas]:block [&>canvas]:h-full [&>canvas]:w-full"
+        tabIndex={0}
+        className="absolute inset-0 cursor-grab active:cursor-grabbing focus-visible:outline-offset-[-3px]! [&>canvas]:block [&>canvas]:h-full [&>canvas]:w-full"
         role="img"
-        aria-label="3D preview of your character. Drag to rotate, scroll to zoom."
+        aria-label="3D preview of your character. Drag to rotate and scroll to zoom, or use the arrow keys to turn, plus and minus to zoom, Home to reset."
+        onKeyDown={onKeyDown}
       />
       {failed && (
-        <p
-          role="alert"
-          className="absolute inset-0 grid place-items-center p-8 text-center text-muted"
-        >
-          3D preview needs WebGL, which this device does not offer.
-        </p>
+        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-8 text-center text-muted">
+          <div className="w-full max-w-xs">
+            {/* The message is the only live part: the summary below changes with the look
+                and would be read out again on every change. */}
+            <p role="alert" className="text-sm">
+              3D preview needs WebGL, which this device does not offer.
+            </p>
+            <p className="mt-4 text-left text-xs font-semibold tracking-wide uppercase">
+              Your look
+            </p>
+            <ul className="mt-1 space-y-0.5 text-left text-xs">
+              {describeLook(look).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
       )}
+      {health.lost && <ContextLostNotice />}
       <div
         role="group"
         className="absolute bottom-4 left-1/2 flex -translate-x-1/2 gap-2"
@@ -309,24 +440,24 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
         <button
           type="button"
           className={tool}
-          onClick={() => turn(-Math.PI / 6)}
+          onClick={() => turn(-TURN_STEP)}
           aria-label="Rotate left"
         >
           ⟲
         </button>
-        <button type="button" className={tool} onClick={() => zoom(0.85)} aria-label="Zoom in">
+        <button type="button" className={tool} onClick={() => zoom(ZOOM_IN)} aria-label="Zoom in">
           +
         </button>
         <button type="button" className={tool} onClick={recenter} aria-label="Recenter view">
           ◎
         </button>
-        <button type="button" className={tool} onClick={() => zoom(1.18)} aria-label="Zoom out">
+        <button type="button" className={tool} onClick={() => zoom(ZOOM_OUT)} aria-label="Zoom out">
           −
         </button>
         <button
           type="button"
           className={tool}
-          onClick={() => turn(Math.PI / 6)}
+          onClick={() => turn(TURN_STEP)}
           aria-label="Rotate right"
         >
           ⟳

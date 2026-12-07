@@ -6,7 +6,7 @@ Visual direction: **stylised, slightly blocky, cute** — an original design ins
 
 This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
 
-> **Status note:** **CHW-1** … **CHW-5** are in review and **CHW-6** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a → CHW-5b → CHW-6). **CHW-7 … CHW-11 are `NOT STARTED`**; CHW-7 waits for [ADR-004](https://github.com/AGETHER/a-world/pull/67). Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
+> **Status note:** **CHW-1** … **CHW-5** are in review and **CHW-6** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a → CHW-5b → CHW-6). **CHW-9a** (the part of the accessibility pass that does not depend on CHW-7) is in progress as well. **CHW-7 … CHW-11 are `NOT STARTED`**; CHW-7 waits for [ADR-004](https://github.com/AGETHER/a-world/pull/67). Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
 
 ---
 
@@ -22,7 +22,7 @@ This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why 
 | CHW-6  | Idle animations & preview expressions                             | CHW-5                          | `IN PROGRESS`           |
 | CHW-7  | Reconnect API-dependent agent creation flow & link look to agents | CHW-3, MVP-30, MVP-32          | `NOT STARTED`           |
 | CHW-8  | A-SOUL simulated-state visual link                                | CHW-6, MVP-13, MVP-31          | `NOT STARTED`           |
-| CHW-9  | Accessibility & performance pass                                  | CHW-6, CHW-7                   | `NOT STARTED`           |
+| CHW-9  | Accessibility & performance pass                                  | CHW-6, CHW-7                   | `IN PROGRESS (CHW-9a)`  |
 | CHW-10 | Export & share local avatar snapshot                              | CHW-5, CHW-9                   | `NOT STARTED`           |
 | CHW-11 | Realm presence integration                                        | CHW-5, CHW-7, MVP-40, WORLD-1* | `NOT STARTED` (blocked) |
 
@@ -199,7 +199,17 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - [ ] Full customisation and camera inspection can be completed with keyboard only.
   - [ ] Disabling WebGL or simulating context loss renders a clear fallback without crashing the app.
   - [ ] Idle GPU/CPU usage and memory remain bounded during a 10-minute session on all three desktop targets.
-- **Status:** `NOT STARTED`
+- **Status:** `IN PROGRESS (CHW-9a)`
+- **CHW-9a (done):** the part of this phase that does not depend on CHW-7, so the Workshop is ready when the creation flow arrives.
+  - **Keyboard camera.** The 3D preview is a focusable region (`role="img"` with a label that names the keys). The arrow keys turn and tilt the camera, `+` and `-` zoom it and `Home` puts it back where it started. The keys only act while the preview has the focus, and the on-screen buttons stay with their names. The focus ring is drawn inside the preview, so the rounded stage does not clip it.
+  - **WebGL context loss.** A lost graphics context (`webglcontextlost`) is caught and cancelled, the animation stops and a notice is shown: “The 3D preview paused because the graphics device was reset.” A restored context (`webglcontextrestored`) builds the character and its materials again and the preview resumes.
+  - **Fallback without WebGL.** A device without WebGL shows the current look as text (`describeLook`: one “Category: option” line per category) next to the message, instead of the message alone.
+  - **Announcements.** A hidden `aria-live="polite"` region reads out every change of the panel: “Hair: Coral puff”, “Hair colour: Berry”, “Preview pose: Wave”, “Undone” and “Reset to the default look”. Nothing is announced on the first render.
+  - **Less work when hidden.** The stage draws nothing while the page is hidden: neither the idle loop, nor the orbit damping, nor the resize.
+  - **Tests.** The look summary, the key mapping (`stageKeyAction`), the graphics event state (`stageState`), the announcements, the fallback and the focusable preview are covered by unit and component tests.
+- **Still to do (waits for CHW-7):**
+  - The creation-flow part of the phase: the keyboard-only pass through the agent creation journey (CHW-7), where the Workshop is joined to the wizard and to the look of an agent that is edited from its profile. The Workshop screen on its own is keyboard usable now.
+  - The cross-OS smoke checks and the 10-minute profiling on Linux, macOS and Windows (WebKitGTK, WKWebView, WebView2). The last done criterion stays open until that is measured on real devices.
 
 ### CHW-10 · Export & share local avatar snapshot
 
