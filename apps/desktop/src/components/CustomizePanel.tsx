@@ -1,12 +1,20 @@
 import { useRef, type KeyboardEvent } from "react";
 
 import { OptionPreview, TAB_ICON, isShapeCategory } from "./partArt";
-import { CATEGORIES, NONE, OPTIONS, type CategoryId, type Look } from "../lib/workshop";
+import {
+  NONE,
+  OPTIONS,
+  PANEL_TABS,
+  PART_HEADING,
+  type CategoryId,
+  type Look,
+  type PanelTabId,
+} from "../lib/workshop";
 
 interface CustomizePanelProps {
   look: Look;
-  category: CategoryId;
-  onCategory: (category: CategoryId) => void;
+  tab: PanelTabId;
+  onTab: (tab: PanelTabId) => void;
   onSelect: (category: CategoryId, id: string) => void;
 }
 
@@ -29,20 +37,19 @@ const TINT: Record<CategoryId, string> = {
 
 function Icon({ category }: { category: CategoryId }) {
   return (
-    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
       {TAB_ICON[category]}
     </svg>
   );
 }
 
-export function CustomizePanel({ look, category, onCategory, onSelect }: CustomizePanelProps) {
-  const tabs = useRef<Partial<Record<CategoryId, HTMLButtonElement | null>>>({});
-  const current = CATEGORIES.find((c) => c.id === category) ?? CATEGORIES[0];
-  const shapes = isShapeCategory(current.id);
+export function CustomizePanel({ look, tab, onTab, onSelect }: CustomizePanelProps) {
+  const tabs = useRef<Partial<Record<PanelTabId, HTMLButtonElement | null>>>({});
+  const current = PANEL_TABS.find((t) => t.id === tab) ?? PANEL_TABS[0];
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>) {
-    const index = CATEGORIES.findIndex((c) => c.id === category);
-    const last = CATEGORIES.length - 1;
+    const index = PANEL_TABS.findIndex((t) => t.id === tab);
+    const last = PANEL_TABS.length - 1;
     const target = {
       ArrowRight: index === last ? 0 : index + 1,
       ArrowDown: index === last ? 0 : index + 1,
@@ -53,16 +60,16 @@ export function CustomizePanel({ look, category, onCategory, onSelect }: Customi
     }[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    const next = CATEGORIES[target];
+    const next = PANEL_TABS[target];
     if (!next) return;
-    onCategory(next.id);
+    onTab(next.id);
     tabs.current[next.id]?.focus();
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div role="tablist" aria-label="Customise" className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-        {CATEGORIES.map(({ id, label }) => (
+    <div className="flex flex-col gap-3">
+      <div role="tablist" aria-label="Customise" className="grid grid-cols-3 gap-1.5">
+        {PANEL_TABS.map(({ id, label, parts }) => (
           <button
             key={id}
             ref={(el) => {
@@ -71,14 +78,16 @@ export function CustomizePanel({ look, category, onCategory, onSelect }: Customi
             type="button"
             role="tab"
             id={`chw-tab-${id}`}
-            aria-selected={id === category}
+            aria-selected={id === tab}
             aria-controls="chw-options"
-            tabIndex={id === category ? 0 : -1}
-            onClick={() => onCategory(id)}
+            tabIndex={id === tab ? 0 : -1}
+            onClick={() => onTab(id)}
             onKeyDown={onTabKey}
-            className={`flex flex-col items-center gap-1 rounded-2xl px-1 py-2 text-xs leading-tight font-medium text-muted transition hover:bg-[#fbf6ec] ${TINT[id]}`}
+            className={`flex flex-col items-center gap-0.5 rounded-xl px-1 py-1.5 text-[11px] leading-tight font-medium text-muted transition hover:bg-[#fbf6ec] ${
+              TINT[parts[0] ?? "body"]
+            }`}
           >
-            <Icon category={id} />
+            <Icon category={parts[0] ?? "body"} />
             {label}
           </button>
         ))}
@@ -90,51 +99,58 @@ export function CustomizePanel({ look, category, onCategory, onSelect }: Customi
         aria-labelledby={`chw-tab-${current.id}`}
         className="rounded-3xl bg-[#fbf7ef] p-3"
       >
-        <div
-          role="radiogroup"
-          aria-label={`${current.label} options`}
-          className="grid grid-cols-2 gap-2.5"
-        >
-          {OPTIONS[current.id].map((option) => {
-            const checked = look[current.id] === option.id;
-            return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={checked}
-                onClick={() => onSelect(current.id, option.id)}
-                className={`relative flex flex-col items-center gap-2 rounded-2xl bg-white px-2 py-3 text-center text-sm shadow-sm transition hover:-translate-y-0.5 ${
-                  checked ? "ring-[3px] ring-[#2f7d47]" : "ring-1 ring-black/5"
-                }`}
-              >
-                {shapes ? (
-                  <OptionPreview option={option} />
-                ) : (
-                  <span
-                    aria-hidden="true"
-                    className="h-11 w-11 rounded-full ring-1 ring-black/10"
-                    style={{
-                      background:
-                        option.id === NONE
-                          ? "linear-gradient(135deg, #fffdf8 46%, #ef6f5e 46%, #ef6f5e 54%, #fffdf8 54%)"
-                          : option.color,
-                    }}
-                  />
-                )}
-                <span className="leading-tight">{option.label}</span>
-                {checked && (
-                  <span
-                    aria-hidden="true"
-                    className="absolute top-1.5 right-1.5 grid h-5 w-5 place-items-center rounded-full bg-[#2f7d47] text-xs text-white"
+        {current.parts.map((part) => (
+          <section key={part} className="mb-3 last:mb-0">
+            <h3 className="mb-1.5 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
+              {PART_HEADING[part]}
+            </h3>
+            <div
+              role="radiogroup"
+              aria-label={`${PART_HEADING[part]} options`}
+              className="grid grid-cols-2 gap-2"
+            >
+              {OPTIONS[part].map((option) => {
+                const checked = look[part] === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={checked}
+                    onClick={() => onSelect(part, option.id)}
+                    className={`relative flex flex-col items-center gap-1 rounded-2xl bg-white px-2 py-2 text-center text-xs shadow-sm transition hover:-translate-y-0.5 ${
+                      checked ? "ring-[3px] ring-[#2f7d47]" : "ring-1 ring-black/5"
+                    }`}
                   >
-                    ✓
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
+                    {isShapeCategory(part) ? (
+                      <OptionPreview option={option} />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="h-9 w-9 rounded-full ring-1 ring-black/10"
+                        style={{
+                          background:
+                            option.id === NONE
+                              ? "linear-gradient(135deg, #fffdf8 46%, #ef6f5e 46%, #ef6f5e 54%, #fffdf8 54%)"
+                              : option.color,
+                        }}
+                      />
+                    )}
+                    <span className="leading-tight">{option.label}</span>
+                    {checked && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-1 right-1 grid h-4 w-4 place-items-center rounded-full bg-[#2f7d47] text-[10px] text-white"
+                      >
+                        ✓
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        ))}
       </div>
     </div>
   );

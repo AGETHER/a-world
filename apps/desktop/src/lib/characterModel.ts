@@ -306,7 +306,7 @@ function legs(color: string): THREE.Group {
   return g;
 }
 
-function clothing(style: string, color: string): THREE.Group {
+function clothing(style: string, color: string, skinColor: string): THREE.Group {
   const g = new THREE.Group();
   g.add(box(0.86, 0.95, 0.5, color, 0, 1.45, 0));
   const sleeveLen = style === "tee" ? 0.35 : 0.62;
@@ -315,8 +315,8 @@ function clothing(style: string, color: string): THREE.Group {
   g.add(box(0.24, sleeveLen, 0.3, color, 0.56, sleeveY, 0));
   if (style === "tee") {
     // Short sleeves: show the forearms.
-    g.add(box(0.2, 0.3, 0.24, "#f5c9a0", -0.6, 1.2, 0));
-    g.add(box(0.2, 0.3, 0.24, "#f5c9a0", 0.6, 1.2, 0));
+    g.add(box(0.2, 0.3, 0.24, skinColor, -0.6, 1.2, 0));
+    g.add(box(0.2, 0.3, 0.24, skinColor, 0.6, 1.2, 0));
   }
   if (style === "hoodie") {
     g.add(box(0.7, 0.3, 0.3, color, 0, 1.92, -0.22));
@@ -332,13 +332,13 @@ function clothing(style: string, color: string): THREE.Group {
   return g;
 }
 
-function dress(style: string, color: string): THREE.Group {
+function dress(style: string, color: string, skinColor: string): THREE.Group {
   const g = new THREE.Group();
   g.add(box(0.86, 0.6, 0.5, color, 0, 1.62, 0));
   g.add(box(0.24, 0.3, 0.3, color, -0.56, 1.7, 0));
   g.add(box(0.24, 0.3, 0.3, color, 0.56, 1.7, 0));
-  g.add(box(0.2, 0.4, 0.24, "#f5c9a0", -0.6, 1.28, 0));
-  g.add(box(0.2, 0.4, 0.24, "#f5c9a0", 0.6, 1.28, 0));
+  g.add(box(0.2, 0.4, 0.24, skinColor, -0.6, 1.28, 0));
+  g.add(box(0.2, 0.4, 0.24, skinColor, 0.6, 1.28, 0));
   const skirtH = style === "gown" ? 0.98 : 0.75;
   const skirt = cylinder(0.42, style === "gown" ? 0.78 : 0.62, skirtH, color, 1.32 - skirtH / 2);
   skirt.scale.z = 0.75;
@@ -453,8 +453,10 @@ export function buildCharacter(look: Look): THREE.Group {
     beard: beard(beardStyle, pick("beard").color, head),
     clothing: wearingDress
       ? new THREE.Group()
-      : clothing(pick("clothing").style, pick("clothing").color),
-    dresses: wearingDress ? dress(pick("dresses").style, pick("dresses").color) : new THREE.Group(),
+      : clothing(pick("clothing").style, pick("clothing").color, skinColor),
+    dresses: wearingDress
+      ? dress(pick("dresses").style, pick("dresses").color, skinColor)
+      : new THREE.Group(),
     shoes: shoes(pick("shoes").style, pick("shoes").color),
     accessories: accessory(hat.style, hat.color, head),
   };

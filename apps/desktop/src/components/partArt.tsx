@@ -116,13 +116,15 @@ function bodyArt(style: string): ReactNode {
 
 function faceArt(style: string): ReactNode {
   const shape = faceShapeOf(style);
-  const w = 11 * shape.w;
-  const h = 11 * shape.h;
+  // The preview exaggerates the differences a little, so the shapes stay readable at 22px.
+  const w = 10 * (1 + (shape.w - 1) * 2.2);
+  const h = 10 * (1 + (shape.h - 1) * 2.2);
   const x = 12 - w / 2;
   const y = 12 - h / 2;
+  const rx = Math.min(w, h) * (shape.w > 1 ? 0.45 : 0.16);
   return (
     <g {...stroke}>
-      <rect x={x} y={y} width={w} height={h} rx={Math.min(w, h) * 0.32} />
+      <rect x={x} y={y} width={w} height={h} rx={rx} />
       <path d={`M${x + w * 0.3} ${y + h * 0.42}h.01M${x + w * 0.7} ${y + h * 0.42}h.01`} />
     </g>
   );
@@ -253,9 +255,9 @@ export function OptionPreview({ option }: { option: LookOption }) {
   return (
     <span
       aria-hidden="true"
-      className="grid h-11 w-11 place-items-center rounded-full bg-[#f7f2e8] text-ink ring-1 ring-black/10"
+      className="grid h-9 w-9 place-items-center rounded-full bg-[#f7f2e8] text-ink ring-1 ring-black/10"
     >
-      <svg viewBox="0 0 24 24" width="26" height="26">
+      <svg viewBox="0 0 24 24" width="22" height="22">
         <OptionArt option={option} />
       </svg>
     </span>

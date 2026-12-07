@@ -128,6 +128,50 @@ export const OPTIONS: Record<CategoryId, readonly LookOption[]> = {
 
 export type Look = Record<CategoryId, string>;
 
+/** A tab of the customisation panel: one or more categories edited together. */
+export interface PanelTab {
+  id: string;
+  label: string;
+  /** The categories this tab edits. */
+  parts: readonly CategoryId[];
+}
+
+/**
+ * The tabs of the customisation panel. The look keeps one entry per category (body,
+ * face, eyes, brows, nose, mouth, skin, ...), but the panel groups the face parts under
+ * a single Face tab so the bar stays short enough for a small window.
+ */
+export const PANEL_TABS = [
+  { id: "body", label: "Body", parts: ["body"] },
+  { id: "face", label: "Face", parts: ["face", "eyes", "brows", "nose", "mouth"] },
+  { id: "skin", label: "Skin", parts: ["skin"] },
+  { id: "hair", label: "Hair", parts: ["hair"] },
+  { id: "beard", label: "Beard", parts: ["beard"] },
+  { id: "clothing", label: "Clothing", parts: ["clothing"] },
+  { id: "dresses", label: "Dresses", parts: ["dresses"] },
+  { id: "shoes", label: "Shoes", parts: ["shoes"] },
+  { id: "accessories", label: "Accessories", parts: ["accessories"] },
+] as const satisfies readonly PanelTab[];
+
+export type PanelTabId = (typeof PANEL_TABS)[number]["id"];
+
+/** The heading of a category inside a panel tab. */
+export const PART_HEADING: Record<CategoryId, string> = {
+  body: "Body",
+  face: "Face shape",
+  eyes: "Eyes",
+  brows: "Brows",
+  nose: "Nose",
+  mouth: "Mouth",
+  skin: "Skin",
+  hair: "Hair",
+  beard: "Beard",
+  clothing: "Clothing",
+  dresses: "Dresses",
+  shoes: "Shoes",
+  accessories: "Accessories",
+};
+
 export const DEFAULT_LOOK: Look = {
   body: "body-regular",
   face: "face-square",

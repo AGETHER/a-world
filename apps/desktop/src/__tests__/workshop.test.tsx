@@ -226,6 +226,26 @@ describe("character model", () => {
     expect(model.getObjectByName(PART_NAME.nose)?.children).toHaveLength(0);
     expect(model.getObjectByName(PART_NAME.mouth)?.children.length).toBeGreaterThan(0);
   });
+
+  it("paints every visible skin surface with the chosen tone", () => {
+    const coloursOf = (look: Look): string[] => {
+      const found: string[] = [];
+      buildCharacter(look).traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          found.push((o.material as THREE.MeshStandardMaterial).color.getHexString());
+        }
+      });
+      return found;
+    };
+
+    const tee = coloursOf(lookWith({ skin: "skin-umber", clothing: "tee-green" }));
+    expect(tee).toContain("9a6242");
+    expect(tee).not.toContain("f5c9a0");
+
+    const dressed = coloursOf(lookWith({ skin: "skin-umber", dresses: "sun-dress" }));
+    expect(dressed).toContain("9a6242");
+    expect(dressed).not.toContain("f5c9a0");
+  });
 });
 
 describe("workshop screen", () => {
@@ -235,7 +255,7 @@ describe("workshop screen", () => {
     await screen.findByRole("heading", { level: 1, name: "Character Workshop" });
   }
 
-  it("shows every category and starts on body", async () => {
+  it("shows the nine panel tabs and starts on body", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
@@ -243,10 +263,6 @@ describe("workshop screen", () => {
     expect(tabs.map((tab) => tab.textContent)).toEqual([
       "Body",
       "Face",
-      "Eyes",
-      "Brows",
-      "Nose",
-      "Mouth",
       "Skin",
       "Hair",
       "Beard",
@@ -265,6 +281,35 @@ describe("workshop screen", () => {
     for (const name of ["Body", "Face", "Skin"]) {
       expect(screen.getByRole("tab", { name })).toBeTruthy();
     }
+  });
+
+  it("groups the face parts under the face tab", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("tab", { name: "Face" }));
+    const groups = screen.getAllByRole("radiogroup");
+    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Face shape options",
+      "Eyes options",
+      "Brows options",
+      "Nose options",
+      "Mouth options",
+    ]);
+  });
+
+  it("keeps the other face parts when one of them is changed", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("tab", { name: "Face" }));
+    const bold = screen.getByRole("radio", { name: "Bold" });
+    await user.click(bold);
+    const big = screen.getByRole("radio", { name: "Big" });
+    await user.click(big);
+
+    expect(big.getAttribute("aria-checked")).toBe("true");
+    expect(bold.getAttribute("aria-checked")).toBe("true");
   });
 
   it("falls back to a message when the device has no WebGL", async () => {

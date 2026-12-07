@@ -6,7 +6,7 @@ import {
   CATEGORIES,
   DEFAULT_LOOK,
   optionFor,
-  type CategoryId,
+  type PanelTabId,
   type WorkshopAction,
   type WorkshopState,
 } from "../lib/workshop";
@@ -21,7 +21,7 @@ interface WorkshopProps {
  * no persistence yet; the look lives in app state for this session only.
  */
 export function Workshop({ state, dispatch }: WorkshopProps) {
-  const [category, setCategory] = useState<CategoryId>("body");
+  const [tab, setTab] = useState<PanelTabId>("body");
   const [kept, setKept] = useState(false);
   const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
 
@@ -40,8 +40,8 @@ export function Workshop({ state, dispatch }: WorkshopProps) {
         <aside className="min-h-0 overflow-y-auto rounded-[2rem] bg-white p-4 shadow-sm ring-1 ring-black/5">
           <CustomizePanel
             look={state.look}
-            category={category}
-            onCategory={setCategory}
+            tab={tab}
+            onTab={setTab}
             onSelect={(c, id) => {
               setKept(false);
               dispatch({ type: "select", category: c, id });
