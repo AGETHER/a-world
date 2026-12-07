@@ -20,11 +20,11 @@ Storing the look with the agent changes either the soul schema (`soul.v1`) or th
 
 ## Options
 
-| Option | Where the look lives | Soul schema | Leaves the device |
-| --- | --- | --- | --- |
-| **A. Field in the soul** | `identity.look` in `soul.v2` | Breaking bump to `soul.v2` with a migration | Only if made part of the public profile |
-| **B. Own local table** (proposed) | `agent_looks` table in the runtime's SQLite database | Unchanged (`soul.v1`) | No |
-| **C. Webview storage per agent** | `localStorage`, keyed by agent id | Unchanged | No |
+| Option                            | Where the look lives                                 | Soul schema                                 | Leaves the device                       |
+| --------------------------------- | ---------------------------------------------------- | ------------------------------------------- | --------------------------------------- |
+| **A. Field in the soul**          | `identity.look` in `soul.v2`                         | Breaking bump to `soul.v2` with a migration | Only if made part of the public profile |
+| **B. Own local table** (proposed) | `agent_looks` table in the runtime's SQLite database | Unchanged (`soul.v1`)                       | No                                      |
+| **C. Webview storage per agent**  | `localStorage`, keyed by agent id                    | Unchanged                                   | No                                      |
 
 ## Decision
 
