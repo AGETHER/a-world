@@ -214,7 +214,10 @@ The shared PostgreSQL pool has a 2 s acquisition timeout. Ctrl+C or Unix SIGTERM
 graceful shutdown. After the gateway has shut down, the two writers drain concurrently for
 up to 2 s. Remaining in-flight and queued records at
 the deadline are counted in `event_log_shutdown_drops` and `presence_shutdown_drops` warnings.
-These queue sizes and timeouts are server constants.
+The realm host stops only after every WebSocket connection has released the gateway, so the
+server waits at most 5 s in total for it; if a connection is still blocked then, the remaining
+queued writes are abandoned with a `realm host did not stop in time` warning. These queue sizes
+and timeouts are server constants.
 
 ### Running agents: sandbox or server
 

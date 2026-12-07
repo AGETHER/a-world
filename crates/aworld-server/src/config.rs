@@ -30,6 +30,9 @@ pub(crate) const PRESENCE_WRITE_CAPACITY: usize = 1_024;
 pub(crate) const PRESENCE_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 pub(crate) const PG_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+/// Upper bound on waiting for the realm host after the HTTP server stops. It covers WebSocket
+/// tasks releasing the gateway plus [`WRITER_DRAIN_TIMEOUT`].
+pub(crate) const REALM_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) const WRITE_WARNING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Configuration of `aworld-server`.
