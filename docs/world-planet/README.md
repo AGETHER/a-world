@@ -31,7 +31,7 @@ One continuous camera: far away it orbits the planet; closer in it tilts toward 
 | LOD1 city | medium | Buildings with real roofs, trees, landmarks, place labels, agents as dots, dynamic shadows. |
 | LOD2 street | close | Windows, doors, shutters, awnings, signs, benches, lamps, market stalls, boats, characters with walking animation, name tags and speech bubbles. |
 
-Detail is added in layers (blocks → shell → details) with hysteresis between bands. Each layer is one merged, vertex-coloured mesh, so a band costs a few dozen draw calls (the badge in the top bar shows draw calls and triangles live). The ground texture's mip chain gives the "pixels sharpen as you zoom" effect. The city is placed in a local metre frame on the sphere, and a logarithmic depth buffer covers the planet-to-street depth range.
+Detail is added in layers (blocks → shell → details) with hysteresis between bands. The distant blocks share one vertex-coloured mesh. Shells, street details and windows use separate 4×4 spatial batches so the renderer can cull them as the camera moves. The ground texture’s mip chain gives the "pixels sharpen as you zoom" effect. The city is placed in a local metre frame on the sphere, and the camera narrows its depth range as it approaches the city.
 
 Other things the page shows:
 
@@ -42,6 +42,18 @@ Other things the page shows:
 Visual references: stylised low-poly diorama scenes with flat shading and toon ramps, and saturated pastel palettes, for example the three.js forum showcases. No assets were copied. All geometry is procedural.
 
 Region offsets from the city are exaggerated ×7 on the planet so they are visible; `planet_lat_lon` in the config stays as is.
+
+## Performance tiers
+
+| Tier | DPR | Antialiasing | Shadows | Ground texture | Effects | 3D characters |
+|---|---|---|---|---|---|---|
+| Low | 0.75–1.0 | Off | Baked contacts and character blobs | 1024² | 36 fountain particles | Up to 14 |
+| Med | 1.0–1.5 | On | 1024² PCF from city shells in daylight, plus contacts and blobs | 2048² | Lighter clouds, half-density smoke and fountain, 3 gulls | Up to 59 |
+| High | 1.5–2.0 | On | Same as Med | 2048² | Full clouds, smoke and fountain, 7 gulls | Up to 96 (demo limit) |
+
+Street views draw visible characters beyond the tier limit as dots. Low also simplifies small facade and vegetation details. The initial tier uses pointer type, CPU threads, reported device memory and the GPU’s maximum texture size. After a 1.5-second sample, a 90th-percentile frame time above 28 ms lowers the tier one step and saves it for the next visit. The frame-time governor lowers DPR first and can then disable dynamic shadows. Each minute of stable frame times below 18 ms permits one recovery step.
+
+Use `?tier=low`, `?tier=med` or `?tier=high` to hold a preset for comparisons. The LOD badge shows the active tier, and `window.__aw.info()` reports `tier`, `dpr`, `calls` and `tris`. The counters follow the renderer’s main-pass statistics.
 
 ## Compatibility with the current system
 
