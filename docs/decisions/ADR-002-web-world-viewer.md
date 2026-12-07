@@ -162,6 +162,18 @@ maintainer reviews the recorded GO / NO-GO decision.
 - ADR-006 is accepted and the team can review the concrete travel projection against the Public boundary.
 - The team proposes publishing a look descriptor or a first-class public interior location.
 - Real mobile measurements exceed the agreed budgets or anonymous viewer traffic threatens the realm host.
+- The world outgrows one city: then move from fixed chunks to view-dependent tiles (below).
+
+### Future direction: view-dependent tiles and streaming
+
+The first release uses fixed chunks and altitude-based detail bands. When regions multiply, the viewer should refine detail only where the camera looks and is close, so device memory stays flat however large the world grows. This is the approach of OGC 3D Tiles (Cesium), Google Earth and chunk-streamed game worlds:
+
+- **Hierarchical tiles:** a quadtree over the planet surface. The root holds the coarse whole world; leaves hold full street detail.
+- **Screen-space error:** each frame a tile is refined into its children only when its coarse version would err by more than a pixel threshold on screen. Tiles behind the camera or far away stay coarse or are not drawn.
+- **HLOD:** a distant neighbourhood is one simplified mesh. It splits into individual buildings and then details as the camera approaches.
+- **Streaming and eviction:** detailed tiles are fetched on demand, cached, and evicted under a memory budget. Because the city is procedural, tiles can be generated server-side from the world config when a region unlocks and served as compressed static assets.
+
+This needs no realm change; it is a delivery and rendering concern for WORLD-5 and later. It would replace the fixed altitude bands with per-tile error metrics.
 
 ## Open questions for maintainers
 
