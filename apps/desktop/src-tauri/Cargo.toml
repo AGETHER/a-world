@@ -1,0 +1,23 @@
+[package]
+name = "aworld-desktop"
+description = "A-WORLD desktop app: Tauri shell over the agent runtime. Holds no business logic."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "aworld_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+tauri = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

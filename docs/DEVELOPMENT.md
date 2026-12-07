@@ -222,6 +222,20 @@ podman run --rm --network host -e AWORLD_SERVER_BIND_ADDR=127.0.0.1:8080 \
 - Health: `curl http://127.0.0.1:8080/health` → `{"status":"ok","version":"0.1.0"}`.
 - Never log secrets or message bodies at `info` or above: wrap secrets in `aworld_core::Redacted`, log bodies via `aworld_core::BodySummary` (length only).
 
+## 4b. Desktop app
+
+The desktop app lives in `apps/desktop` (Tauri 2, React, TypeScript, Tailwind). Install the Tauri
+system libraries listed in §1, then from the repository root:
+
+```bash
+pnpm install
+pnpm -C apps/desktop tauri dev
+```
+
+`cargo build --workspace` also builds the desktop crate, which embeds the built UI: run
+`pnpm -C apps/desktop build` once first (CI does). Commands and security defaults:
+[apps/desktop/README.md](../apps/desktop/README.md).
+
 ## 5. Local database (PostgreSQL + pgvector)
 
 The server needs PostgreSQL 16 with the pgvector extension. `docker-compose.yml` runs it locally, bound to `127.0.0.1` only.

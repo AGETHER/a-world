@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -43,6 +43,8 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "http2", "charset"] }
 wiremock = "0.6.5"
 tokio-tungstenite = "0.30.0"
+tauri = "2.13.0"
+tauri-build = { version = "2", features = [] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 
 [workspace.lints.rust]
