@@ -1,9 +1,11 @@
-// Character Workshop (CHW-1, CHW-2): builds the stylised, slightly blocky character from
-// primitive three.js geometry. Original design, a prototype until authored assets exist (see
-// docs/CHARACTER_WORKSHOP_ROADMAP.md). Pure scene-graph construction: no DOM, no I/O.
+// Character Workshop (CHW-1, CHW-2, CHW-5): builds the stylised, slightly blocky character.
+// Parts with an authored model (`lib/partAssets.ts`, CHW-5) use it; every other part, and any
+// part whose model is missing, is built from primitive three.js geometry. Original design.
+// Pure scene-graph construction: no DOM, no I/O.
 
 import * as THREE from "three";
 
+import { NO_ASSETS, SHARED_GEOMETRY, VARIANT, placePart, type PartAssets } from "./partAssets";
 import {
   CATEGORIES,
   NONE,
@@ -406,8 +408,19 @@ const HEAD_PARTS: CategoryId[] = [
   "accessories",
 ];
 
-/** Build the full character for a look. Disposing the old model is the caller's job. */
-export function buildCharacter(look: Look): THREE.Group {
+/** Wraps an authored part so the category group stays a plain group of its own. */
+function authored(part: THREE.Group | null): THREE.Group | null {
+  if (!part) return null;
+  const g = new THREE.Group();
+  g.add(part);
+  return g;
+}
+
+/**
+ * Build the full character for a look. Parts found in `assets` use the authored model, the
+ * rest the primitive shapes. Disposing the old model is the caller's job.
+ */
+export function buildCharacter(look: Look, assets: PartAssets = NO_ASSETS): THREE.Group {
   const root = new THREE.Group();
   root.name = "character";
 
@@ -457,7 +470,17 @@ export function buildCharacter(look: Look): THREE.Group {
     nose: nose(pick("nose").style, head),
     mouth: mouth(pick("mouth").style, head, beardStyle),
     skin: skin(skinColor, shade),
-    hair: hair(pick("hair").style, colourOf(look, "hair"), hatOn, head),
+    hair:
+      authored(
+        placePart(
+          assets,
+          "hair",
+          pick("hair").style,
+          hatOn ? VARIANT.underHat : VARIANT.free,
+          colourOf(look, "hair"),
+          head,
+        ),
+      ) ?? hair(pick("hair").style, colourOf(look, "hair"), hatOn, head),
     beard: beard(beardStyle, colourOf(look, "beard"), head),
     clothing: wearingDress
       ? new THREE.Group()
@@ -466,7 +489,17 @@ export function buildCharacter(look: Look): THREE.Group {
       ? dress(pick("dresses").style, colourOf(look, "dresses"), skinColor)
       : new THREE.Group(),
     shoes: shoes(pick("shoes").style, colourOf(look, "shoes")),
-    accessories: accessory(hat.style, colourOf(look, "accessories"), head),
+    accessories:
+      authored(
+        placePart(
+          assets,
+          "accessories",
+          hat.style,
+          VARIANT.free,
+          colourOf(look, "accessories"),
+          head,
+        ),
+      ) ?? accessory(hat.style, colourOf(look, "accessories"), head),
   };
 
   for (const { id } of CATEGORIES) {
@@ -489,7 +522,8 @@ export function buildCharacter(look: Look): THREE.Group {
 export function disposeCharacter(model: THREE.Object3D): void {
   model.traverse((o) => {
     if (o instanceof THREE.Mesh) {
-      o.geometry.dispose();
+      // Authored parts share their geometry with the asset cache; their materials are copies.
+      if (!o.userData[SHARED_GEOMETRY]) o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }
   });
