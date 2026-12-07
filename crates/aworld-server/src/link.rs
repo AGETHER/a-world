@@ -767,6 +767,14 @@ async fn receive<S: LinkStore>(
             )
         })?;
     let recipient = envelope.to.clone();
+    if recipient.as_ref() == Some(&envelope.from) {
+        // Same rule as the realm (`invalid_recipient`): an agent cannot message itself.
+        return Err(error(
+            ErrorCode::InvalidEnvelope,
+            id,
+            "a message cannot be addressed to its sender",
+        ));
+    }
     if let Some(to) = &recipient {
         match gateway.store.is_active_agent(to).await {
             Ok(true) => {}
