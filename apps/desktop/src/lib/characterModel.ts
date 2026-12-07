@@ -6,7 +6,7 @@
 
 import * as THREE from "three";
 
-import { BODY_FRAME } from "./assetSpec";
+import { ARM_GROUP, ARM_PIVOT, BODY_FRAME } from "./assetSpec";
 import {
   NO_ASSETS,
   SHARED_GEOMETRY,
@@ -112,6 +112,27 @@ function cylinder(rt: number, rb: number, h: number, color: string, y = 0): THRE
   mesh.position.y = y;
   mesh.castShadow = true;
   return mesh;
+}
+
+/**
+ * The arm group of one side (CHW-6). Its origin is the shoulder pivot, so the pieces inside
+ * are placed relative to the pivot and the whole arm turns at the shoulder. The sides are the
+ * character's own: it faces +z, so its left arm is at +x and its right arm at -x.
+ */
+function armGroup(side: "left" | "right", pieces: THREE.Mesh[]): THREE.Group {
+  const pivot = ARM_PIVOT[side];
+  const group = new THREE.Group();
+  group.name = ARM_GROUP[side];
+  group.position.set(pivot.x, pivot.y, pivot.z);
+  for (const piece of pieces) {
+    piece.position.set(
+      piece.position.x - pivot.x,
+      piece.position.y - pivot.y,
+      piece.position.z - pivot.z,
+    );
+    group.add(piece);
+  }
+  return group;
 }
 
 /** A darker variant of a colour, used for the shaded side of the skin. */
@@ -330,15 +351,19 @@ function legs(color: string): THREE.Group {
 function clothing(style: string, color: string, skinColor: string): THREE.Group {
   const g = new THREE.Group();
   g.add(box(0.86, 0.95, 0.5, color, 0, 1.45, 0));
-  const sleeveLen = style === "tee" ? 0.35 : 0.62;
+  // Long sleeves and bare forearms reach down onto the hand (top at y 1.03), so a raised
+  // arm (CHW-6 poses) shows no gap.
+  const sleeveLen = style === "tee" ? 0.35 : 0.85;
   const sleeveY = 1.85 - sleeveLen / 2;
-  g.add(box(0.24, sleeveLen, 0.3, color, -0.56, sleeveY, 0));
-  g.add(box(0.24, sleeveLen, 0.3, color, 0.56, sleeveY, 0));
+  const left: THREE.Mesh[] = [box(0.24, sleeveLen, 0.3, color, 0.56, sleeveY, 0)];
+  const right: THREE.Mesh[] = [box(0.24, sleeveLen, 0.3, color, -0.56, sleeveY, 0)];
   if (style === "tee") {
     // Short sleeves: show the forearms.
-    g.add(box(0.2, 0.3, 0.24, skinColor, -0.6, 1.2, 0));
-    g.add(box(0.2, 0.3, 0.24, skinColor, 0.6, 1.2, 0));
+    left.push(box(0.2, 0.52, 0.24, skinColor, 0.6, 1.26, 0));
+    right.push(box(0.2, 0.52, 0.24, skinColor, -0.6, 1.26, 0));
   }
+  g.add(armGroup("left", left));
+  g.add(armGroup("right", right));
   if (style === "hoodie") {
     g.add(box(0.7, 0.3, 0.3, color, 0, 1.92, -0.22));
     g.add(box(0.4, 0.2, 0.02, "#ffffff", 0, 1.25, 0.26));
@@ -356,10 +381,18 @@ function clothing(style: string, color: string, skinColor: string): THREE.Group 
 function dress(style: string, color: string, skinColor: string): THREE.Group {
   const g = new THREE.Group();
   g.add(box(0.86, 0.6, 0.5, color, 0, 1.62, 0));
-  g.add(box(0.24, 0.3, 0.3, color, -0.56, 1.7, 0));
-  g.add(box(0.24, 0.3, 0.3, color, 0.56, 1.7, 0));
-  g.add(box(0.2, 0.4, 0.24, skinColor, -0.6, 1.28, 0));
-  g.add(box(0.2, 0.4, 0.24, skinColor, 0.6, 1.28, 0));
+  g.add(
+    armGroup("left", [
+      box(0.24, 0.3, 0.3, color, 0.56, 1.7, 0),
+      box(0.2, 0.57, 0.24, skinColor, 0.6, 1.285, 0),
+    ]),
+  );
+  g.add(
+    armGroup("right", [
+      box(0.24, 0.3, 0.3, color, -0.56, 1.7, 0),
+      box(0.2, 0.57, 0.24, skinColor, -0.6, 1.285, 0),
+    ]),
+  );
   const skirtH = style === "gown" ? 0.98 : 0.75;
   const skirt = cylinder(0.42, style === "gown" ? 0.78 : 0.62, skirtH, color, 1.32 - skirtH / 2);
   skirt.scale.z = 0.75;
@@ -383,9 +416,10 @@ function shoes(style: string, color: string): THREE.Group {
 /** The skin surfaces outside the head: the neck and the hands. */
 function skin(skinColor: string, shade: string): THREE.Group {
   const g = new THREE.Group();
-  g.add(box(0.3, 0.14, 0.3, shade, 0, 2.0, 0));
-  g.add(box(0.22, 0.22, 0.22, skinColor, -0.62, 0.92, 0));
-  g.add(box(0.22, 0.22, 0.22, skinColor, 0.62, 0.92, 0));
+  // The neck reaches into the head, so the breathing never opens a gap between the two.
+  g.add(box(0.3, 0.2, 0.3, shade, 0, 2.0, 0));
+  g.add(armGroup("left", [box(0.22, 0.22, 0.22, skinColor, 0.62, 0.92, 0)]));
+  g.add(armGroup("right", [box(0.22, 0.22, 0.22, skinColor, -0.62, 0.92, 0)]));
   return g;
 }
 
@@ -465,12 +499,15 @@ export function buildCharacter(look: Look, assets: PartAssets = NO_ASSETS): THRE
   const bodyGroup = new THREE.Group();
   bodyGroup.name = "body-scale";
   bodyGroup.scale.set(bodyShape.width, bodyShape.height, bodyShape.width);
+  // The rig (CHW-6) breathes and bobs this group: it remembers the values as they were built.
+  bodyGroup.userData = { baseY: bodyGroup.position.y, baseScaleY: bodyGroup.scale.y };
   root.add(bodyGroup);
 
   const headGroup = new THREE.Group();
   headGroup.name = "head-scale";
   headGroup.position.set(0, headY, 0);
   headGroup.scale.setScalar(bodyShape.head);
+  headGroup.userData = { baseRotation: { x: 0, y: 0, z: 0 } };
   root.add(headGroup);
 
   // Authored models (CHW-5) where they exist, the primitive shapes otherwise.
@@ -543,6 +580,8 @@ export function buildCharacter(look: Look, assets: PartAssets = NO_ASSETS): THRE
   }
   // The shoes stand on the floor, so only their width follows the body type.
   parts.shoes.scale.set(bodyShape.width, 1, bodyShape.width);
+  // The rig blinks by scaling the eyes, so it needs the scale as it was built.
+  parts.eyes.userData.baseScaleY = parts.eyes.scale.y;
 
   return root;
 }

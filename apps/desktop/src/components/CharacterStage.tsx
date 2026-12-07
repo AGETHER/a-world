@@ -4,7 +4,12 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import { buildCharacter, disposeCharacter } from "../lib/characterModel";
 import { NO_ASSETS, disposePartAssets, loadPartAssets, type PartAssets } from "../lib/partAssets";
+import { clampDelta, poseFrame, type PoseId } from "../lib/poses";
+import { applyPose } from "../lib/rig";
 import type { Look } from "../lib/workshop";
+
+/** The shortest time between two animation frames (CHW-6). */
+const FRAME_MS = 1000 / 30 - 2;
 
 interface Scene {
   renderer: THREE.WebGLRenderer;
@@ -29,11 +34,17 @@ function webglAvailable(): boolean {
 
 /**
  * Interactive 3D preview of the character: drag to rotate, wheel or pinch to zoom.
- * The scene is created once; a new look swaps only the character model.
+ * The scene is created once; a new look swaps only the character model. The idle animation
+ * (CHW-6) runs while the page is visible and the canvas is on screen; with reduced motion
+ * the character stands still in a single frame.
  */
-export function CharacterStage({ look }: { look: Look }) {
+export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: PoseId }) {
   const host = useRef<HTMLDivElement>(null);
   const stage = useRef<Scene | null>(null);
+  // Draws the current frame of the pose; set by the animation effect below.
+  const paint = useRef<(() => void) | null>(null);
+  // The time of the animation, kept across the changes of the pose.
+  const clock = useRef(0);
   const [failed] = useState(() => !webglAvailable());
   // Authored part models load once; until then (or if they fail) the primitives are shown.
   const [assets, setAssets] = useState<PartAssets>(NO_ASSETS);
@@ -149,6 +160,82 @@ export function CharacterStage({ look }: { look: Look }) {
     };
   }, [failed]);
 
+  // The idle animation (CHW-6). The loop runs only while the page is visible, the canvas is
+  // on screen and the motion is not reduced; otherwise a single frame is drawn.
+  useEffect(() => {
+    const s = stage.current;
+    if (!s) return;
+    const motion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    let reduced = motion?.matches ?? false;
+    let onScreen = true;
+    let previous = 0;
+    let frame = 0;
+
+    const draw = () => {
+      const model = s.model;
+      if (!model) return;
+      applyPose(model, poseFrame(pose, clock.current, reduced ? "reduced" : "full"));
+      s.render();
+    };
+    paint.current = draw;
+
+    // The idle motion is slow, so ~30 frames a second look smooth and halve the GPU work.
+    const loop = (now: number) => {
+      frame = requestAnimationFrame(loop);
+      if (now - previous < FRAME_MS) return;
+      clock.current += clampDelta((now - previous) / 1000);
+      previous = now;
+      draw();
+    };
+
+    const running = () => !reduced && onScreen && document.visibilityState === "visible";
+
+    const sync = () => {
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = 0;
+      }
+      if (running()) {
+        previous = performance.now();
+        frame = requestAnimationFrame(loop);
+      } else {
+        draw();
+      }
+    };
+
+    const onMotion = () => {
+      reduced = motion?.matches ?? false;
+      sync();
+    };
+    const onVisibility = () => sync();
+    motion?.addEventListener("change", onMotion);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    // The loop pauses while the canvas is scrolled out of view.
+    const observer =
+      typeof IntersectionObserver === "undefined"
+        ? null
+        : new IntersectionObserver((entries) => {
+            onScreen = entries.some((entry) => entry.isIntersecting);
+            sync();
+          });
+    if (observer && host.current) observer.observe(host.current);
+
+    sync();
+
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      observer?.disconnect();
+      motion?.removeEventListener("change", onMotion);
+      document.removeEventListener("visibilitychange", onVisibility);
+      paint.current = null;
+    };
+  }, [pose]);
+
   useEffect(() => {
     const s = stage.current;
     if (!s) return;
@@ -158,7 +245,8 @@ export function CharacterStage({ look }: { look: Look }) {
     }
     s.model = buildCharacter(look, assets);
     s.scene.add(s.model);
-    s.render();
+    // The new model is posed right away, so it never shows the rest pose for a frame.
+    paint.current?.();
   }, [look, assets]);
 
   function turn(by: number) {
@@ -198,7 +286,7 @@ export function CharacterStage({ look }: { look: Look }) {
     "grid h-10 w-10 place-items-center rounded-full bg-white/90 text-lg text-ink shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:bg-white";
 
   return (
-    <div className="relative h-full min-h-[26rem] w-full overflow-hidden rounded-[2rem] bg-[radial-gradient(circle_at_50%_35%,#fffdf6_0%,#fdf1d8_55%,#f7e2c4_100%)]">
+    <div className="relative flex-1 min-h-[26rem] w-full overflow-hidden rounded-[2rem] bg-[radial-gradient(circle_at_50%_35%,#fffdf6_0%,#fdf1d8_55%,#f7e2c4_100%)]">
       <div
         ref={host}
         className="absolute inset-0 cursor-grab active:cursor-grabbing [&>canvas]:block [&>canvas]:h-full [&>canvas]:w-full"

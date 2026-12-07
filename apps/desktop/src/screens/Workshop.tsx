@@ -2,6 +2,8 @@ import { useCallback, useState, type Dispatch } from "react";
 
 import { CharacterStage } from "../components/CharacterStage";
 import { CustomizePanel } from "../components/CustomizePanel";
+import { PoseSelector } from "../components/PoseSelector";
+import type { PoseId } from "../lib/poses";
 import {
   CATEGORIES,
   DEFAULT_LOOK,
@@ -27,6 +29,9 @@ interface WorkshopProps {
 export function Workshop({ state, dispatch, saved }: WorkshopProps) {
   const [tab, setTab] = useState<PanelTabId>("body");
   const [kept, setKept] = useState(false);
+  // The preview pose (CHW-6) only moves the character in the 3D view: it is not part of the
+  // look, so it is never saved and never enters the undo history.
+  const [pose, setPose] = useState<PoseId>("neutral");
   const atDefault = sameLook(state.look, DEFAULT_LOOK);
   const onColour = useCallback(
     (category: ColourCategoryId, hex: string) => {
@@ -54,7 +59,10 @@ export function Workshop({ state, dispatch, saved }: WorkshopProps) {
       </div>
 
       <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_25rem]">
-        <CharacterStage look={state.look} />
+        <div className="flex min-h-0 flex-col gap-3">
+          <CharacterStage look={state.look} pose={pose} />
+          <PoseSelector pose={pose} onPose={setPose} />
+        </div>
         <aside className="min-h-0 overflow-y-auto rounded-[2rem] bg-white p-4 shadow-sm ring-1 ring-black/5">
           <CustomizePanel
             look={state.look}
