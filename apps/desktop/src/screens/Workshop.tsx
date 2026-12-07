@@ -21,7 +21,7 @@ interface WorkshopProps {
  * no persistence yet; the look lives in app state for this session only.
  */
 export function Workshop({ state, dispatch }: WorkshopProps) {
-  const [category, setCategory] = useState<CategoryId>("hair");
+  const [category, setCategory] = useState<CategoryId>("body");
   const [kept, setKept] = useState(false);
   const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
 
@@ -35,7 +35,7 @@ export function Workshop({ state, dispatch }: WorkshopProps) {
         <p className="text-muted">Pick a look, then drag the character to see every side.</p>
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_25rem]">
         <CharacterStage look={state.look} />
         <aside className="min-h-0 overflow-y-auto rounded-[2rem] bg-white p-4 shadow-sm ring-1 ring-black/5">
           <CustomizePanel
