@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { appInfo, type AppInfo } from "./api";
+import { commands, type AppInfo } from "./api";
 
 type State = { kind: "loading" } | { kind: "ready"; info: AppInfo } | { kind: "error" };
 
@@ -8,7 +8,8 @@ export function App() {
   const [state, setState] = useState<State>({ kind: "loading" });
 
   useEffect(() => {
-    appInfo()
+    commands
+      .appInfo()
       .then((info) => setState({ kind: "ready", info }))
       .catch(() => setState({ kind: "error" }));
   }, []);

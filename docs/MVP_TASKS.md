@@ -708,16 +708,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Embed `aworld-runtime` in the Tauri backend with a typed command interface.
 - **Dependencies:** MVP-13, MVP-29
 - **Tasks:**
-  - [ ] Start runtime in Tauri setup; SQLite in the OS app-data directory
-  - [ ] Typed commands: list/create/get/update/delete agents, memories, traces, usage, settings
-  - [ ] Shared TS types generated from Rust with `specta` + `tauri-specta` (approved in TECH_STACK, ROADMAP D16)
-  - [ ] Graceful shutdown: on app close, awake agents go Asleep and state is flushed
-  - [ ] UI contains no business logic; it only calls commands
+  - [x] Start runtime in Tauri setup; SQLite in the OS app-data directory
+  - [x] Typed commands: list/create/get/update/delete agents, memories, traces, usage, settings
+  - [x] Shared TS types generated from Rust with `specta` + `tauri-specta` (approved in TECH_STACK, ROADMAP D16)
+  - [x] Graceful shutdown: on app close, awake agents go Asleep and state is flushed
+  - [x] UI contains no business logic; it only calls commands
 - **Acceptance criteria:**
-  - [ ] Every command has a typed TS signature generated from Rust
-  - [ ] Closing the app leaves agents Asleep with all data persisted
+  - [x] Every command has a typed TS signature generated from Rust
+  - [x] Closing the app leaves agents Asleep with all data persisted
 - **Test / verification:** Rust tests for command handlers; TS typecheck against generated types; manual close/reopen test.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-33 · Agent start, stop and reconnect flow
 - **ID:** MVP-33
