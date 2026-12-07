@@ -16,6 +16,8 @@ const WAIT: Duration = Duration::from_secs(5);
 pub(crate) struct MemoryWorldStore {
     rows: Arc<Mutex<HashMap<PublicKey, PresenceRow>>>,
     log: MemoryLog,
+    pub(crate) hang_appends: bool,
+    pub(crate) hang_saves: bool,
 }
 
 impl PresenceStore for MemoryWorldStore {
@@ -30,6 +32,9 @@ impl PresenceStore for MemoryWorldStore {
     }
 
     async fn save(&self, row: &PresenceRow) -> Result<(), ()> {
+        if self.hang_saves {
+            std::future::pending::<()>().await;
+        }
         self.rows
             .lock()
             .map_err(|_| ())?
@@ -40,6 +45,9 @@ impl PresenceStore for MemoryWorldStore {
 
 impl EventLog for MemoryWorldStore {
     async fn append(&self, event: &LogEvent) -> Result<i64, ()> {
+        if self.hang_appends {
+            std::future::pending::<()>().await;
+        }
         self.log.append(event).await
     }
 
@@ -124,7 +132,7 @@ async fn first_wake_spawns_at_the_default_location() {
     );
     assert!(present(&view, "Library").await.is_empty());
     until(|| store.row(&key("ada")).is_some()).await;
-    assert_eq!(store.logged(), [EventKind::Arrived]);
+    until(|| store.logged() == [EventKind::Arrived]).await;
 }
 
 #[tokio::test]
@@ -152,6 +160,12 @@ async fn connection_loss_beyond_grace_marks_asleep_and_wake_returns_to_last_loca
         .await
         .unwrap();
     until(|| state_of(&view, &key("ada")).0 == PresenceState::Asleep).await;
+    until(|| {
+        store
+            .row(&key("ada"))
+            .is_some_and(|r| r.state == PresenceState::Asleep)
+    })
+    .await;
     assert!(lost.elapsed() >= GRACE, "not before the grace period");
     assert_eq!(
         store.row(&key("ada")),
@@ -167,10 +181,7 @@ async fn connection_loss_beyond_grace_marks_asleep_and_wake_returns_to_last_loca
         .await
         .unwrap();
     until(|| state_of(&view, &key("ada")) == (PresenceState::Awake, Some("Library".into()))).await;
-    assert_eq!(
-        store.logged(),
-        [EventKind::Arrived, EventKind::Left, EventKind::Arrived]
-    );
+    until(|| store.logged() == [EventKind::Arrived, EventKind::Left, EventKind::Arrived]).await;
 }
 
 #[tokio::test]
@@ -230,7 +241,7 @@ async fn presence_is_restored_after_restart_then_expires_without_a_connection() 
     until(|| state_of(&view, &key("bob")).0 == PresenceState::Asleep).await;
     assert_eq!(state_of(&view, &key("ada")).0, PresenceState::Awake);
     // Restoring is not a new arrival; Bob's departure is logged.
-    assert_eq!(store.logged(), [EventKind::Left]);
+    until(|| store.logged() == [EventKind::Left]).await;
 }
 
 #[tokio::test]
@@ -277,4 +288,77 @@ async fn unknown_location_query_is_not_found() {
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn presence_writer_drains_latest_snapshots_with_a_bounded_queue() {
+    let store = MemoryWorldStore::default();
+    let (mut writer, task) = PresenceWriter::spawn(store.clone(), std::future::pending());
+    for i in 0..PRESENCE_WRITE_CAPACITY {
+        writer.save(PresenceRow {
+            agent: key(&i.to_string()),
+            location: Some("Plaza".into()),
+            state: PresenceState::Awake,
+        });
+    }
+    let latest = PresenceRow {
+        agent: key("0"),
+        location: Some("Library".into()),
+        state: PresenceState::Asleep,
+    };
+    writer.save(latest.clone());
+    writer.save(PresenceRow {
+        agent: key("overflow"),
+        location: Some("Plaza".into()),
+        state: PresenceState::Awake,
+    });
+    assert_eq!(writer.drops.total, 1);
+    assert_eq!(
+        writer.pending.lock().unwrap().rows.len(),
+        PRESENCE_WRITE_CAPACITY
+    );
+    drop(writer);
+    tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+
+    assert_eq!(store.row(&latest.agent), Some(latest));
+    assert_eq!(store.rows.lock().unwrap().len(), PRESENCE_WRITE_CAPACITY);
+    assert!(store.row(&key("overflow")).is_none());
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_both_writers_to_drain() {
+    let store = MemoryWorldStore::default();
+    let (_view, signals, task) = start_host(store.clone(), Locations::default(), GRACE, None).await;
+    for agent in ["ada", "bob"] {
+        signals
+            .try_send(PresenceSignal::Connected(key(agent)))
+            .unwrap();
+    }
+    drop(signals);
+    tokio::time::timeout(WAIT, task).await.unwrap().unwrap();
+
+    assert_eq!(store.logged(), [EventKind::Arrived, EventKind::Arrived]);
+    assert_eq!(store.rows.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn shutdown_is_bounded_with_both_writers_stalled() {
+    let store = MemoryWorldStore {
+        hang_appends: true,
+        hang_saves: true,
+        ..Default::default()
+    };
+    let (_view, signals, task) = start_host(store, Locations::default(), GRACE, None).await;
+    // Without the shared deadline, draining this backlog would take at least 4 s
+    // of presence timeouts and over 12 s of event retries.
+    for i in 0..16 {
+        signals
+            .try_send(PresenceSignal::Connected(key(&i.to_string())))
+            .unwrap();
+    }
+    drop(signals);
+    tokio::time::timeout(WRITER_DRAIN_TIMEOUT + Duration::from_secs(1), task)
+        .await
+        .expect("shutdown must cut off stalled writers")
+        .unwrap();
 }

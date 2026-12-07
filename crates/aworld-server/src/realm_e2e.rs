@@ -34,7 +34,7 @@ async fn start_realm(agents: &[&Arc<AgentSecretKey>], tick: Duration) -> (Socket
     }
     let hub = Hub::default();
     let (accepted_tx, accepted_rx) = mpsc::channel(link::INBOUND_CAPACITY);
-    let (view, presence) = world::start_host(
+    let (view, presence, _task) = world::start_host(
         MemoryWorldStore::default(),
         Locations::default(),
         Duration::from_secs(60),
