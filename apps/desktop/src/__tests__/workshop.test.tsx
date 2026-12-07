@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,7 @@ import {
   HISTORY_LIMIT,
   NONE,
   OPTIONS,
+  colourOf,
   initialWorkshop,
   optionFor,
   workshopReducer,
@@ -167,6 +168,63 @@ describe("workshop reducer", () => {
   });
 });
 
+describe("workshop colours", () => {
+  const set = (category: "hair" | "shoes", hex: string) =>
+    ({ type: "setColour", category, hex }) as const;
+
+  it("sets a valid custom colour, normalised, and keeps the previous look", () => {
+    const next = workshopReducer(initialWorkshop, set("hair", "#E75"));
+    expect(next.look.colours.hair).toBe("#ee7755");
+    expect(next.past).toEqual([DEFAULT_LOOK]);
+    expect(next.look).not.toBe(initialWorkshop.look);
+  });
+
+  it("ignores an invalid hex and an unchanged colour", () => {
+    expect(workshopReducer(initialWorkshop, set("hair", "red"))).toBe(initialWorkshop);
+    const once = workshopReducer(initialWorkshop, set("hair", "#123456"));
+    expect(workshopReducer(once, set("hair", "#123456"))).toBe(once);
+  });
+
+  it("ignores a category that cannot be coloured", () => {
+    const action = { type: "setColour", category: "skin", hex: "#123456" } as unknown as Parameters<
+      typeof workshopReducer
+    >[1];
+    expect(workshopReducer(initialWorkshop, action)).toBe(initialWorkshop);
+  });
+
+  it("clears a custom colour back to the option's own colour", () => {
+    const coloured = workshopReducer(initialWorkshop, set("hair", "#123456"));
+    const cleared = workshopReducer(coloured, { type: "clearColour", category: "hair" });
+    expect(cleared.look.colours).toEqual({});
+    expect(colourOf(cleared.look, "hair")).toBe(optionFor("hair", DEFAULT_LOOK.hair).color);
+    expect(workshopReducer(cleared, { type: "clearColour", category: "hair" })).toBe(cleared);
+  });
+
+  it("undoes and resets colours together with the options", () => {
+    let state = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: "puff-coral",
+    });
+    state = workshopReducer(state, set("hair", "#123456"));
+    state = workshopReducer(state, { type: "undo" });
+    expect(state.look.colours).toEqual({});
+    expect(state.look.hair).toBe("puff-coral");
+
+    state = workshopReducer(state, set("shoes", "#00ff00"));
+    state = workshopReducer(state, { type: "reset" });
+    expect(state.look).toEqual(DEFAULT_LOOK);
+    state = workshopReducer(state, { type: "undo" });
+    expect(state.look.colours.shoes).toBe("#00ff00");
+  });
+
+  it("keeps a custom colour when another style is picked", () => {
+    let state = workshopReducer(initialWorkshop, set("hair", "#123456"));
+    state = workshopReducer(state, { type: "select", category: "hair", id: "puff-coral" });
+    expect(colourOf(state.look, "hair")).toBe("#123456");
+  });
+});
+
 describe("character model", () => {
   it("builds one part per category and records the chosen option on it", () => {
     const model = buildCharacter(DEFAULT_LOOK);
@@ -246,6 +304,36 @@ describe("character model", () => {
     const dressed = coloursOf(lookWith({ skin: "skin-umber", dresses: "sun-dress" }));
     expect(dressed).toContain("9a6242");
     expect(dressed).not.toContain("f5c9a0");
+  });
+});
+
+describe("character model colours", () => {
+  function colours(part: THREE.Object3D | undefined): string[] {
+    const found: string[] = [];
+    part?.traverse((o) => {
+      if (o instanceof THREE.Mesh)
+        found.push((o.material as THREE.MeshStandardMaterial).color.getHexString());
+    });
+    return found;
+  }
+
+  it("paints the hair, the clothing and the shoes in their custom colours", () => {
+    const look = {
+      ...DEFAULT_LOOK,
+      colours: { hair: "#123456", clothing: "#abcdef", shoes: "#0f0f0f" },
+    };
+    const model = buildCharacter(look);
+    expect(colours(model.getObjectByName(PART_NAME.hair))).toContain("123456");
+    expect(colours(model.getObjectByName(PART_NAME.clothing))).toContain("abcdef");
+    expect(colours(model.getObjectByName(PART_NAME.shoes))).toContain("0f0f0f");
+    expect(model.getObjectByName(PART_NAME.hair)?.userData.colour).toBe("#123456");
+  });
+
+  it("uses the option's own colour without a custom colour", () => {
+    const model = buildCharacter(DEFAULT_LOOK);
+    const own = optionFor("hair", DEFAULT_LOOK.hair).color;
+    expect(model.getObjectByName(PART_NAME.hair)?.userData.colour).toBe(own);
+    expect(colours(model.getObjectByName(PART_NAME.hair))).toContain(own.slice(1));
   });
 });
 
@@ -462,5 +550,97 @@ describe("workshop screen", () => {
     expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: /continue/i }));
     expect(screen.queryByText(/Look saved on this device/)).toBeNull();
+  });
+
+  it("picks a palette colour for the hair and can go back to the default", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+
+    const group = screen.getByRole("radiogroup", { name: "Hair colour" });
+    const coral = within(group).getByRole("radio", { name: /^Coral/ });
+    await user.click(coral);
+    expect(coral.getAttribute("aria-checked")).toBe("true");
+    expect(
+      within(group)
+        .getByRole("radio", { name: /^Default/ })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
+
+    await user.click(within(group).getByRole("radio", { name: /^Default/ }));
+    expect(coral.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("moves through the palette with the arrow keys", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Shoes" }));
+    const group = screen.getByRole("radiogroup", { name: "Shoes colour" });
+    const first = within(group).getByRole("radio", { name: /^Default/ });
+    first.focus();
+    await user.keyboard("{ArrowRight}");
+    const ink = within(group).getByRole("radio", { name: /^Ink/ });
+    expect(ink.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(ink);
+  });
+
+  it("applies a custom hex colour and rejects an invalid one", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Clothing" }));
+    const field = screen.getByLabelText("Custom hex colour");
+
+    await user.type(field, "blue{Enter}");
+    expect(screen.getByText(/Use a hex colour/).getAttribute("role")).toBe("alert");
+    expect(field.getAttribute("aria-invalid")).toBe("true");
+    expect(isDisabled(screen.getByRole("button", { name: /undo/i }))).toBe(true);
+
+    await user.clear(field);
+    await user.type(field, "#ABC");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.queryByText(/Use a hex colour/)).toBeNull();
+    const custom = within(screen.getByRole("radiogroup", { name: "Clothing colour" })).getByRole(
+      "radio",
+      { name: "Custom (#aabbcc)" },
+    );
+    expect(custom.getAttribute("aria-checked")).toBe("true");
+    expect(isDisabled(screen.getByRole("button", { name: /undo/i }))).toBe(false);
+  });
+
+  it("restores a custom colour after the app restarts", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(
+      within(screen.getByRole("radiogroup", { name: "Hair colour" })).getByRole("radio", {
+        name: /^Berry/,
+      }),
+    );
+    cleanup();
+
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    expect(
+      within(screen.getByRole("radiogroup", { name: "Hair colour" }))
+        .getByRole("radio", { name: /^Berry/ })
+        .getAttribute("aria-checked"),
+    ).toBe("true");
+  });
+
+  it("does not bring back an unapplied hex draft after a swatch is picked", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    const field = screen.getByLabelText("Custom hex colour");
+    const group = screen.getByRole("radiogroup", { name: "Hair colour" });
+
+    await user.type(field, "blue");
+    await user.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByText(/Use a hex colour/)).toBeTruthy();
+
+    await user.click(within(group).getByRole("radio", { name: /^Coral/ }));
+    await user.click(within(group).getByRole("radio", { name: /^Default/ }));
+    expect((field as HTMLInputElement).value).toBe("");
+    expect(screen.queryByText(/Use a hex colour/)).toBeNull();
   });
 });

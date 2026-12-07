@@ -6,7 +6,7 @@ Visual direction: **stylised, slightly blocky, cute** — an original design ins
 
 This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
 
-> **Status note:** **CHW-1** and **CHW-2** are in review and **CHW-3** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3). **CHW-4 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
+> **Status note:** **CHW-1**, **CHW-2** and **CHW-3** are in review and **CHW-4** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4). **CHW-5 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
 
 ---
 
@@ -16,8 +16,8 @@ This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why 
 | ------ | ----------------------------------------------------------------- | ------------------------------ | ----------------------- |
 | CHW-1  | Workshop foundation (local 3D preview & customiser)               | MVP-29, ADR-003                | `IN REVIEW`             |
 | CHW-2  | Body, face and skin options                                       | CHW-1                          | `IN REVIEW`             |
-| CHW-3  | Persist the character look locally                                | CHW-2, ADR-003                 | `IN PROGRESS`           |
-| CHW-4  | Colour pickers                                                    | CHW-3                          | `NOT STARTED`           |
+| CHW-3  | Persist the character look locally                                | CHW-2, ADR-003                 | `IN REVIEW`             |
+| CHW-4  | Colour pickers                                                    | CHW-3                          | `IN PROGRESS`           |
 | CHW-5  | Authored 3D assets (glTF) & local asset pipeline                  | CHW-4, ADR-003                 | `NOT STARTED`           |
 | CHW-6  | Idle animations & preview expressions                             | CHW-5                          | `NOT STARTED`           |
 | CHW-7  | Reconnect API-dependent agent creation flow & link look to agents | CHW-3, MVP-30, MVP-32          | `NOT STARTED`           |
@@ -74,6 +74,7 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - A versioned, serialisable look record (`{ version, look: category → option id }`) in `apps/desktop/src/lib/lookStore.ts`, stored in the webview's local storage like the MVP-30 wizard draft (`apps/desktop/src/lib/draft.ts`). It holds option ids only: no soul data, no secrets, nothing leaves the device.
   - Forward-compatible loading: unknown or removed option ids fall back to the category default one category at a time; categories written by a newer version are kept and written back unchanged.
   - A record that cannot be read (damaged, or from a newer schema version) is copied to a new backup key before it can be overwritten, and is left untouched if that copy fails, so an error never deletes the user's data ([PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity)).
+  - CHW-4 raised the record to version 2 (custom colours). A version 1 record is migrated in place without a backup, since nothing in it is lost; only damaged records and records from a newer or unknown version are backed up.
   - The look is written only after the user changes it; the undo history stays session-only. If storage is unavailable or full, the Workshop says so and keeps working for the session.
   - **Not in this phase:** storing the look with an agent in SQLite via `aworld-runtime` and typed Tauri commands. That needs the agent record (and possibly `soul.v*`) to carry a look, which is a schema change requiring maintainer approval, so it moves to CHW-7 together with the creation-flow integration.
 - **Dependencies:** CHW-2, ADR-003 (Accepted).
@@ -82,7 +83,7 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - [ ] Unknown or deprecated option ids fall back cleanly without data loss or crash.
   - [ ] Damaged or newer-version records are backed up, never silently deleted.
   - [ ] TypeScript tests cover serialisation, persistence, fallback and storage failure.
-- **Status:** `IN PROGRESS`
+- **Status:** `IN REVIEW` (PR #63)
 
 ### CHW-4 · Colour pickers
 
@@ -90,12 +91,13 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
 - **Scope:**
   - Curated colour palettes plus optional hex colour pickers per customisable category (hair, beard, clothing, dresses, shoes, accessories).
   - Contrast and readability checks for swatches in the customisation panel.
+  - Implementation choices: one shared 12-colour palette for all six categories; `#rgb` and `#rrggbb` accepted and stored as lowercase `#rrggbb` (no alpha); a custom colour paints the main part only (accents such as soles or cuffs keep their colour) and survives a change of style; the system colour picker (`<input type="color">`) is an extra, the hex field is the guaranteed path.
 - **Dependencies:** CHW-3.
 - **Done criteria:**
   - [ ] Users can pick custom colours with live 3D updates.
   - [ ] Custom colours persist through the CHW-3 look record (as a new schema version with a migration from version 1) and work with undo/reset.
   - [ ] Unit tests verify colour validation and state transitions.
-- **Status:** `NOT STARTED`
+- **Status:** `IN PROGRESS`
 
 ### CHW-5 · Authored 3D assets (glTF) & local asset pipeline
 

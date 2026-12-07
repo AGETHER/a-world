@@ -1,6 +1,8 @@
-// Character Workshop (CHW-1, CHW-2): catalogue of look options and the local edit state.
+// Character Workshop (CHW-1, CHW-2, CHW-4): catalogue of look options and the local edit state.
 // Pure data and a pure reducer: no I/O, no API (saving lives in `lookStore.ts`). The 3D view and the
 // customisation panel both read from here, so they never disagree about what is selected.
+
+import { normaliseHex } from "./colour";
 
 export const CATEGORIES = [
   { id: "body", label: "Body" },
@@ -126,7 +128,43 @@ export const OPTIONS: Record<CategoryId, readonly LookOption[]> = {
   ],
 };
 
-export type Look = Record<CategoryId, string>;
+/** The categories whose main colour the user can change (CHW-4). */
+export const COLOUR_CATEGORIES = [
+  "hair",
+  "beard",
+  "clothing",
+  "dresses",
+  "shoes",
+  "accessories",
+] as const satisfies readonly CategoryId[];
+
+export type ColourCategoryId = (typeof COLOUR_CATEGORIES)[number];
+
+/** Custom colours as lowercase `#rrggbb`; a missing entry means the option's own colour. */
+export type Colours = Partial<Record<ColourCategoryId, string>>;
+
+export function isColourCategory(category: string): category is ColourCategoryId {
+  return (COLOUR_CATEGORIES as readonly string[]).includes(category);
+}
+
+/** A curated palette shared by every colourable category. */
+export const PALETTE = [
+  { id: "ink", label: "Ink", hex: "#2f2a28" },
+  { id: "cocoa", label: "Cocoa", hex: "#6b4226" },
+  { id: "umber", label: "Umber", hex: "#9a6242" },
+  { id: "ginger", label: "Ginger", hex: "#d9733b" },
+  { id: "sand", label: "Sand", hex: "#e9b184" },
+  { id: "sun", label: "Sun", hex: "#f2b632" },
+  { id: "coral", label: "Coral", hex: "#ef6f5e" },
+  { id: "berry", label: "Berry", hex: "#b0466f" },
+  { id: "leaf", label: "Leaf", hex: "#4caf6a" },
+  { id: "mint", label: "Mint", hex: "#6fcfae" },
+  { id: "sky", label: "Sky", hex: "#7cb9e8" },
+  { id: "cream", label: "Cream", hex: "#fdfbf6" },
+] as const;
+
+/** One option id per category, plus the custom colours. */
+export type Look = Record<CategoryId, string> & { colours: Colours };
 
 /** A tab of the customisation panel: one or more categories edited together. */
 export interface PanelTab {
@@ -186,12 +224,18 @@ export const DEFAULT_LOOK: Look = {
   dresses: NONE,
   shoes: "sneaker-white",
   accessories: NONE,
+  colours: {},
 };
 
 /** Resolve an option id; unknown ids fall back to the category's first option. */
 export function optionFor(category: CategoryId, id: string): LookOption {
   const list = OPTIONS[category];
   return list.find((o) => o.id === id) ?? (list[0] as LookOption);
+}
+
+/** The colour a category is drawn in: the custom colour, or the chosen option's own. */
+export function colourOf(look: Look, category: ColourCategoryId): string {
+  return look.colours[category] ?? optionFor(category, look[category]).color;
 }
 
 export interface WorkshopState {
@@ -201,14 +245,21 @@ export interface WorkshopState {
 }
 
 export type WorkshopAction =
-  { type: "select"; category: CategoryId; id: string } | { type: "undo" } | { type: "reset" };
+  | { type: "select"; category: CategoryId; id: string }
+  | { type: "setColour"; category: ColourCategoryId; hex: string }
+  | { type: "clearColour"; category: ColourCategoryId }
+  | { type: "undo" }
+  | { type: "reset" };
 
 export const HISTORY_LIMIT = 50;
 
 export const initialWorkshop: WorkshopState = { look: DEFAULT_LOOK, past: [] };
 
-function sameLook(a: Look, b: Look): boolean {
-  return CATEGORIES.every(({ id }) => a[id] === b[id]);
+export function sameLook(a: Look, b: Look): boolean {
+  return (
+    CATEGORIES.every(({ id }) => a[id] === b[id]) &&
+    COLOUR_CATEGORIES.every((id) => a.colours[id] === b.colours[id])
+  );
 }
 
 function push(state: WorkshopState, look: Look): WorkshopState {
@@ -224,6 +275,22 @@ export function workshopReducer(state: WorkshopState, action: WorkshopAction): W
       // A dress is worn over the clothing and hides it; picking clothing takes the dress off.
       if (action.category === "clothing") look.dresses = NONE;
       return push(state, look);
+    }
+    case "setColour": {
+      if (!isColourCategory(action.category)) return state;
+      const hex = normaliseHex(action.hex);
+      if (!hex) return state;
+      return push(state, {
+        ...state.look,
+        colours: { ...state.look.colours, [action.category]: hex },
+      });
+    }
+    case "clearColour": {
+      if (state.look.colours[action.category] === undefined) return state;
+      const colours: Colours = Object.fromEntries(
+        Object.entries(state.look.colours).filter(([key]) => key !== action.category),
+      );
+      return push(state, { ...state.look, colours });
     }
     case "undo": {
       const previous = state.past.at(-1);

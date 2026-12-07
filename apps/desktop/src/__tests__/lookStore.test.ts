@@ -17,6 +17,8 @@ function lookWith(patch: Partial<Look>): Look {
 
 beforeEach(() => localStorage.clear());
 
+const DEFAULT_OPTIONS = Object.fromEntries(CATEGORIES.map(({ id }) => [id, DEFAULT_LOOK[id]]));
+
 function backups(): string[] {
   return Object.keys(localStorage)
     .filter((k) => k.startsWith(`${LOOK_BACKUP_KEY}.`))
@@ -26,7 +28,7 @@ function backups(): string[] {
 describe("look record", () => {
   it("round-trips a look through storage", () => {
     const look = lookWith({ hair: "puff-coral", skin: "skin-umber", beard: NONE });
-    expect(saveLook(look, {}, localStorage)).toBe(true);
+    expect(saveLook(look, undefined, localStorage)).toBe(true);
 
     const loaded = loadLook(localStorage);
     expect(loaded.look).toEqual(look);
@@ -47,7 +49,7 @@ describe("look record", () => {
   it("falls back per category for removed option ids and keeps the rest", () => {
     const loaded = parseLook({
       version: 1,
-      look: { ...DEFAULT_LOOK, hair: "puff-coral", shoes: "shoe-that-was-removed", eyes: 7 },
+      look: { ...DEFAULT_OPTIONS, hair: "puff-coral", shoes: "shoe-that-was-removed", eyes: 7 },
     });
     expect(loaded?.look.hair).toBe("puff-coral");
     expect(loaded?.look.shoes).toBe(DEFAULT_LOOK.shoes);
@@ -63,9 +65,9 @@ describe("look record", () => {
   it("keeps categories from a newer version when it saves again", () => {
     const loaded = parseLook({
       version: 1,
-      look: { ...DEFAULT_LOOK, wings: "wings-gold", tint: { hair: "#ff0000" } },
+      look: { ...DEFAULT_OPTIONS, wings: "wings-gold", tint: { hair: "#ff0000" } },
     });
-    expect(loaded?.extra).toEqual({ wings: "wings-gold", tint: { hair: "#ff0000" } });
+    expect(loaded?.extra.look).toEqual({ wings: "wings-gold", tint: { hair: "#ff0000" } });
 
     saveLook(lookWith({ hair: "puff-coral" }), loaded?.extra, localStorage);
     const raw = JSON.parse(localStorage.getItem(LOOK_STORAGE_KEY) ?? "{}");
@@ -89,7 +91,7 @@ describe("look record", () => {
   });
 
   it("backs up a record from a newer schema version before it is overwritten", () => {
-    const newer = JSON.stringify({ version: 2, look: { hair: "puff-coral" } });
+    const newer = JSON.stringify({ version: 3, look: { hair: "puff-coral" } });
     localStorage.setItem(LOOK_STORAGE_KEY, newer);
     const loaded = loadLook(localStorage);
     expect(loaded.look.hair).toBe("puff-coral");
@@ -116,8 +118,72 @@ describe("look record", () => {
     expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBe("{not json");
   });
 
+  it("round-trips custom colours", () => {
+    const look = {
+      ...lookWith({ hair: "puff-coral" }),
+      colours: { hair: "#123abc", shoes: "#fff" },
+    };
+    saveLook(look, undefined, localStorage);
+    const raw = JSON.parse(localStorage.getItem(LOOK_STORAGE_KEY) ?? "{}");
+    expect(raw.version).toBe(2);
+    expect(raw.colours).toEqual({ hair: "#123abc", shoes: "#fff" });
+    expect(loadLook(localStorage).look.colours).toEqual({ hair: "#123abc", shoes: "#ffffff" });
+  });
+
+  it("migrates a version 1 record in place without a backup", () => {
+    const v1 = JSON.stringify({ version: 1, look: { ...DEFAULT_OPTIONS, hair: "puff-coral" } });
+    localStorage.setItem(LOOK_STORAGE_KEY, v1);
+    const loaded = loadLook(localStorage);
+    expect(loaded.look).toEqual(lookWith({ hair: "puff-coral" }));
+    expect(loaded.writable).toBe(true);
+    expect(backups()).toEqual([]);
+
+    saveLook(loaded.look, loaded.extra, localStorage);
+    const raw = JSON.parse(localStorage.getItem(LOOK_STORAGE_KEY) ?? "{}");
+    expect(raw.version).toBe(2);
+    expect(raw.look.hair).toBe("puff-coral");
+    expect(raw.colours).toEqual({});
+  });
+
+  it("drops only an invalid colour and keeps the rest of the look", () => {
+    const loaded = parseLook({
+      version: 2,
+      look: { ...DEFAULT_OPTIONS, hair: "puff-coral" },
+      colours: { hair: "red", shoes: "#00ff00", skin: "#000000", beard: 5 },
+    });
+    expect(loaded?.look.hair).toBe("puff-coral");
+    expect(loaded?.look.colours).toEqual({ shoes: "#00ff00" });
+  });
+
+  it("keeps colours of categories from a newer version", () => {
+    const loaded = parseLook({
+      version: 2,
+      look: DEFAULT_OPTIONS,
+      colours: { wings: "#abcdef" },
+    });
+    expect(loaded?.extra.colours).toEqual({ wings: "#abcdef" });
+    saveLook(DEFAULT_LOOK, loaded?.extra, localStorage);
+    const raw = JSON.parse(localStorage.getItem(LOOK_STORAGE_KEY) ?? "{}");
+    expect(raw.colours).toEqual({ wings: "#abcdef" });
+  });
+
+  it("backs up a record with an unknown version number", () => {
+    const odd = JSON.stringify({ version: 0.5, look: {} });
+    localStorage.setItem(LOOK_STORAGE_KEY, odd);
+    loadLook(localStorage);
+    expect(backups()).toEqual([odd]);
+  });
+
+  it("backs up a record whose colours field is damaged", () => {
+    const damaged = JSON.stringify({ version: 2, look: DEFAULT_OPTIONS, colours: "#123456" });
+    localStorage.setItem(LOOK_STORAGE_KEY, damaged);
+    expect(loadLook(localStorage).look).toEqual(DEFAULT_LOOK);
+    expect(backups()).toEqual([damaged]);
+    expect(parseLook({ version: 2, look: DEFAULT_OPTIONS, colours: [] })).toBeNull();
+  });
+
   it("works without storage", () => {
     expect(loadLook(null).look).toEqual(DEFAULT_LOOK);
-    expect(saveLook(DEFAULT_LOOK, {}, null)).toBe(false);
+    expect(saveLook(DEFAULT_LOOK, undefined, null)).toBe(false);
   });
 });

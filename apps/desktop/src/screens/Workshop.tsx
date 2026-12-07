@@ -1,4 +1,4 @@
-import { useState, type Dispatch } from "react";
+import { useCallback, useState, type Dispatch } from "react";
 
 import { CharacterStage } from "../components/CharacterStage";
 import { CustomizePanel } from "../components/CustomizePanel";
@@ -6,6 +6,8 @@ import {
   CATEGORIES,
   DEFAULT_LOOK,
   optionFor,
+  sameLook,
+  type ColourCategoryId,
   type PanelTabId,
   type WorkshopAction,
   type WorkshopState,
@@ -25,7 +27,21 @@ interface WorkshopProps {
 export function Workshop({ state, dispatch, saved }: WorkshopProps) {
   const [tab, setTab] = useState<PanelTabId>("body");
   const [kept, setKept] = useState(false);
-  const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
+  const atDefault = sameLook(state.look, DEFAULT_LOOK);
+  const onColour = useCallback(
+    (category: ColourCategoryId, hex: string) => {
+      setKept(false);
+      dispatch({ type: "setColour", category, hex });
+    },
+    [dispatch],
+  );
+  const onClearColour = useCallback(
+    (category: ColourCategoryId) => {
+      setKept(false);
+      dispatch({ type: "clearColour", category });
+    },
+    [dispatch],
+  );
 
   const control =
     "inline-flex items-center gap-2 rounded-full px-5 py-2.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-45";
@@ -48,6 +64,8 @@ export function Workshop({ state, dispatch, saved }: WorkshopProps) {
               setKept(false);
               dispatch({ type: "select", category: c, id });
             }}
+            onColour={onColour}
+            onClearColour={onClearColour}
           />
         </aside>
       </div>
