@@ -1,5 +1,5 @@
 // Character Workshop (CHW-1, CHW-2): catalogue of look options and the local edit state.
-// Pure data and a pure reducer: no I/O, no API, no persistence. The 3D view and the
+// Pure data and a pure reducer: no I/O, no API (saving lives in `lookStore.ts`). The 3D view and the
 // customisation panel both read from here, so they never disagree about what is selected.
 
 export const CATEGORIES = [

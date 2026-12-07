@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
+import { LOOK_STORAGE_KEY } from "../lib/lookStore";
 import { PART_NAME, buildCharacter, disposeCharacter } from "../lib/characterModel";
 import {
   CATEGORIES,
@@ -390,12 +391,12 @@ describe("workshop screen", () => {
     );
   });
 
-  it("keeps the look for the session when the user continues", async () => {
+  it("saves the look on this device when the user continues", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    const kept = screen.getByText(/Look kept for this session/);
+    const kept = screen.getByText(/Look saved on this device/);
     expect(kept.textContent).toContain("Cocoa crop");
   });
 
@@ -412,5 +413,54 @@ describe("workshop screen", () => {
     expect(screen.getByRole("radio", { name: "Coral puff" }).getAttribute("aria-checked")).toBe(
       "true",
     );
+  });
+
+  it("restores the saved look after the app restarts", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    cleanup();
+
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    expect(screen.getByRole("radio", { name: "Coral puff" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    // Undo history is for the session only.
+    expect(isDisabled(screen.getByRole("button", { name: /undo/i }))).toBe(true);
+  });
+
+  it("does not write the look before the user changes it", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBeNull();
+  });
+
+  it("never overwrites an unreadable record that could not be backed up", async () => {
+    localStorage.setItem(LOOK_STORAGE_KEY, "{not json");
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    setItem.mockRestore();
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBe("{not json");
+    expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
+  });
+
+  it("says so when the look cannot be saved", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    expect(screen.queryByText(/Look saved on this device/)).toBeNull();
   });
 });
