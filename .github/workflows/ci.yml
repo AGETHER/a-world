@@ -37,6 +37,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install pinned toolchain (rust-toolchain.toml)
         run: rustup toolchain install && rustup show
+      - name: Install Tauri system libraries (desktop crate)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # The desktop crate embeds the built UI (tauri.conf.json frontendDist).
+      - name: Build desktop UI
+        run: pnpm install --frozen-lockfile && pnpm -C apps/desktop build
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --all -- --check
@@ -52,6 +64,25 @@ jobs:
         run: cargo test --release -p aworld-runtime retrieval_over_ten_thousand -- --include-ignored --nocapture --test-threads=1
       - name: Crate rules
         run: .github/scripts/check-crate-rules.sh
+
+  desktop:
+    name: desktop
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Lint
+        run: pnpm -C apps/desktop lint
+      - name: Typecheck
+        run: pnpm -C apps/desktop typecheck
+      - name: Test
+        run: pnpm -C apps/desktop test
 
   audit:
     name: audit

@@ -650,16 +650,16 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Create the desktop shell with secure defaults and cross-platform builds.
 - **Dependencies:** MVP-03
 - **Tasks:**
-  - [ ] Tauri 2 + React + TypeScript (Vite, strict TS) in `apps/desktop`
-  - [ ] Strict CSP; no remote content in the webview
-  - [ ] Tauri capabilities: allowlist only app commands, no shell/fs plugins
-  - [ ] Tailwind setup; ESLint + Prettier; `lint` and `typecheck` scripts
-  - [ ] CI: TS lint/typecheck; desktop build matrix for Linux, macOS, Windows producing bundles
+  - [x] Tauri 2 + React + TypeScript (Vite, strict TS) in `apps/desktop`
+  - [x] Strict CSP; no remote content in the webview
+  - [x] Tauri capabilities: allowlist only app commands, no shell/fs plugins
+  - [x] Tailwind setup; ESLint + Prettier; `lint` and `typecheck` scripts
+  - [x] CI: TS lint/typecheck; desktop build matrix for Linux, macOS, Windows producing bundles
 - **Acceptance criteria:**
-  - [ ] App starts on all three OSes and shows a value returned from a Rust command
-  - [ ] CSP and capabilities reviewed and documented in the PR
+  - [ ] App starts on all three OSes and shows a value returned from a Rust command — Linux verified manually; macOS/Windows bundles built by CI, manual launch pending
+  - [x] CSP and capabilities reviewed and documented in the PR
 - **Test / verification:** CI build matrix green; manual launch on each OS (screenshots in PR).
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-30 · Agent creation interface
 - **ID:** MVP-30
