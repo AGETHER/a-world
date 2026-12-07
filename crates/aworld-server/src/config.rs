@@ -62,7 +62,7 @@ impl Default for ServerConfig {
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 8080)),
             tick_interval_ms: 10_000,
             request_timeout_ms: 10_000,
-            locations: ["Plaza", "Library", "Workshop"].map(String::from).to_vec(),
+            locations: aworld_realm::DEFAULT_LOCATIONS.map(String::from).to_vec(),
             log_format: LogFormat::default(),
             banned_public_keys: Vec::new(),
             message_queue_max: 100,
@@ -215,10 +215,12 @@ impl ServerConfig {
 // `figment::Jail` closures must return `figment::Error`, which is large; that is its API.
 #[allow(clippy::result_large_err)]
 mod tests {
+    use std::collections::{HashMap, HashSet};
     use std::net::SocketAddr;
     use std::path::Path;
 
     use figment::Jail;
+    use serde::Deserialize;
 
     use super::ServerConfig;
 
@@ -238,10 +240,132 @@ mod tests {
             let config = ServerConfig::load(None).map_err(|e| e.to_string())?;
             assert_eq!(config.tick_interval_ms, 10_000);
             assert_eq!(config.request_timeout_ms, 10_000);
-            assert_eq!(config.locations, ["Plaza", "Library", "Workshop"]);
+            assert_eq!(
+                config.locations,
+                [
+                    "Plaza",
+                    "Grocery",
+                    "Market",
+                    "Tea Garden",
+                    "Library",
+                    "Workshop",
+                    "Village Square",
+                    "Orchard",
+                    "Homes",
+                    "Harbor",
+                ]
+            );
             assert_eq!(config.bind_addr, SocketAddr::from(([127, 0, 0, 1], 8080)));
             Ok(())
         });
+    }
+
+    #[test]
+    fn starter_city_manifest_matches_realm_defaults() -> Result<(), serde_json::Error> {
+        #[derive(Deserialize)]
+        struct Place {
+            id: String,
+            name_tr: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Region {
+            #[serde(flatten)]
+            place: Place,
+            locked: bool,
+        }
+
+        #[derive(Deserialize)]
+        struct District {
+            #[serde(flatten)]
+            place: Place,
+            region_id: String,
+        }
+
+        #[derive(Deserialize)]
+        struct Location {
+            #[serde(flatten)]
+            place: Place,
+            region_id: String,
+            district_id: String,
+            neighbors: Vec<String>,
+        }
+
+        #[derive(Deserialize)]
+        struct Manifest {
+            regions: Vec<Region>,
+            districts: Vec<District>,
+            locations: Vec<Location>,
+        }
+
+        let manifest: Manifest =
+            serde_json::from_str(include_str!("../../../config/world/city.v1.json"))?;
+        let mut ids = HashSet::new();
+        for place in manifest
+            .regions
+            .iter()
+            .map(|region| &region.place)
+            .chain(manifest.districts.iter().map(|district| &district.place))
+            .chain(manifest.locations.iter().map(|location| &location.place))
+        {
+            assert!(ids.insert(&place.id), "duplicate id {:?}", place.id);
+            for name in [&place.id, &place.name_tr] {
+                assert!(
+                    !name.trim().is_empty() && name.chars().count() <= 40,
+                    "{name:?}"
+                );
+            }
+        }
+
+        let regions: HashMap<_, _> = manifest
+            .regions
+            .iter()
+            .map(|region| (region.place.id.as_str(), region.locked))
+            .collect();
+        let districts: HashMap<_, _> = manifest
+            .districts
+            .iter()
+            .map(|district| (district.place.id.as_str(), district.region_id.as_str()))
+            .collect();
+        for region_id in districts.values() {
+            assert!(
+                regions.contains_key(*region_id),
+                "unknown region {region_id}"
+            );
+        }
+        let locations: HashMap<_, _> = manifest
+            .locations
+            .iter()
+            .map(|location| (location.place.id.as_str(), location))
+            .collect();
+
+        let defaults = ServerConfig::default().locations;
+        let mut open_locations = Vec::new();
+        for location in &manifest.locations {
+            let id = &location.place.id;
+            assert_eq!(
+                districts.get(location.district_id.as_str()).copied(),
+                Some(location.region_id.as_str()),
+                "{id}"
+            );
+            match regions.get(location.region_id.as_str()) {
+                Some(false) => open_locations.push(id.as_str()),
+                Some(true) => assert!(!defaults.contains(id), "locked default {id}"),
+                None => panic!("unknown region {} for {id}", location.region_id),
+            }
+            for neighbor in &location.neighbors {
+                let Some(other) = locations.get(neighbor.as_str()) else {
+                    panic!("unknown neighbor {neighbor} of {id}");
+                };
+                assert!(
+                    other.neighbors.contains(id),
+                    "{neighbor} must link back to {id}"
+                );
+            }
+        }
+        assert_eq!(open_locations.first(), Some(&"Plaza"));
+        assert_eq!(open_locations, defaults);
+        Ok(())
     }
 
     #[test]

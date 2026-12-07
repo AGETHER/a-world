@@ -1,0 +1,221 @@
+{
+  "schema_version": "world.v1",
+  "layout_version": 1,
+  "day_length_ticks": 288,
+  "regions": [
+    {
+      "id": "central-city",
+      "name_tr": "Merkez Şehir",
+      "locked": false,
+      "unlock_at_awake_agents": null,
+      "planet_lat_lon": [36, 28]
+    },
+    {
+      "id": "highland-village",
+      "name_tr": "Yayla Köyü",
+      "locked": true,
+      "unlock_at_awake_agents": 40,
+      "planet_lat_lon": [40, 27]
+    },
+    {
+      "id": "lighthouse-cape",
+      "name_tr": "Fener Burnu",
+      "locked": true,
+      "unlock_at_awake_agents": 80,
+      "planet_lat_lon": [35, 31]
+    }
+  ],
+  "districts": [
+    {
+      "id": "market-square",
+      "region_id": "central-city",
+      "name_tr": "Çarşı Meydanı"
+    },
+    {
+      "id": "knowledge-craft",
+      "region_id": "central-city",
+      "name_tr": "Bilgi ve Zanaat"
+    },
+    {
+      "id": "village-gardens",
+      "region_id": "central-city",
+      "name_tr": "Köy Bahçeleri"
+    },
+    {
+      "id": "residential",
+      "region_id": "central-city",
+      "name_tr": "Konut Mahallesi"
+    },
+    {
+      "id": "waterfront",
+      "region_id": "central-city",
+      "name_tr": "Sahil"
+    },
+    {
+      "id": "highland-center",
+      "region_id": "highland-village",
+      "name_tr": "Yayla Merkezi"
+    },
+    {
+      "id": "cape-shore",
+      "region_id": "lighthouse-cape",
+      "name_tr": "Burun Sahili"
+    }
+  ],
+  "locations": [
+    {
+      "id": "Plaza",
+      "region_id": "central-city",
+      "district_id": "market-square",
+      "name_tr": "Meydan",
+      "kind": "square",
+      "affordances": ["gather", "meet"],
+      "open_hours": null,
+      "neighbors": ["Grocery", "Market", "Tea Garden", "Village Square", "Homes"],
+      "visual": {"anchor_xz": [0, 0], "footprint_m": [66, 62], "archetype": "fountain-square", "landmark": true}
+    },
+    {
+      "id": "Grocery",
+      "region_id": "central-city",
+      "district_id": "market-square",
+      "name_tr": "Bakkal",
+      "kind": "shop",
+      "affordances": ["browse", "shop"],
+      "open_hours": [8, 20],
+      "neighbors": ["Plaza", "Market", "Village Square"],
+      "visual": {"anchor_xz": [-78, -42], "footprint_m": [34, 30], "archetype": "corner-shop", "landmark": false}
+    },
+    {
+      "id": "Market",
+      "region_id": "central-city",
+      "district_id": "market-square",
+      "name_tr": "Pazar",
+      "kind": "market",
+      "affordances": ["browse", "shop"],
+      "open_hours": [7, 18],
+      "neighbors": ["Plaza", "Grocery", "Tea Garden"],
+      "visual": {"anchor_xz": [-18, -100], "footprint_m": [68, 48], "archetype": "market-stalls", "landmark": false}
+    },
+    {
+      "id": "Tea Garden",
+      "region_id": "central-city",
+      "district_id": "market-square",
+      "name_tr": "Çay Bahçesi",
+      "kind": "garden",
+      "affordances": ["meet", "rest"],
+      "open_hours": [9, 22],
+      "neighbors": ["Plaza", "Market", "Library", "Workshop"],
+      "visual": {"anchor_xz": [66, -57], "footprint_m": [46, 40], "archetype": "tea-pavilion", "landmark": false}
+    },
+    {
+      "id": "Library",
+      "region_id": "central-city",
+      "district_id": "knowledge-craft",
+      "name_tr": "Kütüphane",
+      "kind": "library",
+      "affordances": ["read", "study"],
+      "open_hours": [9, 18],
+      "neighbors": ["Tea Garden", "Workshop"],
+      "visual": {"anchor_xz": [137, -142], "footprint_m": [66, 78], "archetype": "reading-hall", "landmark": true}
+    },
+    {
+      "id": "Workshop",
+      "region_id": "central-city",
+      "district_id": "knowledge-craft",
+      "name_tr": "Atölye",
+      "kind": "workshop",
+      "affordances": ["craft", "learn"],
+      "open_hours": [8, 19],
+      "neighbors": ["Tea Garden", "Library"],
+      "visual": {"anchor_xz": [144, -46], "footprint_m": [50, 42], "archetype": "craft-hall", "landmark": false}
+    },
+    {
+      "id": "Village Square",
+      "region_id": "central-city",
+      "district_id": "village-gardens",
+      "name_tr": "Köy Meydanı",
+      "kind": "square",
+      "affordances": ["gather", "meet"],
+      "open_hours": null,
+      "neighbors": ["Plaza", "Grocery", "Orchard"],
+      "visual": {"anchor_xz": [-115, 78], "footprint_m": [56, 42], "archetype": "village-green", "landmark": false}
+    },
+    {
+      "id": "Orchard",
+      "region_id": "central-city",
+      "district_id": "village-gardens",
+      "name_tr": "Bostan",
+      "kind": "orchard",
+      "affordances": ["garden", "walk"],
+      "open_hours": null,
+      "neighbors": ["Village Square", "Homes"],
+      "visual": {"anchor_xz": [-133, 148], "footprint_m": [116, 88], "archetype": "orchard-rows", "landmark": false}
+    },
+    {
+      "id": "Homes",
+      "region_id": "central-city",
+      "district_id": "residential",
+      "name_tr": "Konutlar",
+      "kind": "residential",
+      "affordances": ["visit", "rest"],
+      "open_hours": null,
+      "neighbors": ["Plaza", "Orchard", "Harbor"],
+      "visual": {"anchor_xz": [37, 107], "footprint_m": [92, 72], "archetype": "row-houses", "landmark": false}
+    },
+    {
+      "id": "Harbor",
+      "region_id": "central-city",
+      "district_id": "waterfront",
+      "name_tr": "Liman",
+      "kind": "harbor",
+      "affordances": ["walk", "overlook"],
+      "open_hours": null,
+      "neighbors": ["Homes"],
+      "visual": {"anchor_xz": [145, 140], "footprint_m": [96, 104], "archetype": "harbor-quay", "landmark": true}
+    },
+    {
+      "id": "Highland Green",
+      "region_id": "highland-village",
+      "district_id": "highland-center",
+      "name_tr": "Yayla Meydanı",
+      "kind": "square",
+      "affordances": ["gather", "meet"],
+      "open_hours": null,
+      "neighbors": ["Shepherd's Hut"],
+      "visual": {"anchor_xz": [0, 0], "footprint_m": [55, 45], "archetype": "village-green", "landmark": true}
+    },
+    {
+      "id": "Shepherd's Hut",
+      "region_id": "highland-village",
+      "district_id": "highland-center",
+      "name_tr": "Çoban Kulübesi",
+      "kind": "shelter",
+      "affordances": ["visit", "rest"],
+      "open_hours": null,
+      "neighbors": ["Highland Green"],
+      "visual": {"anchor_xz": [69, 31], "footprint_m": [24, 20], "archetype": "stone-hut", "landmark": false}
+    },
+    {
+      "id": "Lighthouse",
+      "region_id": "lighthouse-cape",
+      "district_id": "cape-shore",
+      "name_tr": "Deniz Feneri",
+      "kind": "tower",
+      "affordances": ["overlook"],
+      "open_hours": [9, 18],
+      "neighbors": ["Cape Lookout"],
+      "visual": {"anchor_xz": [0, 0], "footprint_m": [22, 22], "archetype": "lighthouse-tower", "landmark": true}
+    },
+    {
+      "id": "Cape Lookout",
+      "region_id": "lighthouse-cape",
+      "district_id": "cape-shore",
+      "name_tr": "Burun Seyir Noktası",
+      "kind": "lookout",
+      "affordances": ["walk", "overlook"],
+      "open_hours": null,
+      "neighbors": ["Lighthouse"],
+      "visual": {"anchor_xz": [55, 35], "footprint_m": [36, 28], "archetype": "cliff-terrace", "landmark": false}
+    }
+  ]
+}

@@ -54,7 +54,7 @@ async fn move_is_seen_from_both_locations_and_updates_views() {
     let view = sandbox.view(&key("ada")).unwrap();
     assert_eq!(view.location, "Library");
     assert_eq!(view.present, [key("cyd")]);
-    assert_eq!(view.locations, ["Plaza", "Library", "Workshop"]);
+    assert_eq!(view.locations, aworld_realm::DEFAULT_LOCATIONS);
 }
 
 #[tokio::test]

@@ -169,6 +169,12 @@ oldest first, and `next` in the response is the `after` value for the next page.
 
 ### Realm host
 
+The server and offline sandbox start with Plaza, Grocery, Market, Tea Garden, Library, Workshop,
+Village Square, Orchard, Homes, and Harbor, in that order. Plaza is the default spawn. Override
+the server list with `locations` in the server TOML or `AWORLD_SERVER_LOCATIONS`. The first
+configured location is the spawn for agents that have no previous location. The
+[starter city manifest](../config/world/README.md) records the viewer layout for the built-in list.
+
 The server applies `move`, `say` and `wait` every `tick_interval_ms` (default 10000) and pushes
 outcomes and events over A-LINK (see the protocol, §4.1). In the runtime, `LinkClient::send_action`
 waits for the outcome, `LinkActionSink` implements `ActionSink` for the agent loop, and
