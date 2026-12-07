@@ -3,7 +3,7 @@
 | Phase | Name | Goal | Status |
 |---|---|---|---|
 | 1 | Foundation | Vision, architecture, specs, MVP scope, Phase 2 plan | **Done** (this repo) |
-| 2 | Initial Build | Working MVP: two users' agents meet and remember | Next |
+| 2 | Initial Build | Working MVP: two users' agents meet and remember | **In progress** ([MVP_TASKS](docs/MVP_TASKS.md)) |
 | 3 | Living World | Richer realm, reflection, discovery, always-on agents | Later |
 
 ---
