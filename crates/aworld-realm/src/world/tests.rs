@@ -34,6 +34,15 @@ fn default_locations() {
 }
 
 #[test]
+fn legacy_locations_can_restore_positions() {
+    let positions = [(1, "Plaza"), (2, "Library"), (3, "Workshop")];
+    let state = realm(&positions);
+    for (seed, location) in positions {
+        assert_eq!(state.location_of(&key(seed)), Some(location));
+    }
+}
+
+#[test]
 fn location_config_is_validated() {
     let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(Locations::new(vec![]), Err(RealmError::NoLocations));
@@ -281,9 +290,7 @@ fn arb_action() -> impl Strategy<Value = Action> {
         Just("x".repeat(MAX_ACTION_TEXT_CHARS + 1)),
     ];
     let location = prop_oneof![
-        Just("Plaza".to_owned()),
-        Just("Library".to_owned()),
-        Just("Workshop".to_owned()),
+        proptest::sample::select(DEFAULT_LOCATIONS.to_vec()).prop_map(str::to_owned),
         Just("Moon".to_owned()),
         Just(String::new()),
     ];
@@ -303,7 +310,7 @@ fn arb_action() -> impl Strategy<Value = Action> {
 }
 
 fn arb_state() -> impl Strategy<Value = RealmState> {
-    proptest::collection::btree_map(1u8..6, 0usize..3, 0..5).prop_map(|seeds| {
+    proptest::collection::btree_map(1u8..6, 0..DEFAULT_LOCATIONS.len(), 0..5).prop_map(|seeds| {
         let positions = seeds
             .into_iter()
             .map(|(seed, i)| (key(seed), DEFAULT_LOCATIONS[i].to_owned()))

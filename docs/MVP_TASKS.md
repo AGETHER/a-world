@@ -573,7 +573,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Implement the realm rules in `aworld-realm` as pure logic ([ARCHITECTURE §5](../ARCHITECTURE.md#5-a-realm-mvp-model)).
 - **Dependencies:** MVP-17
 - **Tasks:**
-  - [x] Locations from config (default: Plaza, Library, Workshop)
+  - [x] Locations from config (see the [starter city defaults](DEVELOPMENT.md#realm-host))
   - [x] Realm state struct and tick clock as pure functions (`tick(state, actions) -> (state, events)`)
   - [x] Action validation rules (e.g. cannot move to unknown location, text length)
   - [x] No I/O, no async in this crate

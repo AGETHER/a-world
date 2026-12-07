@@ -15,7 +15,18 @@ use crate::{Action, ActionValidationError, RealmEvent};
 pub const MAX_LOCATION_NAME_CHARS: usize = 40;
 
 /// Default locations when the configuration names none.
-pub const DEFAULT_LOCATIONS: [&str; 3] = ["Plaza", "Library", "Workshop"];
+pub const DEFAULT_LOCATIONS: [&str; 10] = [
+    "Plaza",
+    "Grocery",
+    "Market",
+    "Tea Garden",
+    "Library",
+    "Workshop",
+    "Village Square",
+    "Orchard",
+    "Homes",
+    "Harbor",
+];
 
 /// Invalid realm configuration or state. Messages contain no supplied values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
