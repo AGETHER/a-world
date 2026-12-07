@@ -1,5 +1,7 @@
 # A-WORLD city level of detail
 
+**Status:** design proposal and research input for WORLD-1 (ADR-002) and WORLD-5. Not an accepted direction and not production code. A 3D view stays out of scope until the MVP is accepted ([PROJECT_RULES §11](../../PROJECT_RULES.md)). All characters and speech in the prototype are mock data.
+
 Research checked on December 7, 2026 against the three.js API, manual, and r187 source. The [city prototype](index.html) models a 400 × 400 m area, including the shoreline, with 10 landmarks, 960 filler buildings, 25 land chunks, and 100 simulated characters. All shapes and textures are generated in the page. Serve this directory over HTTP and open `index.html` in a WebGL 2 browser. The sole external dependency is the [pinned three.js r187 module](https://cdnjs.cloudflare.com/ajax/libs/three.js/0.187.0/three.module.min.js). The module and its [core dependency](https://cdnjs.cloudflare.com/ajax/libs/three.js/0.187.0/three.core.min.js) were fetched with `curl -fsSL`, and the core export list includes `BatchedMesh`. [r187 release](https://github.com/mrdoob/three.js/releases/tag/r187)
 
 ## Distance bands and budgets
