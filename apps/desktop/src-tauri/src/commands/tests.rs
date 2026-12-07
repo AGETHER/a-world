@@ -8,6 +8,13 @@ async fn state() -> AppState {
         keychain: Arc::new(MemoryKeychain::default()),
         config: RwLock::new(RuntimeConfig::default()),
         data_dir: std::env::temp_dir().join(format!("aworld-desktop-cmd-{}", Uuid::now_v7())),
+        providers: RwLock::new(vec![ProviderProfile {
+            id: "minimax".into(),
+            label: "MiniMax".into(),
+            kind: "openai_compatible".into(),
+            base_url: "https://api.minimax.io/v1".into(),
+            embedding_provider: None,
+        }]),
     }
 }
 
@@ -35,6 +42,7 @@ fn draft(name: &str) -> AgentDraft {
             chat_model: "MiniMax-M3.1-Flash".into(),
             embedding_model: "embo-01".into(),
         },
+        fallback: None,
     }
 }
 
@@ -181,6 +189,13 @@ async fn closing_the_app_leaves_agents_asleep_with_data_persisted() {
         keychain: keychain.clone(),
         config: RwLock::new(RuntimeConfig::default()),
         data_dir: dir.clone(),
+        providers: RwLock::new(vec![ProviderProfile {
+            id: "minimax".into(),
+            label: "MiniMax".into(),
+            kind: "openai_compatible".into(),
+            base_url: "https://api.minimax.io/v1".into(),
+            embedding_provider: None,
+        }]),
     };
     let ada = create_agent(&state, draft("Ada")).await.unwrap();
     let id: AgentId = ada.id.parse().unwrap();
@@ -208,4 +223,155 @@ async fn closing_the_app_leaves_agents_asleep_with_data_persisted() {
     );
     store.close().await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn provider_keys_go_to_the_keychain_only() {
+    let state = state().await;
+    let saved = save_provider(
+        &state,
+        ProviderInput {
+            id: None,
+            label: "OpenRouter".into(),
+            kind: "openai_compatible".into(),
+            base_url: "https://openrouter.ai/api/v1".into(),
+            embedding_provider: None,
+        },
+        Some("  sk-test-secret  ".into()),
+    )
+    .await
+    .unwrap();
+    assert!(saved.has_key);
+    assert!(!saved.local);
+    // The key is stored trimmed in the keychain and appears in no response or file.
+    let stored = state
+        .keychain
+        .get(&providers::key_account("openrouter"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored, b"sk-test-secret");
+    let listed = serde_json::to_string(&list_providers(&state).await.unwrap()).unwrap();
+    assert!(!listed.contains("sk-test-secret"));
+    let file = std::fs::read_to_string(state.data_dir.join(providers::PROVIDERS_FILE)).unwrap();
+    assert!(!file.contains("sk-test-secret"));
+
+    // Editing without a key keeps the stored one.
+    let edited = save_provider(
+        &state,
+        ProviderInput {
+            id: Some("openrouter".into()),
+            label: "OpenRouter EU".into(),
+            kind: "openai_compatible".into(),
+            base_url: "https://openrouter.ai/api/v1".into(),
+            embedding_provider: None,
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(edited.has_key);
+    assert_eq!(edited.profile.label, "OpenRouter EU");
+
+    delete_provider(&state, "openrouter").await.unwrap();
+    assert!(
+        state
+            .keychain
+            .get(&providers::key_account("openrouter"))
+            .unwrap()
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(&state.data_dir);
+}
+
+#[tokio::test]
+async fn providers_in_use_cannot_be_deleted() {
+    let state = state().await;
+    create_agent(&state, draft("Ada")).await.unwrap();
+    assert_eq!(
+        delete_provider(&state, "minimax").await.unwrap_err().code,
+        "conflict"
+    );
+}
+
+#[tokio::test]
+async fn unknown_provider_and_missing_embedding_model_are_refused() {
+    let state = state().await;
+    let mut unknown = draft("Ada");
+    unknown.mind.provider = "nowhere".into();
+    assert_eq!(
+        create_agent(&state, unknown)
+            .await
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("mind.provider")
+    );
+    let mut no_embed = draft("Ada");
+    no_embed.mind.embedding_model = " ".into();
+    assert_eq!(
+        create_agent(&state, no_embed)
+            .await
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("mind.embedding_model")
+    );
+}
+
+#[tokio::test]
+async fn fallback_needs_explicit_consent_and_records_it() {
+    let state = state().await;
+    state.providers.write().await.push(ProviderProfile {
+        id: "ollama".into(),
+        label: "Ollama".into(),
+        kind: "openai_compatible".into(),
+        base_url: "http://localhost:11434/v1".into(),
+        embedding_provider: None,
+    });
+    let mut no_consent = draft("Ada");
+    no_consent.fallback = Some(FallbackDraft {
+        provider: "ollama".into(),
+        chat_model: "llama3.2:1b".into(),
+        consent: false,
+    });
+    assert_eq!(
+        create_agent(&state, no_consent)
+            .await
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("fallback.consent")
+    );
+    let mut same = draft("Ada");
+    same.fallback = Some(FallbackDraft {
+        provider: "minimax".into(),
+        chat_model: "x".into(),
+        consent: true,
+    });
+    assert_eq!(
+        create_agent(&state, same)
+            .await
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("fallback.provider")
+    );
+
+    let mut ok = draft("Ada");
+    ok.fallback = Some(FallbackDraft {
+        provider: "ollama".into(),
+        chat_model: "llama3.2:1b".into(),
+        consent: true,
+    });
+    let ada = create_agent(&state, ok).await.unwrap();
+    let soul = state
+        .store
+        .get_soul(ada.id.parse().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    let fallback = soul.meta.mind.fallback.unwrap();
+    assert_eq!(fallback.provider, "ollama");
+    // `create_agent` only succeeds if the runtime accepted the consent for this destination.
+    assert_eq!(fallback.chat_model, "llama3.2:1b");
 }

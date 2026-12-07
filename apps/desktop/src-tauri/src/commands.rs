@@ -6,9 +6,10 @@ use std::sync::Arc;
 
 use aworld_core::memory::{MemoryId, MemoryKind};
 use aworld_core::soul::{
-    AgentId, BigFive, Drives, Goal, GoalOrigin, GoalStatus, Identity, Meta, MindConfig, Motivation,
-    Personality, Priority, PublicKey, SOUL_SCHEMA, Soul,
+    AgentId, BigFive, Drives, FallbackMind, Goal, GoalOrigin, GoalStatus, Identity, Meta,
+    MindConfig, Motivation, Personality, Priority, PublicKey, SOUL_SCHEMA, Soul,
 };
+use aworld_mind::{ApiKey, FallbackProviderConfig};
 use aworld_runtime::identity::SecretStore;
 use aworld_runtime::lifecycle::{AgentState, LifecycleError, TransitionReason};
 use aworld_runtime::{RuntimeConfig, Store};
@@ -18,6 +19,7 @@ use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::dto::*;
+use crate::providers::{self, ProviderInput, ProviderPreset, ProviderProfile, ProviderView};
 use crate::settings;
 
 /// Everything commands need, managed by Tauri.
@@ -30,6 +32,8 @@ pub struct AppState {
     pub config: RwLock<RuntimeConfig>,
     /// The app-data directory.
     pub data_dir: PathBuf,
+    /// Saved provider profiles (`providers.json`).
+    pub providers: RwLock<Vec<ProviderProfile>>,
 }
 
 type Result<T> = std::result::Result<T, CommandError>;
@@ -186,7 +190,44 @@ fn parse_priority(value: &str, field: String) -> Result<Priority> {
 }
 
 /// Builds a soul from the wizard input. Field rules are the soul's own (`Soul::validate`).
-fn soul_from_draft(draft: &AgentDraft, now: OffsetDateTime) -> Result<Soul> {
+fn soul_from_draft(
+    draft: &AgentDraft,
+    profiles: &[ProviderProfile],
+    now: OffsetDateTime,
+) -> Result<Soul> {
+    let primary = draft.mind.provider.trim();
+    if !profiles.iter().any(|p| p.id == primary) {
+        return Err(CommandError::new("invalid", "choose a saved provider").on("mind.provider"));
+    }
+    if draft.mind.embedding_model.trim().is_empty() {
+        return Err(
+            CommandError::new("invalid", "an embedding model is needed for memory")
+                .on("mind.embedding_model"),
+        );
+    }
+    let fallback = match &draft.fallback {
+        None => None,
+        Some(fallback) => {
+            if !fallback.consent {
+                return Err(CommandError::new(
+                    "invalid",
+                    "confirm that private agent data may be sent to the fallback provider",
+                )
+                .on("fallback.consent"));
+            }
+            if fallback.provider == primary || !profiles.iter().any(|p| p.id == fallback.provider) {
+                return Err(
+                    CommandError::new("invalid", "choose a different saved provider")
+                        .on("fallback.provider"),
+                );
+            }
+            Some(FallbackMind {
+                provider: fallback.provider.clone(),
+                chat_model: fallback.chat_model.trim().to_owned(),
+                consented_at: now,
+            })
+        }
+    };
     let goals = draft
         .goals
         .iter()
@@ -249,7 +290,7 @@ fn soul_from_draft(draft: &AgentDraft, now: OffsetDateTime) -> Result<Soul> {
                 provider: draft.mind.provider.trim().to_owned(),
                 chat_model: draft.mind.chat_model.trim().to_owned(),
                 embedding_model: draft.mind.embedding_model.trim().to_owned(),
-                fallback: None,
+                fallback,
             },
         },
     };
@@ -260,7 +301,9 @@ fn soul_from_draft(draft: &AgentDraft, now: OffsetDateTime) -> Result<Soul> {
 
 /// Creates an agent from the wizard: Draft → Born with a new keypair (PRODUCT_SPEC F1).
 pub async fn create_agent(state: &AppState, draft: AgentDraft) -> Result<AgentSummary> {
-    let soul = soul_from_draft(&draft, OffsetDateTime::now_utc())?;
+    let profiles = state.providers.read().await.clone();
+    let soul = soul_from_draft(&draft, &profiles, OffsetDateTime::now_utc())?;
+    let fallback = soul.meta.mind.fallback.clone();
     let existing = state.store.list_souls().await.map_err(storage)?;
     if existing
         .iter()
@@ -276,6 +319,23 @@ pub async fn create_agent(state: &AppState, draft: AgentDraft) -> Result<AgentSu
         .birth_agent(None, soul, state.keychain.as_ref(), &config)
         .await
         .map_err(lifecycle_error)?;
+    if let Some(fallback) = fallback
+        && let Some(profile) = profiles.iter().find(|p| p.id == fallback.provider)
+    {
+        // Ties the consent to this exact destination; a later change invalidates it.
+        let has_key = providers::stored_key(state.keychain.as_ref(), &profile.id)?.is_some();
+        let mut provider = providers::backend(profile, has_key)?;
+        provider.chat_model = Some(fallback.chat_model.clone());
+        let consent = FallbackProviderConfig {
+            provider,
+            consented_at: fallback.consented_at,
+        };
+        state
+            .store
+            .record_fallback_consent(born.identity.agent_id, &fallback.provider, &consent)
+            .await
+            .map_err(storage)?;
+    }
     let lifecycle = state
         .store
         .agent_state(born.identity.agent_id)
@@ -406,6 +466,120 @@ pub async fn update_settings(state: &AppState, new: SettingsDto) -> Result<Setti
     let dto = settings::to_dto(&config);
     *state.config.write().await = config;
     Ok(dto)
+}
+
+/// Ready-made provider profiles.
+pub fn provider_presets() -> Vec<ProviderPreset> {
+    providers::presets()
+}
+
+fn view(keychain: &dyn SecretStore, profile: ProviderProfile) -> Result<ProviderView> {
+    let has_key = providers::stored_key(keychain, &profile.id)?.is_some();
+    let local = providers::is_local(&profile.base_url);
+    Ok(ProviderView {
+        profile,
+        has_key,
+        local,
+    })
+}
+
+/// Saved provider profiles.
+pub async fn list_providers(state: &AppState) -> Result<Vec<ProviderView>> {
+    let profiles = state.providers.read().await.clone();
+    profiles
+        .into_iter()
+        .map(|p| view(state.keychain.as_ref(), p))
+        .collect()
+}
+
+/// Creates or updates a profile. A non-empty `api_key` goes to the OS keychain and is never
+/// returned or written anywhere else.
+pub async fn save_provider(
+    state: &AppState,
+    input: ProviderInput,
+    api_key: Option<String>,
+) -> Result<ProviderView> {
+    let mut profiles = state.providers.write().await;
+    let profile = providers::validate(&input, &profiles)?;
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        state
+            .keychain
+            .set(&providers::key_account(&profile.id), key.trim().as_bytes())
+            .map_err(|_| {
+                CommandError::new("keychain", "the OS keychain could not store the key")
+            })?;
+    }
+    let mut next: Vec<ProviderProfile> = profiles
+        .iter()
+        .filter(|p| p.id != profile.id)
+        .cloned()
+        .collect();
+    next.push(profile.clone());
+    next.sort_by_key(|p| p.label.to_lowercase());
+    providers::store(&state.data_dir, &next)?;
+    *profiles = next;
+    view(state.keychain.as_ref(), profile)
+}
+
+/// Deletes a profile and its key, unless an agent or another profile still uses it.
+pub async fn delete_provider(state: &AppState, id: &str) -> Result<()> {
+    let souls = state.store.list_souls().await.map_err(storage)?;
+    if souls.iter().any(|s| {
+        s.meta.mind.provider == id
+            || s.meta
+                .mind
+                .fallback
+                .as_ref()
+                .is_some_and(|f| f.provider == id)
+    }) {
+        return Err(CommandError::new(
+            "conflict",
+            "an agent still uses this provider",
+        ));
+    }
+    let mut profiles = state.providers.write().await;
+    if profiles
+        .iter()
+        .any(|p| p.embedding_provider.as_deref() == Some(id))
+    {
+        return Err(CommandError::new(
+            "conflict",
+            "another provider uses this one for embeddings",
+        ));
+    }
+    let next: Vec<ProviderProfile> = profiles.iter().filter(|p| p.id != id).cloned().collect();
+    if next.len() == profiles.len() {
+        return Err(CommandError::new("not_found", "provider not found"));
+    }
+    providers::store(&state.data_dir, &next)?;
+    *profiles = next;
+    let _ = state.keychain.delete(&providers::key_account(id));
+    Ok(())
+}
+
+/// Tests a profile (saved or not) and lists its models. Uses `api_key` if given, otherwise
+/// the key stored for `input.id`.
+pub async fn test_provider(
+    state: &AppState,
+    input: ProviderInput,
+    api_key: Option<String>,
+    chat_model: Option<String>,
+) -> Result<Vec<String>> {
+    let profile = ProviderProfile {
+        id: input.id.clone().unwrap_or_else(|| "unsaved".to_owned()),
+        label: input.label.clone(),
+        kind: input.kind.clone(),
+        base_url: input.base_url.trim().trim_end_matches('/').to_owned(),
+        embedding_provider: None,
+    };
+    let key = match api_key.filter(|k| !k.trim().is_empty()) {
+        Some(key) => Some(ApiKey::new(key.trim().to_owned())),
+        None => match &input.id {
+            Some(id) => providers::stored_key(state.keychain.as_ref(), id)?,
+            None => None,
+        },
+    };
+    providers::test_connection(&profile, key, chat_model).await
 }
 
 /// Puts awake and paused agents to sleep before the app exits (AGENT_LIFECYCLE: AppClosed).

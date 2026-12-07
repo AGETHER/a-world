@@ -1151,3 +1151,35 @@ async fn providers_never_follow_redirects_with_keys_or_prompts() -> TestResult {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn listing_provider_lists_models_without_configured_ones_and_sends_the_key() -> TestResult {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer sk-listing"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data": [{"id": "model-b"}, {"id": "model-a"}]})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = OpenAiCompatibleProvider::for_listing(
+        format!("{}/v1", server.uri()),
+        Some(ApiKey::new("sk-listing".to_owned())),
+        Duration::from_secs(5),
+    )?;
+    assert_eq!(provider.test_connection().await?, ["model-b", "model-a"]);
+    // Not usable for inference: no model is configured.
+    assert!(provider.complete(sample_chat_request(false)).await.is_err());
+    Ok(())
+}
+
+#[test]
+fn listing_provider_still_validates_the_url() {
+    assert!(
+        OpenAiCompatibleProvider::for_listing("ftp://nope", None, Duration::from_secs(1)).is_err()
+    );
+}

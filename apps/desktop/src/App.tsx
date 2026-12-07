@@ -1,27 +1,48 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
-import { commands, type AppInfo } from "./api";
+import { AgentList } from "./screens/AgentList";
+import { Settings } from "./screens/Settings";
+import { Wizard } from "./screens/Wizard";
 
-type State = { kind: "loading" } | { kind: "ready"; info: AppInfo } | { kind: "error" };
+type Page = { name: "agents"; created?: string } | { name: "wizard" } | { name: "settings" };
 
 export function App() {
-  const [state, setState] = useState<State>({ kind: "loading" });
+  const [page, setPage] = useState<Page>({ name: "agents" });
 
-  useEffect(() => {
-    commands
-      .appInfo()
-      .then((info) => setState({ kind: "ready", info }))
-      .catch(() => setState({ kind: "error" }));
-  }, []);
+  const nav = (target: Page["name"], label: string) => (
+    <button
+      type="button"
+      onClick={() => setPage({ name: target } as Page)}
+      aria-current={page.name === target ? "page" : undefined}
+      className="px-1 py-1 underline-offset-8 aria-[current=page]:underline aria-[current=page]:decoration-accent aria-[current=page]:decoration-2"
+    >
+      {label}
+    </button>
+  );
 
   return (
-    <main className="min-h-screen bg-stone-50 px-10 py-12 text-stone-900">
-      <h1 className="text-2xl font-semibold tracking-tight">A-WORLD</h1>
-      <p className="mt-2 text-sm text-stone-600" data-testid="status">
-        {state.kind === "loading" && "Starting…"}
-        {state.kind === "ready" && `${state.info.name} ${state.info.version}`}
-        {state.kind === "error" && "The desktop backend is not available."}
-      </p>
-    </main>
+    <div className="min-h-screen">
+      <header className="border-b border-rule">
+        <div className="mx-auto flex max-w-[42rem] items-baseline justify-between px-8 py-4">
+          <p className="font-serif text-xl">A-WORLD</p>
+          <nav aria-label="Main" className="flex gap-5">
+            {nav("agents", "Agents")}
+            {nav("settings", "Settings")}
+          </nav>
+        </div>
+      </header>
+      <main>
+        {page.name === "agents" && (
+          <AgentList onCreate={() => setPage({ name: "wizard" })} highlight={page.created} />
+        )}
+        {page.name === "wizard" && (
+          <Wizard
+            onCancel={() => setPage({ name: "agents" })}
+            onCreated={(agent) => setPage({ name: "agents", created: agent.id })}
+          />
+        )}
+        {page.name === "settings" && <Settings />}
+      </main>
+    </div>
   );
 }

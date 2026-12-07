@@ -29,6 +29,22 @@ AWORLD_UPDATE_BINDINGS=1 cargo test -p aworld-desktop bindings
 `cargo test` fails while the committed bindings are out of date. Every new command must also
 be added to `build.rs` and `capabilities/default.json`.
 
+## Providers and keys
+
+Provider profiles (`providers.json` in the app-data directory) hold a name, kind, base URL and
+an optional second profile for embeddings; agents reference a profile by ID. An API key is
+handed to the backend once, stored in the OS keychain as `provider-key:<id>`, and never returned
+to the UI or written to a file. "Test connection" lists the provider's models. Opt-in live
+check against MiniMax:
+
+```bash
+AWORLD_TEST_MINIMAX_KEY=... cargo test -p aworld-desktop live_minimax -- --nocapture
+```
+
+## Design
+
+Editorial style with an amber accent; decisions are in `.unslop-anything/chart.md`.
+
 ## Security defaults
 
 - **CSP** (`src-tauri/tauri.conf.json`): everything from the app itself only (`'self'`); no remote scripts, styles, fonts, frames or form targets; `connect-src` limited to Tauri IPC. `devCsp` additionally allows inline styles and the Vite dev server's WebSocket, for `tauri dev` only. `freezePrototype` is on.

@@ -101,6 +101,27 @@ impl OpenAiCompatibleProvider {
         })
     }
 
+    /// Creates a provider with no models configured, only for [`Self::test_connection`]
+    /// during setup, when the user has not picked models yet. The base URL and key are
+    /// validated as usual; chat and embedding calls on it fail.
+    pub fn for_listing(
+        base_url: impl Into<String>,
+        api_key: Option<ApiKey>,
+        timeout: Duration,
+    ) -> Result<Self, ProviderInitError> {
+        let config = ProviderConfig {
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: base_url.into(),
+            // Satisfies validation; cleared below so no model is required in the listing.
+            chat_model: Some("listing".to_owned()),
+            embedding_model: None,
+            keychain_id: None,
+        };
+        let mut provider = Self::from_config(&config, api_key, timeout)?;
+        provider.chat_model = None;
+        Ok(provider)
+    }
+
     /// Lists model IDs from `GET /models` and checks that each configured model is listed.
     ///
     /// Use the exact IDs advertised by the server, including tags if present.
