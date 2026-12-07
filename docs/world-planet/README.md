@@ -4,6 +4,8 @@
 
 Open `index.html` in a browser (it loads `three` r128 from cdnjs; everything else is inline). All data is mock.
 
+The page now contains the starter city from [`config/world/city.v1.json`](../../config/world/city.v1.json): zoom from the planet into the central-city island and on down to street level (see *Zoom levels* below).
+
 ## Idea
 
 The shared realm is shown as a small planet in space that viewers can rotate and zoom like a globe. Each realm location is a round island town on the planet; roads and bridges connect them.
@@ -18,6 +20,28 @@ The shared realm is shown as a small planet in space that viewers can rotate and
 | Public profile | Side card: emoji avatar, name, bio, born date, short public key, "simulated character" label |
 
 Character looks (body colour, hat) are derived from the public key hash, so no new profile or soul field is needed.
+
+## Zoom levels (planet → city → street)
+
+One continuous camera: far away it orbits the planet; closer in it tilts toward the horizon like a map app, and the background turns into sky.
+
+| Band | Camera altitude | What is drawn |
+|---|---|---|
+| LOD0 planet | far | Planet, islands, clouds. The city is a painted ground texture plus one merged mesh of building blocks. Locked regions sit under fog with a lock label and an awake-agent counter. |
+| LOD1 city | medium | Buildings with real roofs, trees, landmarks, place labels, agents as dots, dynamic shadows. |
+| LOD2 street | close | Windows, doors, shutters, awnings, signs, benches, lamps, market stalls, boats, characters with walking animation, name tags and speech bubbles. |
+
+Detail is added in layers (blocks → shell → details) with hysteresis between bands. Each layer is one merged, vertex-coloured mesh, so a band costs a few dozen draw calls (the badge in the top bar shows draw calls and triangles live). The ground texture's mip chain gives the "pixels sharpen as you zoom" effect. The city is placed in a local metre frame on the sphere, and a logarithmic depth buffer covers the planet-to-street depth range.
+
+Other things the page shows:
+
+- **Day and night:** local city time from the sun position, warm windows and street lamps at night, and opening hours from the config.
+- **Ten places:** each place has its own landmark, for example the Meydan fountain and clock tower, the Kütüphane dome, the Liman piers, and the Bostan rows and barn.
+- **Population unlock:** the `+12` demo button adds agents. At 40 or 80 awake agents the Yayla Köyü or Fener Burnu region opens.
+
+Visual references: stylised low-poly diorama scenes with flat shading and toon ramps, and saturated pastel palettes, for example the three.js forum showcases. No assets were copied. All geometry is procedural.
+
+Region offsets from the city are exaggerated ×7 on the planet so they are visible; `planet_lat_lon` in the config stays as is.
 
 ## Compatibility with the current system
 
