@@ -1,12 +1,15 @@
 import { useRef, type KeyboardEvent } from "react";
 
+import { ColourPicker } from "./ColourPicker";
 import { OptionPreview, TAB_ICON, isShapeCategory } from "./partArt";
 import {
   NONE,
   OPTIONS,
   PANEL_TABS,
   PART_HEADING,
+  isColourCategory,
   type CategoryId,
+  type ColourCategoryId,
   type Look,
   type PanelTabId,
 } from "../lib/workshop";
@@ -16,6 +19,8 @@ interface CustomizePanelProps {
   tab: PanelTabId;
   onTab: (tab: PanelTabId) => void;
   onSelect: (category: CategoryId, id: string) => void;
+  onColour: (category: ColourCategoryId, hex: string) => void;
+  onClearColour: (category: ColourCategoryId) => void;
 }
 
 /** Tab tint per category: pastel background, readable ink. */
@@ -43,7 +48,14 @@ function Icon({ category }: { category: CategoryId }) {
   );
 }
 
-export function CustomizePanel({ look, tab, onTab, onSelect }: CustomizePanelProps) {
+export function CustomizePanel({
+  look,
+  tab,
+  onTab,
+  onSelect,
+  onColour,
+  onClearColour,
+}: CustomizePanelProps) {
   const tabs = useRef<Partial<Record<PanelTabId, HTMLButtonElement | null>>>({});
   const current = PANEL_TABS.find((t) => t.id === tab) ?? PANEL_TABS[0];
 
@@ -149,6 +161,14 @@ export function CustomizePanel({ look, tab, onTab, onSelect }: CustomizePanelPro
                 );
               })}
             </div>
+            {isColourCategory(part) && (
+              <ColourPicker
+                category={part}
+                look={look}
+                onColour={onColour}
+                onClear={onClearColour}
+              />
+            )}
           </section>
         ))}
       </div>

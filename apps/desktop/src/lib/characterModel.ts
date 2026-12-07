@@ -4,7 +4,15 @@
 
 import * as THREE from "three";
 
-import { CATEGORIES, NONE, optionFor, type CategoryId, type Look } from "./workshop";
+import {
+  CATEGORIES,
+  NONE,
+  colourOf,
+  isColourCategory,
+  optionFor,
+  type CategoryId,
+  type Look,
+} from "./workshop";
 
 const INK = "#2f2a28";
 const TROUSERS = "#5b6b8c";
@@ -449,22 +457,24 @@ export function buildCharacter(look: Look): THREE.Group {
     nose: nose(pick("nose").style, head),
     mouth: mouth(pick("mouth").style, head, beardStyle),
     skin: skin(skinColor, shade),
-    hair: hair(pick("hair").style, pick("hair").color, hatOn, head),
-    beard: beard(beardStyle, pick("beard").color, head),
+    hair: hair(pick("hair").style, colourOf(look, "hair"), hatOn, head),
+    beard: beard(beardStyle, colourOf(look, "beard"), head),
     clothing: wearingDress
       ? new THREE.Group()
-      : clothing(pick("clothing").style, pick("clothing").color, skinColor),
+      : clothing(pick("clothing").style, colourOf(look, "clothing"), skinColor),
     dresses: wearingDress
-      ? dress(pick("dresses").style, pick("dresses").color, skinColor)
+      ? dress(pick("dresses").style, colourOf(look, "dresses"), skinColor)
       : new THREE.Group(),
-    shoes: shoes(pick("shoes").style, pick("shoes").color),
-    accessories: accessory(hat.style, hat.color, head),
+    shoes: shoes(pick("shoes").style, colourOf(look, "shoes")),
+    accessories: accessory(hat.style, colourOf(look, "accessories"), head),
   };
 
   for (const { id } of CATEGORIES) {
     const part = parts[id];
     part.name = PART_NAME[id];
-    part.userData = { option: look[id] };
+    part.userData = isColourCategory(id)
+      ? { option: look[id], colour: colourOf(look, id) }
+      : { option: look[id] };
     if (BODY_PARTS.includes(id)) bodyGroup.add(part);
     else if (HEAD_PARTS.includes(id)) headGroup.add(part);
     else root.add(part);
