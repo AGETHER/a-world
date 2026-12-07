@@ -151,6 +151,13 @@ and `message_queue_ttl_secs` (default 86400) in the server TOML or as `AWORLD_SE
 variables. Rate limits: `rate_limit_agent_per_minute` (default 30) and
 `rate_limit_connection_per_minute` (default 120).
 
+If a connection's outbound queue fills, the gateway disconnects that WebSocket and logs a
+warning with an eight-character agent key prefix and the cumulative `push_queue_overflows`
+counter. The desktop client reconnects and reauthenticates each agent on the socket. The realm
+sends a fresh presence snapshot at the agent's current location, or its last location if it
+went to sleep during the disconnect. Unconfirmed direct messages are retried from their stored
+queue. Realm event and action outcome frames remain at-most-once.
+
 The prompt-injection red-team suite runs in CI with the mock provider. To record a run against a
 real local model (results go into the PR):
 
@@ -166,6 +173,12 @@ direct message was sent, without its text) in `realm_event_log`. Query them with
 `GET /events?location=Plaza&since=<RFC 3339>&until=<RFC 3339>&limit=50&after=<seq>`; results are
 oldest first, and `next` in the response is the `after` value for the next page. Events older than
 `event_retention_days` (default 30) are deleted at startup and every hour.
+
+Each append has up to three attempts with a 250 ms timeout per attempt and backoffs of 10 ms
+and 20 ms. If all attempts fail, the server logs an error with the event kind, a process-local
+`record_seq` and the cumulative `event_log_append_failures` counter, then continues with the
+next event. PostgreSQL assigns the public `seq` during insertion. If it commits an insert but
+the server times out waiting for the response, a retry can produce a duplicate row.
 
 ### Realm host
 

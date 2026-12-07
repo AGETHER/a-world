@@ -14,6 +14,123 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use super::*;
 
+#[test]
+fn full_push_queue_rejects_further_frames_on_the_same_connection() {
+    let hub = Hub::default();
+    let agent = key(1).public_key();
+    let peer = key(2).public_key();
+    let connection = hub.connection_id();
+    let (tx, mut rx) = mpsc::channel(1);
+    let (overflow, disconnect) = watch::channel(false);
+    let route = PushRoute {
+        connection,
+        notify: tx,
+        overflow,
+    };
+    hub.register(&agent.0, &route);
+    hub.register(&peer.0, &route);
+    let frame = ServerFrame::Status {
+        agent: agent.clone(),
+        state: ReportedState::Awake,
+    };
+
+    assert!(hub.push(&agent, frame.clone()));
+    assert!(!hub.push(&agent, frame.clone()));
+    assert!(*disconnect.borrow());
+    assert!(rx.try_recv().is_ok());
+    assert!(!hub.push(&agent, frame.clone()));
+    hub.notify(&peer.0);
+    assert!(rx.try_recv().is_err());
+    assert_eq!(hub.push_queue_overflows.load(Ordering::Relaxed), 1);
+
+    // Reauthentication wins over the old socket's disconnect cleanup.
+    let (tx, mut rx) = mpsc::channel(1);
+    let (overflow, disconnect) = watch::channel(false);
+    hub.register(
+        &agent.0,
+        &PushRoute {
+            connection: hub.connection_id(),
+            notify: tx,
+            overflow,
+        },
+    );
+    assert_eq!(hub.unregister(connection), [peer.0]);
+    assert!(hub.push(&agent, frame));
+    assert!(rx.try_recv().is_ok());
+    assert!(!*disconnect.borrow());
+}
+
+#[tokio::test]
+async fn rejoining_sends_a_fresh_presence_snapshot_at_the_last_location() {
+    use aworld_realm::{Locations, PresenceState};
+
+    use crate::world::tests::MemoryWorldStore;
+    use crate::world::{Host, PresenceRow, PresenceSignal, PresenceStore, start_host};
+
+    let hub = Hub::default();
+    let agent = key(1).public_key();
+    let peer = key(2).public_key();
+    let store = MemoryWorldStore::default();
+    for (agent, state) in [
+        (&agent, PresenceState::Asleep),
+        (&peer, PresenceState::Awake),
+    ] {
+        store
+            .save(&PresenceRow {
+                agent: agent.clone(),
+                location: Some("Library".into()),
+                state,
+            })
+            .await
+            .unwrap();
+    }
+    let (_actions, inbox) = mpsc::channel(1);
+    let (_view, signals) = start_host(
+        store,
+        Locations::default(),
+        Duration::from_secs(60),
+        Some(Host {
+            tick_interval: Duration::from_secs(60),
+            hub: hub.clone(),
+            actions: inbox,
+        }),
+    )
+    .await;
+    let (notify, mut rx) = mpsc::channel(NOTIFY_CAPACITY);
+    let (overflow, _disconnect) = watch::channel(false);
+    hub.register(
+        &agent.0,
+        &PushRoute {
+            connection: hub.connection_id(),
+            notify,
+            overflow,
+        },
+    );
+    signals
+        .send(PresenceSignal::Connected(agent.clone()))
+        .await
+        .unwrap();
+
+    let (location, present) = tokio::time::timeout(LONG, async {
+        while let Some(push) = rx.recv().await {
+            if let Push::Frame(
+                _,
+                ServerFrame::Presence {
+                    location, present, ..
+                },
+            ) = push
+            {
+                return (location, present);
+            }
+        }
+        panic!("presence channel closed before the snapshot");
+    })
+    .await
+    .unwrap();
+    assert_eq!(location, "Library");
+    assert_eq!(present, [peer]);
+}
+
 #[derive(Clone)]
 pub(crate) struct MemoryStore {
     pub(crate) active: Arc<Mutex<HashSet<String>>>,
