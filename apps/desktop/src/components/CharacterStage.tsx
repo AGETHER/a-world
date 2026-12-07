@@ -3,6 +3,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 
 import { buildCharacter, disposeCharacter } from "../lib/characterModel";
+import { NO_ASSETS, disposePartAssets, loadPartAssets, type PartAssets } from "../lib/partAssets";
 import type { Look } from "../lib/workshop";
 
 interface Scene {
@@ -34,6 +35,23 @@ export function CharacterStage({ look }: { look: Look }) {
   const host = useRef<HTMLDivElement>(null);
   const stage = useRef<Scene | null>(null);
   const [failed] = useState(() => !webglAvailable());
+  // Authored part models load once; until then (or if they fail) the primitives are shown.
+  const [assets, setAssets] = useState<PartAssets>(NO_ASSETS);
+  useEffect(() => {
+    if (failed) return;
+    let live = true;
+    let owned: PartAssets = NO_ASSETS;
+    void loadPartAssets().then((loaded) => {
+      if (live) {
+        owned = loaded;
+        setAssets(loaded);
+      } else disposePartAssets(loaded);
+    });
+    return () => {
+      live = false;
+      disposePartAssets(owned);
+    };
+  }, [failed]);
 
   useEffect(() => {
     const el = host.current;
@@ -138,10 +156,10 @@ export function CharacterStage({ look }: { look: Look }) {
       s.scene.remove(s.model);
       disposeCharacter(s.model);
     }
-    s.model = buildCharacter(look);
+    s.model = buildCharacter(look, assets);
     s.scene.add(s.model);
     s.render();
-  }, [look]);
+  }, [look, assets]);
 
   function turn(by: number) {
     const s = stage.current;

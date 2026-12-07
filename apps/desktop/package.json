@@ -12,7 +12,9 @@
     "format": "prettier --write .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "models": "node scripts/models.ts",
+    "models:check": "node scripts/models.ts --check"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
