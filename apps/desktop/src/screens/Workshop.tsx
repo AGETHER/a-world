@@ -14,13 +14,15 @@ import {
 interface WorkshopProps {
   state: WorkshopState;
   dispatch: Dispatch<WorkshopAction>;
+  /** False when the last change could not be written to this device's storage. */
+  saved: boolean;
 }
 
 /**
- * Character Workshop (CHW-1): design the character's look locally. No API, no provider and
- * no persistence yet; the look lives in app state for this session only.
+ * Character Workshop (CHW-1 … CHW-3): design the character's look locally. No API and no
+ * provider; the look is saved on this device (see `lib/lookStore.ts`) and never uploaded.
  */
-export function Workshop({ state, dispatch }: WorkshopProps) {
+export function Workshop({ state, dispatch, saved }: WorkshopProps) {
   const [tab, setTab] = useState<PanelTabId>("body");
   const [kept, setKept] = useState(false);
   const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
@@ -76,9 +78,11 @@ export function Workshop({ state, dispatch }: WorkshopProps) {
           </button>
         </div>
         <p className="text-sm text-muted" aria-live="polite">
-          {kept
-            ? `Look kept for this session: ${CATEGORIES.map(({ id }) => optionFor(id, state.look[id]).label).join(", ")}.`
-            : "Changes stay on this device and are not saved yet."}
+          {kept && saved
+            ? `Look saved on this device: ${CATEGORIES.map(({ id }) => optionFor(id, state.look[id]).label).join(", ")}.`
+            : saved
+              ? "Changes are saved on this device only."
+              : "Could not save on this device; changes last until the app closes."}
         </p>
         <button
           type="button"
