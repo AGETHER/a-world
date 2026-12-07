@@ -1,1 +1,62 @@
 @import "tailwindcss";
+
+/* Editorial style (unslop-anything): paper page, serif headlines, one accent with a job.
+   Brand accent: amber #B45309 (chosen by the owner). */
+@theme {
+  --color-page: #fbfaf7;
+  --color-ink: #1c1b19;
+  --color-muted: #5c5853;
+  --color-rule: rgb(92 88 83 / 0.22);
+  --color-field: #ffffff;
+  --color-accent: #b45309;
+  --color-accent-ink: #ffffff;
+  --color-danger: #b42318;
+  --font-serif: ui-serif, "New York", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-page: #151412;
+    --color-ink: #e8e4dd;
+    --color-muted: #a39e96;
+    --color-rule: rgb(163 158 150 / 0.25);
+    --color-field: #1d1b19;
+    /* Amber lightened so text and focus rings keep 4.5:1 on the dark page. */
+    --color-accent: #f59e0b;
+    --color-accent-ink: #1c1b19;
+    --color-danger: #f97066;
+  }
+}
+
+html {
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  line-height: 1.55;
+  color-scheme: light dark;
+}
+
+h1,
+h2,
+h3 {
+  font-family: var(--font-serif);
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}

@@ -15,6 +15,11 @@ fn main() {
             "usage_summary",
             "get_settings",
             "update_settings",
+            "provider_presets",
+            "list_providers",
+            "save_provider",
+            "delete_provider",
+            "test_provider",
         ]));
     if let Err(err) = tauri_build::try_build(attributes) {
         panic!("tauri-build failed: {err}");

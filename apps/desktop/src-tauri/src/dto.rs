@@ -149,6 +149,19 @@ pub struct AgentDraft {
     pub goals: Vec<GoalDto>,
     /// Step 4: provider and models.
     pub mind: MindDto,
+    /// Step 4: optional fallback chat provider.
+    pub fallback: Option<FallbackDraft>,
+}
+
+/// An optional fallback chat provider and the user's consent (AGENT_LIFECYCLE §5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FallbackDraft {
+    /// Provider profile ID; must differ from the primary.
+    pub provider: String,
+    /// Chat model on that provider.
+    pub chat_model: String,
+    /// The user ticked the consent box that private agent data will be sent there.
+    pub consent: bool,
 }
 
 /// A memory in the memory browser.

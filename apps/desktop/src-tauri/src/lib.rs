@@ -7,6 +7,7 @@
 
 pub mod commands;
 pub mod dto;
+pub mod providers;
 pub mod settings;
 
 use std::sync::Arc;
@@ -20,6 +21,7 @@ use tokio::sync::RwLock;
 
 use crate::commands::AppState;
 use crate::dto::*;
+use crate::providers::{ProviderInput, ProviderPreset, ProviderView};
 
 /// Where the generated bindings live, relative to `src-tauri`.
 pub const BINDINGS_PATH: &str = "../src/bindings.ts";
@@ -117,6 +119,50 @@ async fn update_settings(
     commands::update_settings(&state, settings).await
 }
 
+/// Ready-made provider profiles.
+#[tauri::command]
+#[specta::specta]
+fn provider_presets() -> Vec<ProviderPreset> {
+    commands::provider_presets()
+}
+
+/// Saved provider profiles.
+#[tauri::command]
+#[specta::specta]
+async fn list_providers(state: State<'_, AppState>) -> CommandResult<Vec<ProviderView>> {
+    commands::list_providers(&state).await
+}
+
+/// Saves a provider profile; the key goes to the OS keychain.
+#[tauri::command]
+#[specta::specta]
+async fn save_provider(
+    state: State<'_, AppState>,
+    input: ProviderInput,
+    api_key: Option<String>,
+) -> CommandResult<ProviderView> {
+    commands::save_provider(&state, input, api_key).await
+}
+
+/// Deletes a provider profile and its key.
+#[tauri::command]
+#[specta::specta]
+async fn delete_provider(state: State<'_, AppState>, id: String) -> CommandResult<()> {
+    commands::delete_provider(&state, &id).await
+}
+
+/// Tests a provider and lists its models.
+#[tauri::command]
+#[specta::specta]
+async fn test_provider(
+    state: State<'_, AppState>,
+    input: ProviderInput,
+    api_key: Option<String>,
+    chat_model: Option<String>,
+) -> CommandResult<Vec<String>> {
+    commands::test_provider(&state, input, api_key, chat_model).await
+}
+
 /// The command set and its TypeScript export settings.
 pub fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
@@ -133,6 +179,11 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             usage_summary,
             get_settings,
             update_settings,
+            provider_presets,
+            list_providers,
+            save_provider,
+            delete_provider,
+            test_provider,
         ])
 }
 
@@ -163,11 +214,13 @@ pub fn run() {
             for agent in report.agents.iter().filter(|a| a.blocked.is_some()) {
                 eprintln!("agent {} needs attention after startup", agent.id);
             }
+            let saved_providers = providers::load(&data_dir).map_err(|err| err.message)?;
             app.manage(AppState {
                 store,
                 keychain,
                 config: RwLock::new(config),
                 data_dir,
+                providers: RwLock::new(saved_providers),
             });
             Ok(())
         })

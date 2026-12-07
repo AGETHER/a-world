@@ -29,6 +29,16 @@ export const commands = {
 	getSettings: (options?: InvokeOptions) => typedError<SettingsDto, CommandError_Serialize>(__TAURI_INVOKE("get_settings", undefined, options)),
 	/**  Saves settings. */
 	updateSettings: (settings: SettingsDto, options?: InvokeOptions) => typedError<SettingsDto, CommandError_Serialize>(__TAURI_INVOKE("update_settings", { settings }, options)),
+	/**  Ready-made provider profiles. */
+	providerPresets: (options?: InvokeOptions) => __TAURI_INVOKE<ProviderPreset_Serialize[]>("provider_presets", undefined, options),
+	/**  Saved provider profiles. */
+	listProviders: (options?: InvokeOptions) => typedError<ProviderView_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_providers", undefined, options)),
+	/**  Saves a provider profile; the key goes to the OS keychain. */
+	saveProvider: (input: ProviderInput_Deserialize, apiKey: string | null, options?: InvokeOptions) => typedError<ProviderView_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_provider", { input, apiKey }, options)),
+	/**  Deletes a provider profile and its key. */
+	deleteProvider: (id: string, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_provider", { id }, options)),
+	/**  Tests a provider and lists its models. */
+	testProvider: (input: ProviderInput_Deserialize, apiKey: string | null, chatModel: string | null, options?: InvokeOptions) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("test_provider", { input, apiKey, chatModel }, options)),
 };
 
 /* Types */
@@ -96,6 +106,8 @@ export type AgentDraft_Deserialize = {
 	goals: GoalDto[],
 	/**  Step 4: provider and models. */
 	mind: MindDto,
+	/**  Step 4: optional fallback chat provider. */
+	fallback?: FallbackDraft | null,
 };
 
 /**  Input of `create_agent`: the wizard's four steps. */
@@ -116,6 +128,8 @@ export type AgentDraft_Serialize = {
 	goals: GoalDto[],
 	/**  Step 4: provider and models. */
 	mind: MindDto,
+	/**  Step 4: optional fallback chat provider. */
+	fallback: FallbackDraft | null,
 };
 
 /**  One agent in the list. */
@@ -222,6 +236,16 @@ export type DrivesDto = {
 	rest: number,
 };
 
+/**  An optional fallback chat provider and the user's consent (AGENT_LIFECYCLE §5). */
+export type FallbackDraft = {
+	/**  Provider profile ID; must differ from the primary. */
+	provider: string,
+	/**  Chat model on that provider. */
+	chat_model: string,
+	/**  The user ticked the consent box that private agent data will be sent there. */
+	consent: boolean,
+};
+
 /**  A goal as shown and entered in the UI. */
 export type GoalDto = {
 	/**  Goal text. */
@@ -254,6 +278,130 @@ export type MindDto = {
 	chat_model: string,
 	/**  Embedding model. */
 	embedding_model: string,
+};
+
+/**  Input for saving a profile. `id` is derived from the label for new profiles. */
+export type ProviderInput = ProviderInput_Serialize | ProviderInput_Deserialize;
+
+/**  Input for saving a profile. `id` is derived from the label for new profiles. */
+export type ProviderInput_Deserialize = {
+	/**  Existing profile ID when editing; `None` to create. */
+	id?: string | null,
+	/**  Name shown in the UI. */
+	label: string,
+	/**  `openai_compatible` or `anthropic`. */
+	kind: string,
+	/**  API base URL. */
+	base_url: string,
+	/**  Profile to use for embeddings. */
+	embedding_provider?: string | null,
+};
+
+/**  Input for saving a profile. `id` is derived from the label for new profiles. */
+export type ProviderInput_Serialize = {
+	/**  Existing profile ID when editing; `None` to create. */
+	id: string | null,
+	/**  Name shown in the UI. */
+	label: string,
+	/**  `openai_compatible` or `anthropic`. */
+	kind: string,
+	/**  API base URL. */
+	base_url: string,
+	/**  Profile to use for embeddings. */
+	embedding_provider: string | null,
+};
+
+/**  A ready-made starting point for a profile. */
+export type ProviderPreset = ProviderPreset_Serialize | ProviderPreset_Deserialize;
+
+/**  A ready-made starting point for a profile. */
+export type ProviderPreset_Deserialize = {
+	/**  Preset name. */
+	label: string,
+	/**  Backend kind. */
+	kind: string,
+	/**  Default base URL. */
+	base_url: string,
+	/**  Whether an API key is needed. */
+	needs_key: boolean,
+	/**  Whether it runs on this computer. */
+	local: boolean,
+	/**  A chat model to suggest; the user can change it. */
+	chat_model?: string | null,
+	/**  An embedding model to suggest, when the backend offers one. */
+	embedding_model?: string | null,
+};
+
+/**  A ready-made starting point for a profile. */
+export type ProviderPreset_Serialize = {
+	/**  Preset name. */
+	label: string,
+	/**  Backend kind. */
+	kind: string,
+	/**  Default base URL. */
+	base_url: string,
+	/**  Whether an API key is needed. */
+	needs_key: boolean,
+	/**  Whether it runs on this computer. */
+	local: boolean,
+	/**  A chat model to suggest; the user can change it. */
+	chat_model: string | null,
+	/**  An embedding model to suggest, when the backend offers one. */
+	embedding_model: string | null,
+};
+
+/**  A stored provider profile. Contains no secrets. */
+export type ProviderProfile = ProviderProfile_Serialize | ProviderProfile_Deserialize;
+
+/**  A stored provider profile. Contains no secrets. */
+export type ProviderProfile_Deserialize = {
+	/**  Stable ID referenced by agents (`meta.mind.provider`). */
+	id: string,
+	/**  Name shown in the UI. */
+	label: string,
+	/**  `openai_compatible` or `anthropic`. */
+	kind: string,
+	/**  API base URL. */
+	base_url: string,
+	/**  Another profile to use for embeddings; `None` uses this one. */
+	embedding_provider?: string | null,
+};
+
+/**  A stored provider profile. Contains no secrets. */
+export type ProviderProfile_Serialize = {
+	/**  Stable ID referenced by agents (`meta.mind.provider`). */
+	id: string,
+	/**  Name shown in the UI. */
+	label: string,
+	/**  `openai_compatible` or `anthropic`. */
+	kind: string,
+	/**  API base URL. */
+	base_url: string,
+	/**  Another profile to use for embeddings; `None` uses this one. */
+	embedding_provider: string | null,
+};
+
+/**  A profile as listed in the UI. */
+export type ProviderView = ProviderView_Serialize | ProviderView_Deserialize;
+
+/**  A profile as listed in the UI. */
+export type ProviderView_Deserialize = {
+	/**  The stored profile. */
+	profile: ProviderProfile_Deserialize,
+	/**  Whether an API key is stored in the keychain. */
+	has_key: boolean,
+	/**  Whether the base URL points at this computer (no private data leaves it). */
+	local: boolean,
+};
+
+/**  A profile as listed in the UI. */
+export type ProviderView_Serialize = {
+	/**  The stored profile. */
+	profile: ProviderProfile_Serialize,
+	/**  Whether an API key is stored in the keychain. */
+	has_key: boolean,
+	/**  Whether the base URL points at this computer (no private data leaves it). */
+	local: boolean,
 };
 
 /**  App settings (PRODUCT_SPEC F6, without providers). */

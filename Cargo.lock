@@ -295,6 +295,7 @@ name = "aworld-desktop"
 version = "0.1.0"
 dependencies = [
  "aworld-core",
+ "aworld-mind",
  "aworld-runtime",
  "serde",
  "serde_json",

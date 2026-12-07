@@ -668,19 +668,19 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Let a user create an agent through the 4-step wizard in [PRODUCT_SPEC F1](PRODUCT_SPEC.md#f1--agent-creation-wizard).
 - **Dependencies:** MVP-16, MVP-29, MVP-32
 - **Tasks:**
-  - [ ] Step 1 Identity, Step 2 Personality, Step 3 Goals, Step 4 Mind — with field validation matching backend limits
-  - [ ] Provider setup: presets (local/cloud), "Test connection" listing models
-  - [ ] API keys saved to keychain via backend; never stored in frontend state after save
-  - [ ] Clear notice that cloud providers receive private agent data in prompts (SECURITY §2)
-  - [ ] Optional fallback provider step with explicit consent checkbox; stronger notice when fallback is cloud and primary is local; editing the fallback clears consent
-  - [ ] Draft saved between steps; finishing triggers Draft → Born
-  - [ ] Provider and budget settings screen (PRODUCT_SPEC F6, provider part)
+  - [x] Step 1 Identity, Step 2 Personality, Step 3 Goals, Step 4 Mind — with field validation matching backend limits
+  - [x] Provider setup: presets (local/cloud), "Test connection" listing models
+  - [x] API keys saved to keychain via backend; never stored in frontend state after save
+  - [x] Clear notice that cloud providers receive private agent data in prompts (SECURITY §2)
+  - [x] Optional fallback provider step with explicit consent checkbox; stronger notice when fallback is cloud and primary is local; editing the fallback clears consent
+  - [x] Draft saved between steps; finishing triggers Draft → Born
+  - [x] Provider and budget settings screen (PRODUCT_SPEC F6, provider part)
 - **Acceptance criteria:**
-  - [ ] New agent persists and appears after app restart
-  - [ ] Invalid input blocked with field-level messages
-  - [ ] API key not visible in UI, logs or devtools state after save
+  - [x] New agent persists and appears after app restart (create_agent persists through the runtime store; restart persistence covered by MVP-32 tests)
+  - [x] Invalid input blocked with field-level messages
+  - [x] API key not visible in UI, logs or devtools state after save
 - **Test / verification:** Component tests (Vitest + Testing Library) for validation; Rust tests for the creation commands; manual run creating an agent with a local and a cloud provider.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-31 · Agent profile and status screen
 - **ID:** MVP-31
