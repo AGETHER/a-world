@@ -815,6 +815,18 @@ async fn message_to_unknown_recipient_is_rejected() {
 }
 
 #[tokio::test]
+async fn message_to_self_is_rejected() {
+    let ada = key(1);
+    let mut h = start(&[&ada]).await;
+    let mut sender = connect(h.addr).await;
+    authenticate(&mut sender, &ada).await;
+    let reply = send(&mut sender, frame(&message(&ada, &ada, "note to self"))).await;
+    assert_eq!(code(&reply), Some(ErrorCode::InvalidEnvelope));
+    assert_eq!(h.store.queued(), 0);
+    assert!(h.accepted.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn confirmations_for_other_agents_are_ignored() {
     let ada = key(1);
     let mira = key(2);
