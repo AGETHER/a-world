@@ -19,7 +19,7 @@ use sqlx::{ConnectOptions, PgPool};
 use time::{OffsetDateTime, UtcOffset};
 use uuid::{Uuid, Variant, Version};
 
-use crate::config::ServerConfig;
+use crate::config::{PG_ACQUIRE_TIMEOUT, ServerConfig};
 
 #[derive(Clone)]
 pub(crate) struct Registry {
@@ -34,6 +34,7 @@ impl Registry {
             .context("invalid PostgreSQL connection options")?
             .disable_statement_logging();
         let pool = PgPoolOptions::new()
+            .acquire_timeout(PG_ACQUIRE_TIMEOUT)
             .connect_with(options)
             .await
             .map_err(|err| database_startup_cause(&err))

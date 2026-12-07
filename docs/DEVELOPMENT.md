@@ -174,11 +174,18 @@ direct message was sent, without its text) in `realm_event_log`. Query them with
 oldest first, and `next` in the response is the `after` value for the next page. Events older than
 `event_retention_days` (default 30) are deleted at startup and every hour.
 
+Realm liveness takes priority over public log completeness. The World actor offers each public
+record to a 1,024-record FIFO without waiting for PostgreSQL. A dedicated writer appends one
+record at a time in queue order. If the queue fills, new records are dropped and counted.
+Rate-limited warnings (at most once every 30 seconds) include the cumulative
+`event_log_queue_drops` counter.
+
 Each append has up to three attempts with a 250 ms timeout per attempt and backoffs of 10 ms
 and 20 ms. If all attempts fail, the server logs an error with the event kind, a process-local
 `record_seq` and the cumulative `event_log_append_failures` counter, then continues with the
-next event. PostgreSQL assigns the public `seq` during insertion. If it commits an insert but
-the server times out waiting for the response, a retry can produce a duplicate row.
+next event. The log uses at-least-once retry semantics with possible counted drops during
+sustained outages. If PostgreSQL commits an insert and the response times out, a retry can
+produce a duplicate row.
 
 ### Realm host
 
@@ -193,6 +200,21 @@ outcomes and events over A-LINK (see the protocol, §4.1). In the runtime, `Link
 waits for the outcome, `LinkActionSink` implements `ActionSink` for the agent loop, and
 `LinkClient::take_realm_events` plus `Inbox::push_update`/`take_events` turn pushed events into
 `StepInput::events`.
+
+A separate presence writer keeps up to 1,024 pending agent snapshots plus one write in
+flight. New snapshots replace queued snapshots for the same agent. When the queue is full,
+updates for agents without a queued snapshot are dropped and counted. Each save has a
+250 ms timeout, including pool acquisition. Rate-limited warnings report
+`presence_queue_drops` and `presence_write_failures`. After a lost write, a restart can restore
+an older last location or use the default spawn if no snapshot was saved. A stale present
+state expires after the normal grace period unless the agent reconnects, which refreshes its
+presence.
+
+The shared PostgreSQL pool has a 2 s acquisition timeout. Ctrl+C or Unix SIGTERM starts
+graceful shutdown. After the gateway has shut down, the two writers drain concurrently for
+up to 2 s. Remaining in-flight and queued records at
+the deadline are counted in `event_log_shutdown_drops` and `presence_shutdown_drops` warnings.
+These queue sizes and timeouts are server constants.
 
 ### Running agents: sandbox or server
 

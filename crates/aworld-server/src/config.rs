@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use aworld_core::{LogFormat, Redacted, ValidationError};
 use figment::Figment;
@@ -22,6 +23,14 @@ pub const DATABASE_URL_ENV: &str = "DATABASE_URL";
 
 /// Maximum length of a location name (the realm's rule).
 const MAX_LOCATION_NAME: usize = aworld_realm::MAX_LOCATION_NAME_CHARS;
+
+// Persistence limits are independent of the HTTP request and realm tick timeouts.
+pub(crate) const EVENT_WRITE_CAPACITY: usize = 1_024;
+pub(crate) const PRESENCE_WRITE_CAPACITY: usize = 1_024;
+pub(crate) const PRESENCE_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
+pub(crate) const PG_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const WRITER_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const WRITE_WARNING_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Configuration of `aworld-server`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

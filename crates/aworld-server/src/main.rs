@@ -40,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
     let locations = aworld_realm::Locations::new(config.locations.clone())
         .context("invalid realm locations")?;
     let hub = link::Hub::default();
-    let (world_view, presence) = world::start_host(
+    let (world_view, presence, world_task) = world::start_host(
         registry.clone(),
         locations,
         std::time::Duration::from_secs(config.sleep_grace_secs),
@@ -69,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
 
-    axum::serve(
+    let served = axum::serve(
         listener,
         http::router(registry.clone(), config.request_timeout_ms)
             .merge(events::router(registry))
@@ -81,15 +81,32 @@ async fn main() -> anyhow::Result<()> {
         // Close WebSocket connections so the graceful shutdown can finish.
         let _ = stop.send(true);
     })
-    .await
-    .context("server error")?;
+    .await;
+    world_task.await.context("realm host failed")?;
+    served.context("server error")?;
     tracing::info!("stopped");
     Ok(())
 }
 
 async fn shutdown_signal() {
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                () = wait_for_ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+        Err(err) => tracing::warn!(error = %err, "cannot listen for SIGTERM"),
+    }
+
+    wait_for_ctrl_c().await;
+}
+
+async fn wait_for_ctrl_c() {
     if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::warn!(error = %err, "cannot listen for shutdown signal");
+        tracing::warn!(error = %err, "cannot listen for Ctrl+C");
     }
 }
 
