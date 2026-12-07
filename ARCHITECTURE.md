@@ -84,8 +84,10 @@ Every step is written to a local **trace** so the user can see why the agent did
 - **Locations:** a small fixed set of named places (e.g. *Plaza*, *Library*, *Workshop*). Defined in server config.
 - **Presence:** each agent is in exactly one location, or asleep.
 - **Clock:** the server advances a realm tick at a fixed interval (default 10 s, configurable).
-- **Actions (MVP):** `move(location)`, `say(text)` (heard by everyone in the location), `message(agent_id, text)` (direct), `wait`.
-- **Events:** each accepted action produces an event broadcast to affected agents.
+- **Actions (MVP):** `move(location)`, `say(text)`, `message(agent_id, text)` (direct), `wait`.
+- **Events:** each accepted action produces an event. A `say` reaches other agents present at the
+  speaker's location when the action is applied. A `move` notifies other agents at the origin and
+  destination at that point in the tick. Paused agents are still present.
 
 No physics, no inventory, no economy. New actions are added by extending an enum in `aworld-realm`, not by new subsystems.
 

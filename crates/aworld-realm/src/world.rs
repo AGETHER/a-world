@@ -121,14 +121,46 @@ pub mod reject {
 
 /// Realm state at a tick: which present agent is where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "RealmStateData")]
 pub struct RealmState {
     /// Number of completed ticks.
     pub tick: u64,
     locations: Locations,
     positions: BTreeMap<PublicKey, String>,
     /// Present agents that are paused. Always a subset of `positions`' keys.
+    paused: BTreeSet<PublicKey>,
+    /// Derived from positions; paused agents remain members.
+    #[serde(skip)]
+    members: BTreeMap<String, BTreeSet<PublicKey>>,
+}
+
+/// Serialized state predates the membership index. Rebuild it on load.
+#[derive(Deserialize)]
+struct RealmStateData {
+    tick: u64,
+    locations: Locations,
+    positions: BTreeMap<PublicKey, String>,
     #[serde(default)]
     paused: BTreeSet<PublicKey>,
+}
+
+impl From<RealmStateData> for RealmState {
+    fn from(data: RealmStateData) -> Self {
+        let mut members = BTreeMap::<_, BTreeSet<_>>::new();
+        for (agent, location) in &data.positions {
+            members
+                .entry(location.clone())
+                .or_default()
+                .insert(agent.clone());
+        }
+        Self {
+            tick: data.tick,
+            locations: data.locations,
+            positions: data.positions,
+            paused: data.paused,
+            members,
+        }
+    }
 }
 
 /// Presence of one agent (ARCHITECTURE §5): in exactly one location, or asleep.
@@ -151,6 +183,7 @@ impl RealmState {
             locations,
             positions: BTreeMap::new(),
             paused: BTreeSet::new(),
+            members: BTreeMap::new(),
         }
     }
 
@@ -166,12 +199,13 @@ impl RealmState {
         {
             return Err(RealmError::UnknownLocation);
         }
-        Ok(Self {
+        Ok(RealmStateData {
             tick,
             locations,
             positions,
             paused: BTreeSet::new(),
-        })
+        }
+        .into())
     }
 
     /// `agent`'s presence state.
@@ -197,7 +231,7 @@ impl RealmState {
             .filter(|name| self.locations.contains(name))
             .unwrap_or_else(|| self.locations.default_location())
             .to_owned();
-        self.positions.insert(agent.clone(), location.clone());
+        self.set_location(agent, &location);
         Some(RealmEvent::Arrived {
             agent: agent.clone(),
             location,
@@ -207,15 +241,35 @@ impl RealmState {
     /// Makes `agent` asleep. Returns the `Left` event if it was present.
     pub fn leave(&mut self, agent: &PublicKey) -> Option<RealmEvent> {
         self.paused.remove(agent);
-        self.positions
-            .remove(agent)
-            .map(|location| RealmEvent::Left {
-                agent: agent.clone(),
-                location,
-            })
+        let location = self.positions.remove(agent)?;
+        self.remove_member(agent, &location);
+        Some(RealmEvent::Left {
+            agent: agent.clone(),
+            location,
+        })
     }
 
-    /// Pauses or resumes a present agent. Returns `false` if the agent is asleep.
+    fn set_location(&mut self, agent: &PublicKey, location: &str) {
+        if let Some(previous) = self.positions.insert(agent.clone(), location.to_owned()) {
+            self.remove_member(agent, &previous);
+        }
+        self.members
+            .entry(location.to_owned())
+            .or_default()
+            .insert(agent.clone());
+    }
+
+    fn remove_member(&mut self, agent: &PublicKey, location: &str) {
+        if let Some(members) = self.members.get_mut(location) {
+            members.remove(agent);
+            if members.is_empty() {
+                self.members.remove(location);
+            }
+        }
+    }
+
+    /// Pauses or resumes a present agent without changing its location membership.
+    /// Returns `false` if the agent is asleep.
     pub fn set_paused(&mut self, agent: &PublicKey, paused: bool) -> bool {
         if !self.positions.contains_key(agent) {
             return false;
@@ -243,12 +297,53 @@ impl RealmState {
         &self.positions
     }
 
+    /// Present witnesses of a local event in this state, excluding its actor.
+    ///
+    /// For tick events use [`Self::tick_with_recipients`] to capture witnesses before
+    /// later actions change membership. Direct messages are delivered separately.
+    pub fn recipients(&self, event: &RealmEvent) -> Vec<PublicKey> {
+        let (actor, origin, destination) = match event {
+            RealmEvent::Said {
+                agent, location, ..
+            }
+            | RealmEvent::Arrived { agent, location }
+            | RealmEvent::Left { agent, location } => (agent, location, None),
+            RealmEvent::Moved { agent, from, to } => (agent, from, Some(to)),
+            RealmEvent::Messaged { .. }
+            | RealmEvent::ActionAccepted { .. }
+            | RealmEvent::ActionRejected { .. } => return Vec::new(),
+        };
+        self.agents_at(origin)
+            .chain(
+                destination
+                    .into_iter()
+                    .flat_map(|place| self.agents_at(place)),
+            )
+            .filter(|agent| *agent != actor)
+            .cloned()
+            .collect()
+    }
+
+    /// Applies a tick in place with the same rules as [`tick`].
+    ///
+    /// Each event is paired with its local witnesses immediately after its action
+    /// is applied. A move reaches the origin and destination members other than
+    /// the mover, so their membership is equivalent immediately before and after it.
+    pub fn tick_with_recipients(
+        &mut self,
+        actions: &[(PublicKey, Action)],
+    ) -> Vec<(RealmEvent, Vec<PublicKey>)> {
+        let mut events = Vec::with_capacity(actions.len());
+        run_tick(self, actions, |state, event| {
+            let recipients = state.recipients(&event);
+            events.push((event, recipients));
+        });
+        events
+    }
+
     /// Present agents at `location`, ordered by public key.
     pub fn agents_at<'a>(&'a self, location: &'a str) -> impl Iterator<Item = &'a PublicKey> {
-        self.positions
-            .iter()
-            .filter(move |(_, at)| at.as_str() == location)
-            .map(|(agent, _)| agent)
+        self.members.get(location).into_iter().flatten()
     }
 }
 
@@ -268,9 +363,18 @@ pub fn tick(
     actions: &[(PublicKey, Action)],
 ) -> (RealmState, Vec<RealmEvent>) {
     let mut events = Vec::with_capacity(actions.len());
+    run_tick(&mut state, actions, |_, event| events.push(event));
+    (state, events)
+}
+
+fn run_tick(
+    state: &mut RealmState,
+    actions: &[(PublicKey, Action)],
+    mut emit: impl FnMut(&RealmState, RealmEvent),
+) {
     let mut acted = BTreeSet::new();
     for (agent, action) in actions {
-        let event = match apply(&mut state, &acted, agent, action) {
+        let event = match apply(state, &acted, agent, action) {
             Ok(event) => {
                 acted.insert(agent.clone());
                 event
@@ -280,10 +384,9 @@ pub fn tick(
                 reason: reason.to_owned(),
             },
         };
-        events.push(event);
+        emit(state, event);
     }
     state.tick = state.tick.saturating_add(1);
-    (state, events)
 }
 
 fn apply(
@@ -313,7 +416,7 @@ fn apply(
             if *location == here {
                 return Err(reject::ALREADY_THERE);
             }
-            state.positions.insert(agent.clone(), location.clone());
+            state.set_location(agent, location);
             RealmEvent::Moved {
                 agent: agent.clone(),
                 from: here,
