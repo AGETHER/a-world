@@ -3,6 +3,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { buildAll } from "../../scripts/models.ts";
 import {
+  ARM_GROUP,
+  ARM_PIVOT,
   ASSET_BUDGET,
   MATERIAL,
   MODEL_PARTS,
@@ -135,6 +137,67 @@ describe("loading part models", () => {
   });
 });
 
+describe("the arm rig contract", () => {
+  const ARM_MODELS = [
+    "skin-base",
+    "clothing-tee",
+    "clothing-hoodie",
+    "clothing-overalls",
+    "dresses-aline",
+    "dresses-gown",
+  ];
+
+  for (const name of ARM_MODELS) {
+    it(`${name}: keeps every arm piece in an arm group at the shoulder pivot`, async () => {
+      const data = fileOf(name);
+      expect(data, name).toBeDefined();
+      if (!data) return;
+      const scene = await parseModel(data);
+      const root = scene.getObjectByName(name);
+      expect(root, "root node").toBeDefined();
+      if (!root) return;
+
+      const left = root.getObjectByName(ARM_GROUP.left);
+      const right = root.getObjectByName(ARM_GROUP.right);
+      expect(left, ARM_GROUP.left).toBeDefined();
+      expect(right, ARM_GROUP.right).toBeDefined();
+      if (!left || !right) return;
+
+      // The origin of a group is the shoulder pivot of its arm.
+      expect(left.position.toArray()).toEqual([
+        ARM_PIVOT.left.x,
+        ARM_PIVOT.left.y,
+        ARM_PIVOT.left.z,
+      ]);
+      expect(right.position.toArray()).toEqual([
+        ARM_PIVOT.right.x,
+        ARM_PIVOT.right.y,
+        ARM_PIVOT.right.z,
+      ]);
+
+      // The character faces +z, so its own left arm is at +x and its right arm at -x.
+      for (const piece of left.children) {
+        const world = new THREE.Vector3();
+        piece.getWorldPosition(world);
+        expect(world.x, `${name}: the left arm is at +x`).toBeGreaterThan(0);
+      }
+      for (const piece of right.children) {
+        const world = new THREE.Vector3();
+        piece.getWorldPosition(world);
+        expect(world.x, `${name}: the right arm is at -x`).toBeLessThan(0);
+      }
+    });
+  }
+
+  it("leaves the models without arm pieces alone", () => {
+    for (const name of ["body-legs", "shoes-sneaker", "hair-crop", "face-head"]) {
+      const model = assets.get(name);
+      expect(model?.getObjectByName(ARM_GROUP.left), name).toBeUndefined();
+      expect(model?.getObjectByName(ARM_GROUP.right), name).toBeUndefined();
+    }
+  });
+});
+
 describe("character with authored parts", () => {
   const look = (patch: Partial<Look>): Look => ({ ...DEFAULT_LOOK, ...patch });
 
@@ -240,5 +303,37 @@ describe("character with authored parts", () => {
     const mouthZ = (l: Look) =>
       (buildCharacter(l, assets).getObjectByName(PART_NAME.mouth) as THREE.Object3D).position.z;
     expect(mouthZ(look({ beard: "full-cocoa" }))).toBeGreaterThan(mouthZ(DEFAULT_LOOK));
+  });
+
+  it("keeps every arm in one piece from the shoulder to the hand", () => {
+    // Vertical extents of the meshes in a model's right arm group, in the body frame.
+    const spans = (name: string): [number, number][] => {
+      const model = assets.get(name) as THREE.Object3D;
+      model.updateMatrixWorld(true);
+      const found: [number, number][] = [];
+      model.getObjectByName("arm-right")?.traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          const box = new THREE.Box3().setFromObject(o);
+          found.push([box.min.y, box.max.y]);
+        }
+      });
+      return found;
+    };
+    const hand = spans("skin-base");
+    for (const name of [
+      "clothing-tee",
+      "clothing-hoodie",
+      "clothing-overalls",
+      "dresses-aline",
+      "dresses-gown",
+    ]) {
+      const pieces = [...spans(name), ...hand].sort((a, b) => b[1] - a[1]);
+      let reach = pieces[0]?.[1] ?? 0;
+      expect(reach, `${name} starts at the shoulder`).toBeGreaterThan(1.8);
+      for (const [low, high] of pieces) {
+        expect(high, `${name}: gap above ${high.toFixed(2)}`).toBeGreaterThanOrEqual(reach - 0.005);
+        reach = Math.min(reach, low);
+      }
+    }
   });
 });

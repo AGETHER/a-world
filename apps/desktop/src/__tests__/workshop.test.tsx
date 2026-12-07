@@ -379,12 +379,52 @@ describe("workshop screen", () => {
     await user.click(screen.getByRole("tab", { name: "Face" }));
     const groups = screen.getAllByRole("radiogroup");
     expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Preview pose",
       "Face shape options",
       "Eyes options",
       "Brows options",
       "Nose options",
       "Mouth options",
     ]);
+  });
+
+  it("previews a pose without touching the look or the undo history", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const group = screen.getByRole("radiogroup", { name: "Preview pose" });
+    const neutral = within(group).getByRole("radio", { name: "Neutral" });
+    const wave = within(group).getByRole("radio", { name: "Wave" });
+    expect(neutral.getAttribute("aria-checked")).toBe("true");
+    expect(wave.getAttribute("aria-checked")).toBe("false");
+
+    await user.click(wave);
+    expect(wave.getAttribute("aria-checked")).toBe("true");
+    expect(neutral.getAttribute("aria-checked")).toBe("false");
+
+    // The pose is only a preview: the look is untouched and the history stays empty.
+    expect(isDisabled(screen.getByRole("button", { name: /undo/i }))).toBe(true);
+    expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBeNull();
+  });
+
+  it("moves through the preview poses with the arrow keys", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const group = screen.getByRole("radiogroup", { name: "Preview pose" });
+    const neutral = within(group).getByRole("radio", { name: "Neutral" });
+    neutral.focus();
+    await user.keyboard("{ArrowRight}");
+    const wave = within(group).getByRole("radio", { name: "Wave" });
+    expect(wave.getAttribute("aria-checked")).toBe("true");
+    expect(document.activeElement).toBe(wave);
+
+    await user.keyboard("{ArrowRight}");
+    const think = within(group).getByRole("radio", { name: "Thinking" });
+    expect(think.getAttribute("aria-checked")).toBe("true");
+
+    await user.keyboard("{ArrowLeft}");
+    expect(wave.getAttribute("aria-checked")).toBe("true");
   });
 
   it("keeps the other face parts when one of them is changed", async () => {

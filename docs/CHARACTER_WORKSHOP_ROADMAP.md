@@ -6,7 +6,7 @@ Visual direction: **stylised, slightly blocky, cute** — an original design ins
 
 This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
 
-> **Status note:** **CHW-1** … **CHW-4** are in review and **CHW-5** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a → CHW-5b). **CHW-6 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
+> **Status note:** **CHW-1** … **CHW-5** are in review and **CHW-6** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a → CHW-5b → CHW-6). **CHW-7 … CHW-11 are `NOT STARTED`**; CHW-7 waits for [ADR-004](https://github.com/AGETHER/a-world/pull/67). Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
 
 ---
 
@@ -18,8 +18,8 @@ This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why 
 | CHW-2  | Body, face and skin options                                       | CHW-1                          | `IN REVIEW`             |
 | CHW-3  | Persist the character look locally                                | CHW-2, ADR-003                 | `IN REVIEW`             |
 | CHW-4  | Colour pickers                                                    | CHW-3                          | `IN REVIEW`             |
-| CHW-5  | Authored 3D assets (glTF) & local asset pipeline                  | CHW-4, ADR-003                 | `IN PROGRESS`           |
-| CHW-6  | Idle animations & preview expressions                             | CHW-5                          | `NOT STARTED`           |
+| CHW-5  | Authored 3D assets (glTF) & local asset pipeline                  | CHW-4, ADR-003                 | `IN REVIEW`             |
+| CHW-6  | Idle animations & preview expressions                             | CHW-5                          | `IN PROGRESS`           |
 | CHW-7  | Reconnect API-dependent agent creation flow & link look to agents | CHW-3, MVP-30, MVP-32          | `NOT STARTED`           |
 | CHW-8  | A-SOUL simulated-state visual link                                | CHW-6, MVP-13, MVP-31          | `NOT STARTED`           |
 | CHW-9  | Accessibility & performance pass                                  | CHW-6, CHW-7                   | `NOT STARTED`           |
@@ -124,12 +124,13 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - Variant groups are named `free` and (hair only) `under-hat`.
   - Head parts use the head frame of a reference head and are scaled to the real head at runtime.
   - Body parts (legs, neck and hands, clothes, dresses, shoes) use the body frame of the regular body; the body type scales them, as it scales the primitives.
+  - **Arm rig (CHW-6):** in the body-frame models that carry arm pieces (`skin-base`, `clothing-*`, `dresses-*`) the pieces of one arm sit in the group `arm-left` and the pieces of the other in `arm-right`. The groups stand for the character's own sides: the character faces +z, so its left arm is at +x and its right arm at -x. The origin of a group is the shoulder pivot (`ARM_PIVOT`: x = ±0.56, y = 1.85, z = 0 in the body frame), so the meshes inside are placed relative to it and the whole arm turns at the shoulder. The models without arm pieces (`body-legs`, `shoes-*` and the head models) keep their shape.
   - The materials `main` and `main-shade` take the part colour, and `skin` and `skin-shade` take the skin tone. Other materials keep their colour.
   - No textures. The budget is 64 KiB and 4000 triangles per file.
 - **Loading:** the files are bundled as inline data and parsed in memory with `GLTFLoader.parse`. There is no `fetch` and no network request, so the production CSP is unchanged.
   - A missing or broken model falls back to the primitive shape.
   - Shared geometry is freed when the Workshop unmounts. Per-character materials are freed on every rebuild.
-- **Status:** `IN REVIEW`: CHW-5a is PR #65, CHW-5b is in progress.
+- **Status:** `IN REVIEW`: CHW-5a is PR #65, CHW-5b is PR #66.
 
 ### CHW-6 · Idle animations & preview expressions
 
@@ -143,7 +144,15 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - [ ] Idle animation plays smoothly without frame drops or memory growth over an extended session.
   - [ ] Users can toggle preview poses/expressions and return to neutral.
   - [ ] `prefers-reduced-motion` pauses idle animation and renders a clean static pose.
-- **Status:** `NOT STARTED`
+- **Status:** `IN PROGRESS`
+- **So far:**
+  - **Arm rig.** The arm groups of the [asset specification](#chw-5--authored-3d-assets-gltf--local-asset-pipeline) make it possible to turn an arm at the shoulder. The generator (`apps/desktop/scripts/models.ts`) and the primitive shapes (`apps/desktop/src/lib/characterModel.ts`) both use them, so the poses work with and without the authored models.
+  - **Poses.** `apps/desktop/src/lib/poses.ts` is a pure module: `POSES` (neutral, wave, thinking), `poseFrame(pose, time, motion)` and `clampDelta(dt)`. It has no DOM and no three.js, so a frame can be replayed and tested. The idle animation breathes (0.25 Hz, a 1.2 % scale), blinks every 4.2 s and turns the head slowly (±0.12 rad). With the motion `reduced` the pose stands still: no breathing, no blinking, no head turn and no wave, only the pose itself — the raised arm of the wave and of the thinking pose stays.
+  - **Rig.** `apps/desktop/src/lib/rig.ts` puts a frame on a built character: the arm groups turn, the head turns (its position and scale stay as they were built), the body breathes and bobs, and the eyes blink. The values of the built model are remembered in `userData`, so a frame never adds up.
+  - **Stage.** `CharacterStage` takes a `pose` and runs the animation loop only while the page is visible, the canvas is on screen and the motion is not reduced; the frame delta is clamped. With `prefers-reduced-motion: reduce` it draws a single static frame per change instead of a loop. The camera keeps its own render-on-demand loop.
+  - **Frame rate.** The idle loop draws at most ~30 frames a second; the motion is slow, so this looks smooth and halves the GPU work.
+  - **Arms in one piece.** Long sleeves, bare forearms and dress arms reach down onto the hand, so a raised arm shows no gap. A test checks every arm from the shoulder to the hand.
+  - **Workshop.** A “Preview pose” selector (Neutral / Wave / Thinking) next to the stage. It only moves the character in the 3D view: it is not part of the look, so it is never saved and never enters the undo history.
 
 ### CHW-7 · Reconnect API-dependent agent creation flow & link look to agents
 

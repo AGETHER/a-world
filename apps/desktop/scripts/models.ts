@@ -17,7 +17,15 @@ import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { mergeGeometries, mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
-import { MATERIAL, MODEL_PARTS, SHADE_AMOUNT, VARIANT, modelName } from "../src/lib/assetSpec.ts";
+import {
+  ARM_GROUP,
+  ARM_PIVOT,
+  MATERIAL,
+  MODEL_PARTS,
+  SHADE_AMOUNT,
+  VARIANT,
+  modelName,
+} from "../src/lib/assetSpec.ts";
 import type { ModelPart } from "../src/lib/assetSpec.ts";
 
 // --- Colours and materials -------------------------------------------------------------
@@ -230,6 +238,16 @@ function mesh(
 const SIDES = [
   ["left", -1],
   ["right", 1],
+] as const;
+
+/**
+ * The sides of the body frame. The character faces +z, so its own left is +x and its own
+ * right is -x, exactly like the `arm-left` and `arm-right` groups of the rig (CHW-6). The
+ * head models keep `SIDES`, so their files stay byte-identical.
+ */
+const BODY_SIDES = [
+  ["left", 1],
+  ["right", -1],
 ] as const;
 
 // --- Reference head --------------------------------------------------------------------
@@ -840,6 +858,26 @@ const LEG_X = 0.18;
 const ARM_X = 0.56;
 const TORSO_Y = 1.45;
 
+/**
+ * The arm group of one side (CHW-6). Its origin is the shoulder pivot, so the pieces inside
+ * are placed relative to the pivot and the whole arm turns at the shoulder.
+ */
+function arm(side: "left" | "right", pieces: THREE.Object3D[]): THREE.Group {
+  const pivot = ARM_PIVOT[side];
+  const group = new THREE.Group();
+  group.name = ARM_GROUP[side];
+  group.position.set(pivot.x, pivot.y, pivot.z);
+  for (const piece of pieces) {
+    piece.position.set(
+      piece.position.x - pivot.x,
+      piece.position.y - pivot.y,
+      piece.position.z - pivot.z,
+    );
+    group.add(piece);
+  }
+  return group;
+}
+
 /** Legs: two soft blocks; `main` is the trouser or the skin colour. */
 const bodyLegs: Build = (_variant, p) =>
   SIDES.map(([side, s]) =>
@@ -849,14 +887,19 @@ const bodyLegs: Build = (_variant, p) =>
 /** Bare skin outside the head: the neck in the shaded tone and the hands with thumbs. */
 const skinBase: Build = (_variant, p) => {
   const parts: THREE.Object3D[] = [
-    mesh("skin-neck", soft(0.3, 0.14, 0.3, 0.03), p("skinShade"), [0, 2.0, 0]),
+    // The neck reaches into the head, so the breathing never opens a gap between the two.
+    mesh("skin-neck", soft(0.3, 0.2, 0.3, 0.03), p("skinShade"), [0, 2.0, 0]),
   ];
-  for (const [side, s] of SIDES) {
+  for (const [side, s] of BODY_SIDES) {
     parts.push(
-      mesh(`skin-hand-${side}`, soft(0.22, 0.22, 0.22, 0.06), p("skin"), [s * 0.62, 0.92, 0]),
-    );
-    parts.push(
-      mesh(`skin-thumb-${side}`, soft(0.06, 0.1, 0.08, 0.025), p("skin"), [s * 0.505, 0.95, 0.06]),
+      arm(side, [
+        mesh(`skin-hand-${side}`, soft(0.22, 0.22, 0.22, 0.06), p("skin"), [s * 0.62, 0.92, 0]),
+        mesh(`skin-thumb-${side}`, soft(0.06, 0.1, 0.08, 0.025), p("skin"), [
+          s * 0.505,
+          0.95,
+          0.06,
+        ]),
+      ]),
     );
   }
   return parts;
@@ -884,15 +927,15 @@ const tee: Build = (_variant, p) => {
     mesh("tee-hem", soft(0.88, 0.06, 0.52, 0.025), p("shade"), [0, 1.0, 0]),
     mesh("tee-collar", neckline(), p("shade"), [0, 1.935, 0]),
   ];
-  for (const [side, s] of SIDES) {
+  for (const [side, s] of BODY_SIDES) {
     parts.push(
-      mesh(`tee-sleeve-${side}`, soft(0.24, 0.35, 0.3, 0.05), p("main"), [s * ARM_X, 1.675, 0]),
-    );
-    parts.push(
-      mesh(`tee-cuff-${side}`, soft(0.26, 0.05, 0.32, 0.02), p("shade"), [s * ARM_X, 1.52, 0]),
-    );
-    parts.push(
-      mesh(`tee-forearm-${side}`, soft(0.2, 0.3, 0.24, 0.05), p("skin"), [s * 0.6, 1.2, 0]),
+      arm(side, [
+        mesh(`tee-sleeve-${side}`, soft(0.24, 0.35, 0.3, 0.05), p("main"), [s * ARM_X, 1.675, 0]),
+        mesh(`tee-cuff-${side}`, soft(0.26, 0.05, 0.32, 0.02), p("shade"), [s * ARM_X, 1.52, 0]),
+        // Short sleeves: the bare forearm below them.
+        // From just under the cuff down onto the hand, so a raised arm shows no gap.
+        mesh(`tee-forearm-${side}`, soft(0.2, 0.52, 0.24, 0.05), p("skin"), [s * 0.6, 1.26, 0]),
+      ]),
     );
   }
   return parts;
@@ -909,13 +952,23 @@ const hoodie: Build = (_variant, p) => {
     mesh("hoodie-pocket", soft(0.44, 0.2, 0.03, 0.02), p("shade"), [0, 1.25, 0.255]),
     mesh("hoodie-pocket-seam", soft(0.36, 0.02, 0.01, 0.005), p("main"), [0, 1.33, 0.272]),
   ];
-  for (const [side, s] of SIDES) {
+  for (const [side, s] of BODY_SIDES) {
     parts.push(
-      mesh(`hoodie-sleeve-${side}`, soft(0.24, 0.62, 0.3, 0.05), p("main"), [s * ARM_X, 1.54, 0]),
+      arm(side, [
+        // Long sleeves reach down onto the hand, so a raised arm shows no gap.
+        mesh(`hoodie-sleeve-${side}`, soft(0.24, 0.85, 0.3, 0.05), p("main"), [
+          s * ARM_X,
+          1.425,
+          0,
+        ]),
+        mesh(`hoodie-cuff-${side}`, soft(0.26, 0.07, 0.32, 0.025), p("shade"), [
+          s * ARM_X,
+          1.035,
+          0,
+        ]),
+      ]),
     );
-    parts.push(
-      mesh(`hoodie-cuff-${side}`, soft(0.26, 0.07, 0.32, 0.025), p("shade"), [s * ARM_X, 1.265, 0]),
-    );
+    // The drawstrings hang on the chest, so they stay with the torso.
     parts.push(
       mesh(`hoodie-drawstring-${side}`, soft(0.025, 0.2, 0.025, 0.01), p("cream"), [
         s * 0.08,
@@ -936,7 +989,7 @@ const overalls: Build = (_variant, p) => {
     mesh("overalls-bib", soft(0.5, 0.3, 0.03, 0.02), p("main"), [0, 1.68, 0.262]),
     mesh("overalls-bib-pocket", soft(0.22, 0.12, 0.02, 0.01), p("shade"), [0, 1.66, 0.28]),
   ];
-  for (const [side, s] of SIDES) {
+  for (const [side, s] of BODY_SIDES) {
     parts.push(
       mesh(`overalls-strap-${side}`, soft(0.12, 0.42, 0.02, 0.008), p("main"), [
         s * 0.25,
@@ -962,10 +1015,12 @@ const overalls: Build = (_variant, p) => {
       ),
     );
     parts.push(
-      mesh(`overalls-sleeve-${side}`, soft(0.24, 0.62, 0.3, 0.05), p("cream"), [
-        s * ARM_X,
-        1.54,
-        0,
+      arm(side, [
+        mesh(`overalls-sleeve-${side}`, soft(0.24, 0.85, 0.3, 0.05), p("cream"), [
+          s * ARM_X,
+          1.425,
+          0,
+        ]),
       ]),
     );
     parts.push(
@@ -988,19 +1043,21 @@ function bodice(name: string, p: (paint: Paint) => THREE.MeshStandardMaterial): 
     mesh(`${name}-bodice`, soft(0.86, 0.6, 0.5, 0.06, 2), p("main"), [0, 1.62, 0]),
     mesh(`${name}-neckline`, neckline(), p("shade"), [0, 1.935, 0]),
   ];
-  for (const [side, s] of SIDES) {
+  for (const [side, s] of BODY_SIDES) {
     parts.push(
-      mesh(`${name}-sleeve-${side}`, soft(0.24, 0.3, 0.3, 0.08, 2), p("main"), [s * ARM_X, 1.7, 0]),
-    );
-    parts.push(
-      mesh(`${name}-sleeve-trim-${side}`, soft(0.25, 0.04, 0.31, 0.015), p("shade"), [
-        s * ARM_X,
-        1.57,
-        0,
+      arm(side, [
+        mesh(`${name}-sleeve-${side}`, soft(0.24, 0.3, 0.3, 0.08, 2), p("main"), [
+          s * ARM_X,
+          1.7,
+          0,
+        ]),
+        mesh(`${name}-sleeve-trim-${side}`, soft(0.25, 0.04, 0.31, 0.015), p("shade"), [
+          s * ARM_X,
+          1.57,
+          0,
+        ]),
+        mesh(`${name}-arm-${side}`, soft(0.2, 0.57, 0.24, 0.05), p("skin"), [s * 0.6, 1.285, 0]),
       ]),
-    );
-    parts.push(
-      mesh(`${name}-arm-${side}`, soft(0.2, 0.4, 0.24, 0.05), p("skin"), [s * 0.6, 1.28, 0]),
     );
   }
   return parts;

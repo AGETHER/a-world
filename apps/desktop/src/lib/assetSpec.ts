@@ -11,6 +11,12 @@
 //   - Body parts (`BODY_FRAME`) use the body frame of the regular body: feet on y = 0,
 //     neck top at y = 2.07, +z forward. The body type scales them at runtime, as it does
 //     the primitive parts.
+//   - Arm rig (CHW-6): in the body-frame models that carry arm pieces (`skin-base`,
+//     `clothing-*`, `dresses-*`) the pieces of one arm sit in the group `arm-left` and the
+//     pieces of the other in `arm-right`. The groups stand for the character's own sides:
+//     the character faces +z, so its left arm is at +x and its right arm at -x. The origin
+//     of a group is the shoulder pivot (`ARM_PIVOT`), so the meshes inside are placed
+//     relative to it and the whole arm turns at the shoulder.
 //   - Materials named `main` take the part's colour (the option's own or the custom one),
 //     `main-shade` a darker variant of it, `skin` the skin tone and `skin-shade` its shaded
 //     variant. Any other material keeps its authored colour.
@@ -19,6 +25,15 @@
 export const REFERENCE_HEAD = { w: 1, h: 1, d: 0.9 } as const;
 
 export const VARIANT = { free: "free", underHat: "under-hat" } as const;
+
+/** The names of the arm groups: one per arm, in every model that carries arm pieces. */
+export const ARM_GROUP = { left: "arm-left", right: "arm-right" } as const;
+
+/** The shoulder pivot of each arm in the body frame: the origin of its arm group. */
+export const ARM_PIVOT = {
+  left: { x: 0.56, y: 1.85, z: 0 },
+  right: { x: -0.56, y: 1.85, z: 0 },
+} as const;
 
 /**
  * Body parts whose shape does not depend on the option: one model for the category. The
