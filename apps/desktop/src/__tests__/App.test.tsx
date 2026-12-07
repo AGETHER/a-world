@@ -16,7 +16,7 @@ describe("App", () => {
     invoke.mockResolvedValue({ name: "A-WORLD", version: "0.1.0" });
     render(<App />);
     await waitFor(() => expect(screen.getByTestId("status").textContent).toBe("A-WORLD 0.1.0"));
-    expect(invoke).toHaveBeenCalledWith("app_info");
+    expect(invoke.mock.calls[0]?.[0]).toBe("app_info");
   });
 
   it("says so when the backend is missing", async () => {

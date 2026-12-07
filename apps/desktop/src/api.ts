@@ -1,12 +1,7 @@
-import { invoke } from "@tauri-apps/api/core";
-
-/** Mirrors `AppInfo` in src-tauri/src/lib.rs. */
-export interface AppInfo {
-  name: string;
-  version: string;
-}
-
-/** Calls the Rust `app_info` command. */
-export function appInfo(): Promise<AppInfo> {
-  return invoke<AppInfo>("app_info");
-}
+// The UI talks to Rust only through the generated, typed commands (ROADMAP D16).
+export { commands } from "./bindings";
+export type {
+  AgentSummary_Serialize as AgentSummary,
+  AppInfo,
+  CommandError_Serialize as CommandError,
+} from "./bindings";
