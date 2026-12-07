@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A-World · Şehir atlası</title>
+<script type="importmap">
+{"imports":{"three":"https://cdnjs.cloudflare.com/ajax/libs/three.js/0.187.0/three.module.min.js"}}
+</script>
+<style>
+  :root {
+    color-scheme: light;
+    font: 15px/1.4 system-ui, sans-serif;
+    color: #253b35;
+    background: #e9eee6;
+    --line: #d8dfd5;
+    --paper: #f8f8f0;
+    --accent: #28594b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #2a6b61; outline-offset: 2px; }
+  button:disabled { cursor: default; }
+  header {
+    min-height: 56px; display: flex; align-items: center; justify-content: space-between;
+    gap: 12px; padding: 10px 22px; border-bottom: 1px solid var(--line); background: var(--paper);
+  }
+  .brand { display: flex; gap: 10px; align-items: center; }
+  .brand-mark {
+    display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
+    color: #fff; background: var(--accent); font-weight: 800;
+  }
+  .brand strong { font-size: 17px; }
+  .brand small { border-left: 1px solid var(--line); padding-left: 10px; }
+  .population { font-size: 12px; font-weight: 650; }
+  .population::before { content: "●"; margin-right: 7px; color: #bb6839; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 236px; min-height: calc(100dvh - 56px); }
+  #view {
+    position: relative; min-height: 540px; overflow: hidden; isolation: isolate;
+    background: #cedfe1;
+  }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; outline-offset: -4px; }
+  #view canvas { position: absolute; inset: 0; cursor: grab; }
+  #view canvas:active { cursor: grabbing; }
+  .overlay { position: absolute; inset: 0; pointer-events: none; }
+  .map-label {
+    position: absolute; top: 0; left: 0; padding: 4px 8px; white-space: nowrap;
+    background: #fdfaf0; border: 1px solid #ffffff; color: #243b33;
+    border-radius: 7px; box-shadow: 0 2px 5px #16362b2e; font-size: 11px; font-weight: 750;
+    pointer-events: auto;
+  }
+  .map-label[aria-pressed=true] { background: #28594b; color: #fff; }
+  .locked { color: #404e50; background: #e4e8e6; pointer-events: none; }
+  .locked svg { width: 10px; height: 10px; margin-right: 4px; vertical-align: -1px; }
+  .bubble {
+    position: absolute; top: 0; left: 0; padding: 5px 8px; white-space: nowrap;
+    border-radius: 8px; border: 1px solid #eadac7; background: #fff9ec;
+    color: #343531; box-shadow: 0 2px 6px #2e3c2d22; font-size: 11px;
+  }
+  .bubble::after {
+    content: ""; position: absolute; left: calc(50% - 4px); bottom: -4px;
+    width: 7px; height: 7px; background: inherit; transform: rotate(45deg);
+  }
+  .bubble small { display: block; font-size: 9px; color: #655c4e; }
+  .map-title { position: absolute; top: 22px; left: 24px; pointer-events: none; }
+  .map-title h1 { margin: 0; font: 700 clamp(27px, 4vw, 44px)/1.04 Georgia, serif; letter-spacing: -.045em; }
+  .map-title p { margin: 6px 0 0; font-size: 11px; font-weight: 700; letter-spacing: .09em; }
+  .camera-tools {
+    position: absolute; right: 14px; top: 17px; display: flex; gap: 4px;
+    background: var(--paper); border: 1px solid #fff; border-radius: 9px; padding: 4px;
+  }
+  .camera-tools button { min-width: 34px; min-height: 32px; border: 0; border-radius: 5px; background: transparent; }
+  .camera-tools button:hover { background: #e2ebe1; }
+  .metrics {
+    position: absolute; right: 14px; bottom: 14px; display: flex; flex-wrap: wrap;
+    gap: 0; padding: 8px 4px; margin: 0; border: 1px solid #fff; border-radius: 9px; background: var(--paper);
+  }
+  .metrics div { min-width: 64px; padding: 0 9px; border-right: 1px solid var(--line); }
+  .metrics div:last-child { border: 0; }
+  .metrics dt { font-size: 10px; color: #53645d; }
+  .metrics dd { margin: 2px 0 0; font: 700 13px ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+  .hint {
+    position: absolute; left: 14px; bottom: 14px; max-width: 230px; margin: 0;
+    padding: 6px 9px; background: var(--paper); border-radius: 6px; font-size: 11px;
+  }
+  aside { background: var(--paper); border-left: 1px solid var(--line); padding: 16px 13px; }
+  aside h2 { margin: 1px 4px 10px; font: 700 23px/1.15 Georgia, serif; }
+  .district { border-top: 1px solid var(--line); padding: 10px 0 7px; }
+  .district h3 {
+    display: flex; gap: 6px; align-items: center; margin: 0 4px 4px;
+    font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: #465c53;
+  }
+  .district h3 span { width: 9px; height: 9px; border-radius: 2px; }
+  .place {
+    display: flex; align-items: center; justify-content: space-between; width: 100%;
+    padding: 4px 7px; border: 1px solid transparent; border-radius: 5px; background: transparent; text-align: left;
+  }
+  .place::after { content: "↗"; color: #53645d; font-size: 11px; }
+  .place:hover, .place[aria-pressed=true] { border-color: #d8e6d9; background: #e7eee3; }
+  .regions { margin: 0; padding: 0 4px; list-style: none; font-size: 13px; color: #53645d; }
+  .regions li { padding: 2px 0; }
+  #unavailable {
+    position: absolute; top: 40%; left: 50%; width: min(300px, 90%);
+    transform: translateX(-50%); padding: 12px; background: var(--paper); border-radius: 8px;
+  }
+  @media (max-width: 760px) {
+    header { padding-inline: 12px; }
+    main { display: block; }
+    #view { height: max(480px, min(68dvh, 650px)); min-height: 0; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+    #places { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+    .map-title { left: 12px; }
+    .hint { bottom: 60px; }
+    .metrics { right: auto; left: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="brand-mark" aria-hidden="true">A</span><strong>A-World</strong><small>3B prototip</small></div>
+  <span id="population" class="population"></span>
+</header>
+<main>
+  <section id="view" aria-label="Etkileşimli şehir haritası">
+    <canvas id="city" tabindex="0" aria-label="3B harita" aria-describedby="controls"></canvas>
+    <div id="labels" class="overlay"></div>
+    <div id="bubbles" class="overlay"></div>
+    <div class="map-title"><h1>Şehir atlası</h1><p>400 × 400 M</p></div>
+    <div class="camera-tools" aria-label="Kamera ve animasyon">
+      <button id="overview" type="button" aria-label="Şehir geneline dön" title="Şehir geneline dön">⌂</button>
+      <button id="zoom-out" type="button" aria-label="Uzaklaş" title="Uzaklaş">−</button>
+      <button id="zoom-in" type="button" aria-label="Yaklaş" title="Yaklaş">+</button>
+      <button id="playback" type="button" aria-label="Hareketi duraklat" title="Hareketi duraklat">Ⅱ</button>
+    </div>
+    <p id="controls" class="hint">Sürükle veya ok tuşlarıyla döndür · Kaydırarak yakınlaş</p>
+    <dl class="metrics" aria-label="Çizim istatistikleri">
+      <div><dt>LOD</dt><dd id="lod">—</dd></div>
+      <div><dt>FPS</dt><dd id="fps">—</dd></div>
+      <div><dt>Çizim çağrısı</dt><dd id="calls">—</dd></div>
+      <div><dt>Üçgen</dt><dd id="triangles">—</dd></div>
+    </dl>
+    <p id="unavailable">Harita yükleniyor. Three.js ve WebGL 2 kullanılabilir olmalı.</p>
+  </section>
+  <aside>
+    <h2>Yerler</h2>
+    <nav id="places" aria-label="Şehirdeki yerler"></nav>
+    <div class="district">
+      <h3>Kilitli bölgeler</h3>
+      <ul class="regions"><li>Yayla Köyü</li><li>Fener Burnu</li></ul>
+    </div>
+  </aside>
+</main>
+<noscript>3B harita için JavaScript gerekli.</noscript>
+<script type="module">
+import * as THREE from 'three';
+
+const $ = id => document.getElementById(id);
+const canvas = $('city');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xdce9e6);
+scene.fog = new THREE.Fog(0xdce9e6, 440, 960);
+scene.add(new THREE.HemisphereLight(0xfffaf0, 0x899e96, 2.15));
+const sun = new THREE.DirectionalLight(0xffebcf, 1.65);
+sun.position.set(-120, 210, 90);
+scene.add(sun);
+const camera = new THREE.PerspectiveCamera(39, 1, 0.5, 1300);
+const format = new Intl.NumberFormat('tr');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const districts = [
+  { id: 'market-square', label: 'Meydan ve çarşı', color: 0xbc7653 },
+  { id: 'knowledge-craft', label: 'Bilgi ve zanaat', color: 0x697ea5 },
+  { id: 'village-gardens', label: 'Köy ve bahçeler', color: 0x739352 },
+  { id: 'residential', label: 'Konut mahallesi', color: 0xbd9960 },
+  { id: 'waterfront', label: 'Kıyı', color: 0x519890 },
+];
+const places = [
+  { id: 'Plaza', label: 'Meydan', district: 'market-square', x: -20, z: 20 },
+  { id: 'Grocery', label: 'Bakkal', district: 'market-square', x: 20, z: 20 },
+  { id: 'Market', label: 'Pazar', district: 'market-square', x: -20, z: 60 },
+  { id: 'Tea Garden', label: 'Çay Bahçesi', district: 'market-square', x: 20, z: 60 },
+  { id: 'Library', label: 'Kütüphane', district: 'knowledge-craft', x: -60, z: -60 },
+  { id: 'Workshop', label: 'Atölye', district: 'knowledge-craft', x: 20, z: -60 },
+  { id: 'Village Square', label: 'Köy Meydanı', district: 'village-gardens', x: -140, z: -100 },
+  { id: 'Orchard', label: 'Bostan', district: 'village-gardens', x: -140, z: -20 },
+  { id: 'Homes', label: 'Konutlar', district: 'residential', x: -100, z: 100 },
+  { id: 'Harbor', label: 'Liman', district: 'waterfront', x: 140, z: 20 },
+];
+const locked = [
+  { label: 'Yayla Köyü', x: -142, z: -230, height: 19 },
+  { label: 'Fener Burnu', x: 213, z: -146, height: 19 },
+];
+
+let seed = 42487;
+function random() {
+  seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+const pick = items => items[Math.floor(random() * items.length)];
+const color = value => new THREE.Color(value);
+const box = new THREE.BoxGeometry();
+const roof = new THREE.CylinderGeometry(0, 0.71, 1, 4, 1).rotateY(Math.PI / 4);
+const crown = new THREE.IcosahedronGeometry(0.5, 0);
+const sphere = new THREE.SphereGeometry(0.5, 8, 6);
+const cylinder = new THREE.CylinderGeometry(0.5, 0.5, 1, 12);
+const plane = new THREE.PlaneGeometry();
+const lamp = new THREE.MeshLambertMaterial();
+const vertexLamp = new THREE.MeshLambertMaterial({ vertexColors: true });
+const dummy = new THREE.Object3D();
+const tint = new THREE.Color();
+
+function piece(geometry, x, y, z, w, h, d, shade, yaw = 0) {
+  return { geometry, x, y, z, w, h, d, shade, yaw };
+}
+const cube = (...args) => piece(box, ...args);
+
+function pose(part) {
+  dummy.position.set(part.x, part.y, part.z);
+  dummy.rotation.set(0, part.yaw, 0);
+  dummy.scale.set(part.w, part.h, part.d);
+  dummy.updateMatrix();
+  return dummy.matrix;
+}
+
+function combine(parts) {
+  const position = [], normal = [], colors = [];
+  const p = new THREE.Vector3(), n = new THREE.Vector3(), normalMatrix = new THREE.Matrix3();
+  for (const part of parts) {
+    const matrix = pose(part);
+    normalMatrix.getNormalMatrix(matrix);
+    const { geometry, shade } = part;
+    const { position: source, normal: surface } = geometry.attributes;
+    const index = geometry.index;
+    const count = index ? index.count : source.count;
+    tint.set(shade);
+    for (let i = 0; i < count; i++) {
+      const v = index ? index.getX(i) : i;
+      p.fromBufferAttribute(source, v).applyMatrix4(matrix);
+      n.fromBufferAttribute(surface, v).applyNormalMatrix(normalMatrix);
+      position.push(p.x, p.y, p.z);
+      normal.push(n.x, n.y, n.z);
+      colors.push(tint.r, tint.g, tint.b);
+    }
+  }
+  const result = new THREE.BufferGeometry();
+  result.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  result.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  result.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  result.computeBoundingSphere();
+  return result;
+}
+
+function instances(geometry, items, material = lamp) {
+  if (!items.length) return null;
+  const mesh = new THREE.InstancedMesh(geometry, material, items.length);
+  items.forEach((part, i) => {
+    mesh.setMatrixAt(i, pose(part));
+    mesh.setColorAt(i, tint.set(part.shade));
+  });
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+function meshOf(parts) {
+  return new THREE.Mesh(combine(parts), vertexLamp);
+}
+
+const terrain = [
+  cube(0, -4.4, 0, 1300, 5, 1300, 0x6fa7b6),
+  cube(-20, -2, 0, 360, 4, 400, 0xb6ad92),
+  cube(156, 0.12, 0, 6, 0.25, 400, 0xc6bc9f),
+];
+for (let i = 0; i <= 10; i++) {
+  const at = -200 + 40 * i;
+  terrain.push(cube(-20, 0.018, at, 360, 0.035, 7, 0xb8aa94));
+  if (i < 10) terrain.push(cube(at, 0.036, 0, 7, 0.035, 400, 0xb8aa94));
+}
+for (let i = 0; i < 130; i++) {
+  const x = 161 + random() * 265;
+  const z = -265 + random() * 535;
+  terrain.push(cube(x, -1.84, z, 2 + random() * 10, 0.025, 0.14, pick([0x8bb8be, 0x9fc2c5, 0x79a8b8])));
+}
+scene.add(meshOf(terrain));
+
+// Each sealed region uses its own muted materials and a shallow fog cap.
+for (const region of locked) {
+  const { x, z } = region;
+  const cape = region === locked[1];
+  const terrain = piece(cylinder, x, -2, z, cape ? 70 : 104, 7, cape ? 82 : 64, 0x9ca8a1);
+  const silhouette = [terrain];
+  for (let i = 0; i < 16; i++) {
+    const angle = i / 16 * Math.PI * 2;
+    const radius = 0.4 + random() * 0.6;
+    const h = 2.5 + random() * 6;
+    silhouette.push(cube(x + Math.cos(angle) * 30 * radius, 1.5 + h / 2,
+      z + Math.sin(angle) * 25 * radius, 6, h, 6, 0xb2b8b2));
+  }
+  if (cape) {
+    silhouette.push(piece(cylinder, x, 7, z, 7, 12, 7, 0xc8cac1));
+    silhouette.push(piece(roof, x, 14, z, 8, 3, 8, 0x7d8786));
+  }
+  scene.add(meshOf(silhouette));
+  const fogCap = new THREE.Mesh(new THREE.CircleGeometry(1, 36),
+    new THREE.MeshBasicMaterial({ color: 0xe4ece9, transparent: true, opacity: 0.43, depthWrite: false }));
+  fogCap.rotation.x = -Math.PI / 2;
+  fogCap.scale.set(cape ? 33 : 49, cape ? 38 : 30, 1);
+  fogCap.position.set(x, 17, z);
+  scene.add(fogCap);
+}
+
+const chunks = new Map();
+const proxies = new Map(districts.map(district => [district.id, []]));
+const lotColors = [0xf0dbc1, 0xe8c6a2, 0xe3d5b2, 0xebc8aa, 0xc5cbc0, 0xe7dfcc, 0xd5b7a2];
+const roofColors = [0xbb7254, 0xa9624d, 0xad8065, 0x806d66, 0x7e7872];
+const districtById = new Map(districts.map(district => [district.id, district]));
+let fillerCount = 0;
+
+function nearestDistrict(x, z) {
+  if (x >= 100) return districtById.get('waterfront');
+  let closest = places[0], distance = Infinity;
+  for (const place of places) {
+    const squared = (place.x - x) ** 2 + (place.z - z) ** 2;
+    if (squared < distance) {
+      closest = place;
+      distance = squared;
+    }
+  }
+  return districtById.get(closest.district);
+}
+
+function chunkAt(column, row) {
+  const cellX = Math.floor(column / 2), cellZ = Math.floor(row / 2);
+  const key = cellX + ':' + cellZ;
+  if (!chunks.has(key)) {
+    const x = -200 + cellX * 80, z = -200 + cellZ * 80;
+    chunks.set(key, {
+      bounds: new THREE.Box3(new THREE.Vector3(x - 2, -2, z - 2),
+        new THREE.Vector3(x + 82, 32, z + 82)),
+      base: [], shells: [], roofs: [], trees: [], landmarks: [],
+    });
+  }
+  return chunks.get(key);
+}
+
+function tree(chunk, x, z, size) {
+  chunk.trees.push({ x, z, size, shade: pick([0x71945e, 0x85a061, 0x5f885e, 0x9ea65e]) });
+}
+
+for (let row = 0; row < 10; row++) {
+  for (let column = 0; column < 9; column++) {
+    const x = -180 + column * 40, z = -180 + row * 40;
+    const place = places.find(place => place.x === x && place.z === z);
+    const district = place ? districtById.get(place.district) : nearestDistrict(x, z);
+    const chunk = chunkAt(column, row);
+    const garden = place && ['Tea Garden', 'Orchard', 'Village Square'].includes(place.id);
+    const pavement = garden ? 0xa1ad74 : color(district.color).lerp(color(0xe9dec3), 0.68);
+    const plinth = cube(x, 0.12, z, 32.8, 0.24, 32.8, pavement);
+    chunk.base.push(plinth);
+    const proxy = proxies.get(district.id);
+    proxy.push(plinth);
+    if (place) {
+      chunk.landmarks.push(place);
+      addLandmarkProxy(proxy, place, district);
+      continue;
+    }
+    const low = district.id === 'village-gardens';
+    const coast = district.id === 'waterfront';
+    for (let i = 0; i < 12; i++) {
+      const bx = x - 11.5 + 7.65 * (i % 4) + (random() - 0.5) * 1.3;
+      const bz = z - 10 + 10 * Math.floor(i / 4) + (random() - 0.5) * 1.4;
+      const w = 4.9 + random() * 1.65, d = 6.0 + random() * 1.65;
+      const h = 3.2 + random() * (low ? 3.5 : coast ? 7 : 10.5);
+      const roofHeight = 1.1 + random() * 0.9;
+      chunk.shells.push(cube(bx, h / 2 + 0.24, bz, w, h, d, pick(lotColors)));
+      chunk.roofs.push(piece(roof, bx, h + roofHeight / 2 + 0.24, bz, w + 0.45, roofHeight, d + 0.45, pick(roofColors)));
+      fillerCount++;
+    }
+    for (const side of [-1, 1]) tree(chunk, x + side * 14.4, z + 13.7, 2.8 + random() * 1.5);
+    for (const side of [-1, 1]) {
+      const height = (low ? 3.5 : coast ? 5.2 : 6.5) + random() * 3;
+      const wall = color(district.color).lerp(color(0xf7e6c7), 0.47 + random() * 0.36);
+      proxy.push(cube(x + side * 7.6, height / 2, z, 12.4, height, 22, wall));
+      proxy.push(cube(x + side * 7.6, height + 0.30, z, 12.9, 0.6, 22.5, color(district.color).lerp(color(0x9a735b), 0.52)));
+    }
+  }
+}
+
+function addLandmarkProxy(parts, place, district) {
+  const { x, z } = place;
+  const open = ['Plaza', 'Market', 'Tea Garden', 'Orchard', 'Village Square'].includes(place.id);
+  const h = open ? 2.6 : 9;
+  const w = place.id === 'Harbor' ? 16 : 19;
+  parts.push(cube(x, h / 2, z - 3, w, h, 12, color(district.color).lerp(color(0xf6dbc4), 0.44)));
+  if (open) parts.push(cube(x, 0.29, z + 7, 20, 0.16, 9, 0xe5cfab));
+  else parts.push(cube(x, h + 0.4, z - 3, w + 1, 0.8, 13, district.color));
+}
+
+const farDistricts = districts.map(district => {
+  const mesh = meshOf(proxies.get(district.id));
+  mesh.name = district.id;
+  scene.add(mesh);
+  return mesh;
+});
+
+// Harbor structures outside the buildable shoreline stay legible from every angle.
+const waterfront = [
+  cube(168, -0.17, 12, 23, 0.45, 4.2, 0xb49671),
+  cube(170, -0.17, 30, 27, 0.45, 4.2, 0xb49671),
+  cube(179, -0.07, 21, 3.2, 0.45, 22, 0xb49671),
+];
+for (let i = 0; i < 6; i++) {
+  const x = 175 + (i % 3) * 7, z = 17 + Math.floor(i / 3) * 20;
+  waterfront.push(cube(x, -1.22, z, 3.5, 0.95, 6.8, pick([0xe4f1e3, 0xd88663, 0x467d95])));
+  waterfront.push(cube(x, -0.55, z, 2.4, 0.45, 3.3, 0xffedd0));
+}
+scene.add(meshOf(waterfront));
+
+const wallTrim = 0xf5e5c8, glass = 0x57777b, wood = 0x806251;
+function house(parts, x, z, w, h, d, wall, top, detailed) {
+  const ground = 0.24, front = z + d / 2;
+  parts.push(cube(x, ground + h / 2, z, w, h, d, wall));
+  parts.push(piece(roof, x, ground + h + 1.25, z, w + 1.0, 2.5, d + 1.0, top));
+  if (!detailed) return;
+  parts.push(cube(x, ground + h, z, w + 0.55, 0.27, d + 0.55, wallTrim));
+  parts.push(cube(x, ground + 1.05, front + 0.07, 1.45, 2.1, 0.2, wood));
+  for (let row = 0; row < Math.max(1, Math.floor(h / 3)); row++) {
+    const y = ground + 1.95 + row * 2.55;
+    const columns = w > 13 ? [-0.34, -0.19, 0.19, 0.34] : [-0.29, 0.29];
+    for (const column of columns) {
+      const wx = x + column * w;
+      parts.push(cube(wx, y, front + 0.04, 1.52, 1.68, 0.2, wallTrim));
+      parts.push(cube(wx, y, front + 0.17, 1.18, 1.3, 0.1, glass));
+      parts.push(cube(wx, y - 0.76, front + 0.19, 1.62, 0.14, 0.42, wallTrim));
+    }
+    for (const side of [-1, 1]) {
+      parts.push(cube(x + side * (w / 2 + 0.08), y, z + d * 0.22, 0.22, 1.58, 1.65, wallTrim));
+      parts.push(cube(x + side * (w / 2 + 0.22), y, z + d * 0.22, 0.08, 1.18, 1.21, glass));
+    }
+  }
+  parts.push(cube(x - w * 0.19, ground + h + 1.75, z - d * 0.24, 1.05, 2.15, 1.05, top));
+}
+
+function canopy(parts, x, z, shade, detailed) {
+  parts.push(cube(x, 2.95, z, 5.4, 0.27, 4.15, shade));
+  parts.push(cube(x, 1.1, z + 0.7, 4.4, 0.37, 2.0, wood));
+  for (const side of [-1, 1]) parts.push(cube(x + side * 2.25, 1.51, z, 0.22, 2.5, 0.22, wood));
+  if (!detailed) return;
+  for (const side of [-1, 0, 1]) {
+    parts.push(cube(x + side * 1.7, 3.1, z, 0.58, 0.08, 4.1, wallTrim));
+    parts.push(cube(x + side * 1.25, 1.44, z + 0.5, 0.85, 0.34, 0.75, side ? 0xcc7847 : 0x829252));
+  }
+}
+
+function bench(parts, x, z, yaw = 0) {
+  parts.push(cube(x, 0.93, z, 2.35, 0.18, 0.72, wood, yaw));
+  parts.push(cube(x, 0.55, z, 1.7, 0.66, 0.4, 0xa5937b, yaw));
+}
+
+function pavilion(parts, x, z, detailed, shade) {
+  parts.push(piece(cylinder, x, 0.38, z, 7, 0.25, 7, wallTrim));
+  parts.push(piece(roof, x, 3.35, z, 6.4, 1.95, 6.4, shade));
+  for (const dx of [-2.35, 2.35]) {
+    for (const dz of [-2.35, 2.35]) parts.push(cube(x + dx, 1.42, z + dz, 0.3, 2.4, 0.3, wood));
+  }
+  if (detailed) bench(parts, x, z);
+}
+
+function landmark(place, detailed) {
+  const { id, x, z } = place;
+  const parts = [];
+  switch (id) {
+    case 'Plaza':
+      parts.push(cube(x, 0.28, z, 26, 0.12, 22, 0xf0dfbd));
+      parts.push(piece(cylinder, x, 0.74, z - 1, 8.3, 0.8, 8.3, 0x9eaaa1));
+      parts.push(piece(cylinder, x, 1.17, z - 1, 7.3, 0.12, 7.3, 0x5c9faf));
+      parts.push(piece(cylinder, x, 1.85, z - 1, 1.13, 1.62, 1.13, wallTrim));
+      if (detailed) {
+        parts.push(piece(cylinder, x, 2.55, z - 1, 2.6, 0.26, 2.6, 0xc8bb9e));
+        for (const side of [-1, 1]) {
+          for (const offset of [-7, 7]) bench(parts, x + side * 10, z + offset, Math.PI / 2);
+          parts.push(cube(x + side * 10, 0.48, z - 1, 2.7, 0.4, 5.1, 0x9baf71));
+        }
+      }
+      break;
+    case 'Grocery':
+      house(parts, x, z - 2, 15, 7.2, 11, 0xeab17f, 0x9e6752, detailed);
+      parts.push(cube(x, 2.75, z + 4.15, 7.4, 0.36, 3.1, 0x7a9e78));
+      if (detailed) {
+        for (const side of [-2, -1, 0, 1, 2]) parts.push(cube(x + side * 1.4, 2.94, z + 4.15, 0.52, 0.09, 3.1, wallTrim));
+        parts.push(cube(x + 4.1, 0.67, z + 5, 1.2, 0.82, 1.25, 0xb68a5e));
+      }
+      break;
+    case 'Market':
+      for (let i = 0; i < 6; i++) {
+        canopy(parts, x - 8 + (i % 3) * 8, z + (i < 3 ? -5 : 4),
+          [0xc36e55, 0xc59457, 0x6e9089][i % 3], detailed);
+      }
+      break;
+    case 'Tea Garden':
+      pavilion(parts, x - 3, z - 5, detailed, 0xa26a57);
+      if (detailed) {
+        for (const dx of [-8, 2, 8]) {
+          const dz = dx === 8 ? -3 : 6;
+          parts.push(piece(cylinder, x + dx, 1.15, z + dz, 1.9, 0.25, 1.9, wallTrim));
+          parts.push(piece(cylinder, x + dx, 0.65, z + dz, 0.4, 1, 0.4, wood));
+          bench(parts, x + dx, z + dz + 1.55);
+        }
+      }
+      break;
+    case 'Library':
+      house(parts, x, z - 3, 22, 11, 15, 0xe6cca3, 0x768390, detailed);
+      parts.push(cube(x, 0.5, z + 5.9, 12, 0.56, 5.6, 0xbaa68c));
+      parts.push(cube(x, 5.5, z + 5.8, 12, 0.75, 4, wallTrim));
+      for (const dx of [-5, -2.6, 2.6, 5]) {
+        parts.push(piece(cylinder, x + dx, 2.85, z + 7.1, 0.78, 4.8, 0.78, wallTrim));
+      }
+      break;
+    case 'Workshop':
+      house(parts, x - 1, z - 1, 19, 7.5, 13, 0xc98c6f, 0x827472, detailed);
+      parts.push(cube(x + 7, 5.7, z - 6, 2.4, 11, 2.4, 0xa16c57));
+      if (detailed) {
+        for (const dx of [-4, 3, 6]) parts.push(cube(x + dx, 0.76, z + 7, 1.6, 1.04, 1.25, 0xb59672));
+      }
+      break;
+    case 'Village Square':
+      pavilion(parts, x + 4, z + 1, detailed, 0xaf8159);
+      house(parts, x - 7, z - 5, 7.5, 5, 8, 0xe5c68e, 0xa7654c, detailed);
+      if (detailed) bench(parts, x - 5, z + 5);
+      break;
+    case 'Orchard':
+      for (let i = 0; i < 5; i++) {
+        parts.push(cube(x - 10 + i * 5, 0.36, z - 1, 3.9, 0.28, 23, 0x9a795a));
+        if (!detailed) continue;
+        for (let j = 0; j < 9; j++) {
+          parts.push(piece(crown, x - 10 + i * 5, 0.8, z - 10 + j * 2.45, 2.1, 0.85, 1.9,
+            (i + j) % 2 ? 0x8aa365 : 0x6b8954));
+        }
+      }
+      break;
+    case 'Homes':
+      for (let i = 0; i < 4; i++) {
+        house(parts, x + (i % 2 ? 6.5 : -6.5), z + (i > 1 ? 5 : -7), 10, 5.3 + i * 1.3, 8.2,
+          [0xf1d09a, 0xc7d3bd, 0xe2a58e, 0xf1dec0][i], 0xaf785c, detailed);
+      }
+      break;
+    case 'Harbor':
+      house(parts, x - 1, z - 3, 20, 7.2, 12, 0x80a6a0, 0x687f84, detailed);
+      parts.push(cube(x + 11, 0.32, z + 2, 10, 0.63, 9, 0xc1ab83));
+      if (detailed) {
+        for (let i = 0; i < 5; i++) parts.push(cube(x + 5 + i * 2.1, 0.93, z + 7, 1.5, 1.32, 1.55, pick(lotColors)));
+      }
+      break;
+  }
+  return combine(parts);
+}
+
+function landmarkBatch(geometries) {
+  const vertices = geometries.reduce((total, geometry) => total + geometry.attributes.position.count, 0);
+  const batch = new THREE.BatchedMesh(geometries.length, vertices, 0, vertexLamp);
+  for (const geometry of geometries) {
+    batch.addInstance(batch.addGeometry(geometry));
+    geometry.dispose();
+  }
+  batch.computeBoundingSphere();
+  return batch;
+}
+
+function iconTexture(paint, size = 64) {
+  const sheet = document.createElement('canvas');
+  sheet.width = sheet.height = size;
+  paint(sheet.getContext('2d'));
+  const texture = new THREE.CanvasTexture(sheet);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+function disk(ctx, x, y, r, fill) {
+  ctx.fillStyle = fill;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+}
+const treeTexture = iconTexture(ctx => {
+  ctx.fillStyle = '#b69b7a';
+  ctx.fillRect(29, 36, 6, 26);
+  disk(ctx, 22, 32, 15, '#c5d5ac');
+  disk(ctx, 38, 34, 17, '#b5ca9d');
+  disk(ctx, 32, 21, 18, '#e3edd1');
+  disk(ctx, 28, 17, 11, '#f5f6e8');
+});
+const treeMaterial = new THREE.MeshBasicMaterial({
+  map: treeTexture, alphaTest: 0.45, side: THREE.DoubleSide,
+});
+
+for (const chunk of chunks.values()) {
+  for (const place of chunk.landmarks) {
+    for (const side of [-1, 1]) {
+      tree(chunk, place.x + side * 13, place.z - 12, 4.8);
+      tree(chunk, place.x + side * 13, place.z + 10, 4.2);
+    }
+  }
+  chunk.common = new THREE.Group();
+  chunk.mid = new THREE.Group();
+  chunk.near = new THREE.Group();
+  chunk.common.add(meshOf(chunk.base), instances(box, chunk.shells), instances(roof, chunk.roofs));
+  for (const place of chunk.landmarks) chunk.mid.add(new THREE.Mesh(landmark(place, false), vertexLamp));
+  if (chunk.landmarks.length) chunk.near.add(landmarkBatch(chunk.landmarks.map(place => landmark(place, true))));
+  const boards = chunk.trees.map(({ x, z, size, shade }) => piece(plane, x, size / 2 + 0.1, z, size, size, 1, shade));
+  chunk.boards = instances(plane, boards, treeMaterial);
+  chunk.boardParts = boards;
+  chunk.mid.add(chunk.boards);
+  const trunks = [], leaves = [];
+  for (const { x, z, size, shade } of chunk.trees) {
+    trunks.push(cube(x, size * 0.22, z, 0.32, size * 0.44, 0.32, wood));
+    leaves.push(piece(crown, x, size * 0.67, z, size * 0.82, size * 0.77, size * 0.82, shade));
+  }
+  chunk.near.add(instances(box, trunks), instances(crown, leaves));
+  scene.add(chunk.common, chunk.mid, chunk.near);
+}
+
+// One route state feeds all three agent representations. Roads and paths share the block grid.
+function streetRoute(from, to, lane, alongX) {
+  const start = { x: from.x + lane, z: from.z + 16 };
+  const end = { x: to.x + lane, z: to.z + 16 };
+  const a = { x: Math.min(from.x + 20, 120) + lane, z: from.z + 20 + lane };
+  const b = { x: Math.min(to.x + 20, 120) + lane, z: to.z + 20 + lane };
+  const corner = alongX ? { x: b.x, z: a.z } : { x: a.x, z: b.z };
+  const points = [
+    start, { x: start.x, z: a.z }, a, corner, b, { x: end.x, z: b.z }, end,
+  ];
+  const segments = [];
+  let length = 0;
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i - 1], q = points[i];
+    const distance = Math.hypot(q.x - p.x, q.z - p.z);
+    if (distance === 0) continue;
+    segments.push({ p, q, start: length, distance, yaw: Math.atan2(q.x - p.x, q.z - p.z) });
+    length += distance;
+  }
+  return { segments, length };
+}
+
+const agentColors = [0xe7a132, 0xbb593f, 0x3e669b, 0x4c8967, 0xaf6186, 0x8167a6, 0x168a93];
+const agents = Array.from({ length: 100 }, (_, i) => {
+  const from = i % places.length, to = (from + 1 + i % 9) % places.length;
+  const lane = (i % 5 - 2) * 0.54;
+  const route = streetRoute(places[from], places[to], lane, i % 2 === 0);
+  const distance = i < 20 ? 6 + random() * 10 : random() * route.length;
+  return { route, distance, to, lane, speed: 2.2 + random() * 1.35, shade: agentColors[i % agentColors.length] };
+});
+$('population').textContent = agents.length + ' simüle karakter';
+
+const dotTexture = iconTexture(ctx => {
+  disk(ctx, 32, 32, 31, '#435848');
+  disk(ctx, 32, 32, 22, '#ffe788');
+});
+const dotGeometry = new THREE.BufferGeometry();
+const dotPositions = new THREE.BufferAttribute(new Float32Array(agents.length * 3), 3);
+dotPositions.setUsage(THREE.DynamicDrawUsage);
+dotGeometry.setAttribute('position', dotPositions);
+const dots = new THREE.Points(dotGeometry, new THREE.PointsMaterial({
+  map: dotTexture, alphaTest: 0.45, size: 5, sizeAttenuation: false,
+}));
+dots.frustumCulled = false;
+scene.add(dots);
+
+const personTexture = iconTexture(ctx => {
+  ctx.fillStyle = '#544b49';
+  ctx.fillRect(23, 42, 7, 16);
+  ctx.fillRect(34, 42, 7, 16);
+  disk(ctx, 32, 36, 14, '#ffecc8');
+  disk(ctx, 32, 16, 9, '#fbdeb9');
+});
+const peopleBoards = new THREE.InstancedMesh(plane, new THREE.MeshBasicMaterial({
+  map: personTexture, alphaTest: 0.45,
+}), agents.length);
+
+const bodyGeometry = combine([
+  cube(0, 1.13, 0, 0.76, 0.83, 0.5, 0xffffff),
+  cube(-0.22, 0.36, 0, 0.25, 0.72, 0.29, 0x7c7a87),
+  cube(0.22, 0.36, 0, 0.25, 0.72, 0.29, 0x7c7a87),
+  cube(-0.47, 1.07, 0.03, 0.18, 0.59, 0.22, 0xe5c4af),
+  cube(0.47, 1.07, 0.03, 0.18, 0.59, 0.22, 0xe5c4af),
+]);
+const peopleBodies = new THREE.InstancedMesh(bodyGeometry, vertexLamp, agents.length);
+const peopleHeads = new THREE.InstancedMesh(sphere, lamp, agents.length);
+const shadowGeometry = new THREE.CircleGeometry(0.64, 10).rotateX(-Math.PI / 2);
+const contactShadows = new THREE.InstancedMesh(shadowGeometry,
+  new THREE.MeshBasicMaterial({ color: 0x6a5940, opacity: 0.24, transparent: true, depthWrite: false }), agents.length);
+for (const mesh of [peopleBoards, peopleBodies, peopleHeads, contactShadows]) {
+  mesh.frustumCulled = false; // Dynamic near instances are compacted against the camera frustum each frame.
+  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  scene.add(mesh);
+}
+
+function advanceAgent(agent, seconds) {
+  agent.distance += seconds * agent.speed;
+  if (agent.distance >= agent.route.length) {
+    agent.distance -= agent.route.length;
+    const from = agent.to;
+    agent.to = (from + 1 + Math.floor(random() * (places.length - 1))) % places.length;
+    agent.route = streetRoute(places[from], places[agent.to], agent.lane, random() < 0.5);
+  }
+  const segment = agent.route.segments.find(part => agent.distance < part.start + part.distance);
+  const t = (agent.distance - segment.start) / segment.distance;
+  agent.x = THREE.MathUtils.lerp(segment.p.x, segment.q.x, t);
+  agent.z = THREE.MathUtils.lerp(segment.p.z, segment.q.z, t);
+  agent.yaw = segment.yaw;
+}
+
+function addButton(parent, className, label) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = className;
+  button.textContent = label;
+  if (className === 'map-label') button.hidden = true;
+  parent.append(button);
+  return button;
+}
+
+for (const district of districts) {
+  const section = document.createElement('section');
+  section.className = 'district';
+  section.dataset.district = district.id;
+  const title = document.createElement('h3');
+  const swatch = document.createElement('span');
+  swatch.style.backgroundColor = '#' + district.color.toString(16).padStart(6, '0');
+  title.append(swatch, district.label);
+  section.append(title);
+  $('places').append(section);
+  for (const place of places.filter(place => place.district === district.id)) {
+    place.button = addButton(section, 'place', place.label);
+    place.button.dataset.place = place.id;
+    place.mapButton = addButton($('labels'), 'map-label', place.label);
+    place.anchor = new THREE.Vector3(place.x, 1, place.z + 14.5);
+    for (const button of [place.button, place.mapButton]) {
+      button.setAttribute('aria-pressed', 'false');
+      button.addEventListener('click', () => focusPlace(place));
+    }
+  }
+}
+for (const region of locked) {
+  region.anchor = new THREE.Vector3(region.x, region.height, region.z);
+  const label = document.createElement('span');
+  label.className = 'map-label locked';
+  label.hidden = true;
+  const ns = 'http://www.w3.org/2000/svg';
+  const icon = document.createElementNS(ns, 'svg');
+  icon.setAttribute('viewBox', '0 0 12 12');
+  icon.setAttribute('aria-hidden', 'true');
+  const shape = document.createElementNS(ns, 'path');
+  shape.setAttribute('fill', 'currentColor');
+  shape.setAttribute('d', 'M3 5V4a3 3 0 0 1 6 0v1h1v6H2V5zm1.4 0h3.2V4a1.6 1.6 0 1 0-3.2 0z');
+  icon.append(shape);
+  const caption = document.createElement('span');
+  caption.textContent = region.label;
+  label.append(icon, caption);
+  label.setAttribute('aria-label', region.label + ' · Kilitli bölge');
+  $('labels').append(label);
+  region.mapButton = label;
+}
+const speech = ['Meydanda görüşelim.', 'Pazara uğrayacağım.', 'Kütüphaneye gidiyorum.', 'Çay bahçesinde buluşalım.'];
+const bubbles = speech.map(message => {
+  const element = document.createElement('div');
+  element.className = 'bubble';
+  element.hidden = true;
+  const words = document.createElement('span');
+  words.textContent = message;
+  const badge = document.createElement('small');
+  badge.textContent = 'simüle karakter';
+  element.append(words, badge);
+  $('bubbles').append(element);
+  return element;
+});
+
+const overview = { x: -6, z: -35, radius: 595, yaw: 0.52, elevation: 0.94 };
+const orbit = { ...overview };
+let target = { ...overview }, selected = null, drag = null;
+let band = 'far', playing = !reducedMotion.matches, lastFrame = null, frame = 0, time = 0;
+let fpsStart = null, fpsFrames = 0, width = 0, height = 0, pixelRatio = 0, treeYaw = Infinity;
+const bandLabels = { far: 'Uzak', mid: 'Orta', near: 'Yakın' };
+const frustum = new THREE.Frustum();
+const projection = new THREE.Matrix4();
+const projected = new THREE.Vector3(), agentPoint = new THREE.Vector3();
+
+function nextBand(current, radius) {
+  if (radius <= 132 || (current === 'near' && radius < 158)) return 'near';
+  if (radius >= 355 || (current === 'far' && radius > 310)) return 'far';
+  return 'mid';
+}
+
+function updateCamera() {
+  const horizontal = orbit.radius * Math.cos(orbit.elevation);
+  camera.position.set(orbit.x + horizontal * Math.sin(orbit.yaw),
+    orbit.radius * Math.sin(orbit.elevation), orbit.z + horizontal * Math.cos(orbit.yaw));
+  camera.lookAt(orbit.x, 0, orbit.z);
+  camera.updateMatrixWorld();
+  frustum.setFromProjectionMatrix(projection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+}
+
+function updateChunks() {
+  const refreshTrees = band === 'mid' && Math.abs(treeYaw - orbit.yaw) > 0.025;
+  if (refreshTrees) treeYaw = orbit.yaw;
+  for (const proxy of farDistricts) proxy.visible = band === 'far';
+  for (const chunk of chunks.values()) {
+    const visible = band !== 'far' && frustum.intersectsBox(chunk.bounds);
+    chunk.common.visible = visible;
+    chunk.mid.visible = visible && band === 'mid';
+    chunk.near.visible = visible && band === 'near';
+    if (refreshTrees) {
+      chunk.boardParts.forEach((part, i) => {
+        part.yaw = treeYaw;
+        chunk.boards.setMatrixAt(i, pose(part));
+      });
+      chunk.boards.instanceMatrix.needsUpdate = true;
+    }
+  }
+}
+
+function project(anchor) {
+  projected.copy(anchor).project(camera);
+  if (projected.z < -1 || projected.z > 1) return null;
+  const x = (projected.x + 1) * width / 2, y = (1 - projected.y) * height / 2;
+  if (x < 45 || x > width - 45 || y < 65 || y > height - 55) return null;
+  return { x, y };
+}
+
+function positionOverlay(element, point) {
+  element.hidden = !point;
+  if (point) element.style.transform = 'translate(' + Math.round(point.x) + 'px,' + Math.round(point.y) + 'px) translate(-50%,-100%)';
+}
+
+function updateLabels() {
+  const visible = [];
+  const byPriority = selected ? [selected, ...places.filter(place => place !== selected)] : places;
+  for (const item of [...locked, ...byPriority]) {
+    const point = project(item.anchor);
+    const blocked = point && visible.some(other => Math.abs(other.x - point.x) < 97 && Math.abs(other.y - point.y) < 24);
+    positionOverlay(item.mapButton, blocked ? null : point);
+    if (point && !blocked) visible.push(point);
+  }
+}
+
+function updatePeople(seconds) {
+  const near = band === 'near';
+  dots.visible = band === 'far';
+  peopleBoards.visible = band === 'mid';
+  peopleBodies.visible = peopleHeads.visible = contactShadows.visible = near;
+  const speakers = [];
+  let count = 0;
+  agents.forEach((agent, index) => {
+    advanceAgent(agent, seconds);
+    const { x, z, yaw, shade } = agent;
+    if (band === 'far') {
+      dotPositions.setXYZ(index, x, 3.2, z);
+      return;
+    }
+    if (!near) {
+      dummy.position.set(x, 1.73, z);
+      dummy.quaternion.copy(camera.quaternion);
+      dummy.scale.set(2.8, 3.4, 1);
+      dummy.updateMatrix();
+      peopleBoards.setMatrixAt(index, dummy.matrix);
+      peopleBoards.setColorAt(index, tint.set(shade).lerp(tintWhite, 0.38));
+      return;
+    }
+    agentPoint.set(x, 1.2, z);
+    if (!frustum.containsPoint(agentPoint)) return;
+    const bob = 0.06 * Math.abs(Math.sin(index + time * (4 + agent.speed)));
+    peopleBodies.setMatrixAt(count, pose(cube(x, 0.24 + bob, z, 1, 1, 1, shade, yaw)));
+    peopleBodies.setColorAt(count, tint.set(shade));
+    peopleHeads.setMatrixAt(count, pose(piece(sphere, x, 2.02 + bob, z, 0.58, 0.67, 0.59, shade)));
+    peopleHeads.setColorAt(count, tint.set(skinTones[index % skinTones.length]));
+    contactShadows.setMatrixAt(count, pose(piece(shadowGeometry, x, 0.265, z, 1, 1, 0.75, shade, yaw)));
+    count++;
+    const distance = agentPoint.distanceToSquared(camera.position);
+    if (distance < 106 ** 2) {
+      agentPoint.y = 3.2;
+      const point = project(agentPoint);
+      if (point) speakers.push({ point, distance });
+    }
+  });
+  if (near) {
+    for (const mesh of [peopleBodies, peopleHeads, contactShadows]) {
+      mesh.count = count;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    if (peopleBodies.instanceColor) peopleBodies.instanceColor.needsUpdate = true;
+    if (peopleHeads.instanceColor) peopleHeads.instanceColor.needsUpdate = true;
+  } else if (band === 'mid') {
+    peopleBoards.instanceMatrix.needsUpdate = true;
+    peopleBoards.instanceColor.needsUpdate = true;
+  } else {
+    dotPositions.needsUpdate = true;
+  }
+  speakers.sort((a, b) => a.distance - b.distance);
+  const bubblePoints = [];
+  for (const { point } of speakers) {
+    if (bubblePoints.length === 2) break;
+    if (bubblePoints.every(other => Math.abs(other.x - point.x) > 148 || Math.abs(other.y - point.y) > 86)) {
+      bubblePoints.push(point);
+    }
+  }
+  const first = Math.floor(time / 5) % speech.length;
+  bubbles.forEach((element, index) => {
+    positionOverlay(element, near ? bubblePoints[(index + speech.length - first) % speech.length] : null);
+  });
+}
+const tintWhite = color(0xffffff);
+const skinTones = [0xf3c9a1, 0xd5ab84, 0xad785d, 0x88583e];
+
+function select(place) {
+  selected = place;
+  for (const entry of places) {
+    for (const button of [entry.button, entry.mapButton]) button.setAttribute('aria-pressed', String(entry === selected));
+  }
+}
+
+function fly(destination) {
+  target = { ...destination };
+  if (!playing && reducedMotion.matches) Object.assign(orbit, target);
+  requestFrame();
+}
+
+function focusPlace(place) {
+  select(place);
+  fly({ x: place.x, z: place.z + 5, radius: 85, yaw: 0.46, elevation: 0.68 });
+}
+$('overview').addEventListener('click', () => {
+  select(null);
+  fly(overview);
+});
+function zoom(factor) {
+  target.radius = THREE.MathUtils.clamp(target.radius * factor, 38, 790);
+  if (!playing && reducedMotion.matches) orbit.radius = target.radius;
+  requestFrame();
+}
+$('zoom-in').addEventListener('click', () => zoom(0.72));
+$('zoom-out').addEventListener('click', () => zoom(1 / 0.72));
+
+function syncPlayback() {
+  const button = $('playback');
+  const label = playing ? 'Hareketi duraklat' : 'Hareketi başlat';
+  button.textContent = playing ? 'Ⅱ' : '▶';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+  $('fps').textContent = '—';
+  fpsStart = null;
+  fpsFrames = 0;
+  requestFrame();
+}
+$('playback').addEventListener('click', () => {
+  playing = !playing;
+  syncPlayback();
+});
+reducedMotion.addEventListener('change', () => {
+  playing = !reducedMotion.matches;
+  syncPlayback();
+});
+
+canvas.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || event.button !== 0) return;
+  canvas.setPointerCapture(event.pointerId);
+  drag = { x: event.clientX, y: event.clientY };
+});
+canvas.addEventListener('pointermove', event => {
+  if (!drag || !event.isPrimary) return;
+  target = { ...orbit };
+  target.yaw = orbit.yaw - (event.clientX - drag.x) * 0.006;
+  target.elevation = THREE.MathUtils.clamp(orbit.elevation + (event.clientY - drag.y) * 0.005, 0.32, 1.44);
+  Object.assign(orbit, target);
+  drag = { x: event.clientX, y: event.clientY };
+  requestFrame();
+});
+for (const type of ['lostpointercapture', 'pointerup', 'pointercancel']) {
+  canvas.addEventListener(type, () => { drag = null; });
+}
+canvas.addEventListener('wheel', event => {
+  event.preventDefault();
+  const delta = event.deltaY * (event.deltaMode === 1 ? 18 : event.deltaMode === 2 ? height : 1);
+  zoom(Math.exp(THREE.MathUtils.clamp(delta, -600, 600) * 0.0018));
+}, { passive: false });
+canvas.addEventListener('keydown', event => {
+  switch (event.key) {
+    case 'ArrowLeft': target.yaw -= 0.14; break;
+    case 'ArrowRight': target.yaw += 0.14; break;
+    case 'ArrowUp': target.elevation = Math.min(1.44, target.elevation + 0.12); break;
+    case 'ArrowDown': target.elevation = Math.max(0.32, target.elevation - 0.12); break;
+    case '+': zoom(0.72); break;
+    case '-': zoom(1 / 0.72); break;
+    default: return;
+  }
+  event.preventDefault();
+  if (!playing && reducedMotion.matches) Object.assign(orbit, target);
+  requestFrame();
+});
+
+function requestFrame() {
+  if (!frame && !document.hidden) frame = requestAnimationFrame(render);
+}
+
+function render(now) {
+  frame = 0;
+  const seconds = lastFrame === null ? 1 / 60 : Math.min((now - lastFrame) / 1000, 0.08);
+  lastFrame = now;
+  const w = $('view').clientWidth, h = $('view').clientHeight;
+  const dpr = Math.min(window.devicePixelRatio, 1.5, Math.sqrt(2200000 / Math.max(1, w * h)));
+  if (w !== width || h !== height || dpr !== pixelRatio) {
+    width = w;
+    height = h;
+    pixelRatio = dpr;
+    renderer.setPixelRatio(dpr);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / Math.max(1, h);
+    camera.updateProjectionMatrix();
+  }
+
+  const easing = 1 - Math.exp(-seconds * 9);
+  let cameraMoving = false;
+  for (const key of Object.keys(orbit)) {
+    const delta = target[key] - orbit[key];
+    if (Math.abs(delta) > 0.001) {
+      orbit[key] += delta * easing;
+      cameraMoving = true;
+    } else {
+      orbit[key] = target[key];
+    }
+  }
+  band = nextBand(band, orbit.radius);
+  updateCamera();
+  updateChunks();
+  if (playing) time += seconds;
+  updatePeople(playing ? seconds : 0);
+  renderer.render(scene, camera);
+  updateLabels();
+  const { calls, triangles } = renderer.info.render;
+  $('lod').textContent = bandLabels[band];
+  $('lod').dataset.band = band;
+  $('calls').textContent = format.format(calls);
+  $('triangles').textContent = format.format(triangles);
+
+  if (playing) {
+    if (fpsStart === null) fpsStart = now;
+    else fpsFrames++;
+    if (now - fpsStart >= 650) {
+      $('fps').textContent = format.format(Math.round(fpsFrames * 1000 / (now - fpsStart)));
+      fpsStart = now;
+      fpsFrames = 0;
+    }
+  }
+  if (playing || cameraMoving) requestFrame();
+  else lastFrame = null;
+}
+new ResizeObserver(requestFrame).observe($('view'));
+window.addEventListener('resize', requestFrame);
+document.addEventListener('visibilitychange', () => {
+  if (frame) cancelAnimationFrame(frame);
+  frame = 0;
+  lastFrame = null;
+  fpsStart = null;
+  fpsFrames = 0;
+  requestFrame();
+});
+$('unavailable').hidden = true;
+canvas.dataset.buildings = String(fillerCount);
+canvas.dataset.agents = String(agents.length);
+canvas.dataset.chunks = String(chunks.size);
+syncPlayback();
+</script>
+</body>
+</html>
