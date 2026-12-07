@@ -1,11 +1,20 @@
 // Character Workshop (CHW-1, CHW-2, CHW-5): builds the stylised, slightly blocky character.
-// Parts with an authored model (`lib/partAssets.ts`, CHW-5) use it; every other part, and any
-// part whose model is missing, is built from primitive three.js geometry. Original design.
+// Every part uses its authored model (`lib/partAssets.ts`, CHW-5) when it is loaded; before
+// the models load, or when one is missing, the part is built from primitive three.js
+// geometry. Original design.
 // Pure scene-graph construction: no DOM, no I/O.
 
 import * as THREE from "three";
 
-import { NO_ASSETS, SHARED_GEOMETRY, VARIANT, placePart, type PartAssets } from "./partAssets";
+import { BODY_FRAME } from "./assetSpec";
+import {
+  NO_ASSETS,
+  SHARED_GEOMETRY,
+  SHARED_STYLE,
+  VARIANT,
+  placePart,
+  type PartAssets,
+} from "./partAssets";
 import {
   CATEGORIES,
   NONE,
@@ -17,6 +26,8 @@ import {
 } from "./workshop";
 
 const INK = "#2f2a28";
+/** How far a full beard stands out of the face; the mouth moves in front of it. */
+const FULL_BEARD_DEPTH = 0.09;
 const TROUSERS = "#5b6b8c";
 
 /** Proportions of a body type: the width and the height of the body, and the head size. */
@@ -192,7 +203,7 @@ function nose(style: string, head: Head): THREE.Group {
 function mouth(style: string, head: Head, beardStyle: string): THREE.Group {
   const g = new THREE.Group();
   // A full beard covers the lower face, so the mouth moves in front of it.
-  const z = head.front + 0.012 + (beardStyle === "full" ? 0.09 : 0);
+  const z = head.front + 0.012 + (beardStyle === "full" ? FULL_BEARD_DEPTH : 0);
   if (style === "smile") g.add(box(0.26, 0.05, 0.02, "#b5523b", 0, -0.25, z));
   if (style === "flat") g.add(box(0.22, 0.035, 0.02, "#b5523b", 0, -0.25, z));
   if (style === "grin") {
@@ -462,44 +473,62 @@ export function buildCharacter(look: Look, assets: PartAssets = NO_ASSETS): THRE
   headGroup.scale.setScalar(bodyShape.head);
   root.add(headGroup);
 
+  // Authored models (CHW-5) where they exist, the primitive shapes otherwise.
+  const skinPaint = { skin: skinColor, skinShade: shade };
+  const fromAsset = (
+    category: CategoryId,
+    style: string,
+    main?: string,
+    variant: string = VARIANT.free,
+  ) =>
+    authored(
+      placePart(
+        assets,
+        category,
+        style,
+        variant,
+        main === undefined ? skinPaint : { ...skinPaint, main },
+        BODY_FRAME.includes(category) ? null : head,
+      ),
+    );
+  const legColour = wearingDress ? skinColor : TROUSERS;
+
+  // A full beard covers the lower face, so the mouth moves in front of it.
+  const authoredMouth = fromAsset("mouth", pick("mouth").style);
+  if (authoredMouth && beardStyle === "full") authoredMouth.position.z += FULL_BEARD_DEPTH;
+
   const parts: Record<CategoryId, THREE.Group> = {
-    body: legs(wearingDress ? skinColor : TROUSERS),
-    face: face(faceShape, head),
-    eyes: eyes(pick("eyes").style, head),
-    brows: brows(pick("brows").style, head),
-    nose: nose(pick("nose").style, head),
-    mouth: mouth(pick("mouth").style, head, beardStyle),
-    skin: skin(skinColor, shade),
+    body: fromAsset("body", SHARED_STYLE.body, legColour) ?? legs(legColour),
+    face: fromAsset("face", SHARED_STYLE.face) ?? face(faceShape, head),
+    eyes: fromAsset("eyes", pick("eyes").style) ?? eyes(pick("eyes").style, head),
+    brows: fromAsset("brows", pick("brows").style) ?? brows(pick("brows").style, head),
+    nose: fromAsset("nose", pick("nose").style) ?? nose(pick("nose").style, head),
+    mouth: authoredMouth ?? mouth(pick("mouth").style, head, beardStyle),
+    skin: fromAsset("skin", SHARED_STYLE.skin) ?? skin(skinColor, shade),
     hair:
-      authored(
-        placePart(
-          assets,
-          "hair",
-          pick("hair").style,
-          hatOn ? VARIANT.underHat : VARIANT.free,
-          colourOf(look, "hair"),
-          head,
-        ),
+      fromAsset(
+        "hair",
+        pick("hair").style,
+        colourOf(look, "hair"),
+        hatOn ? VARIANT.underHat : VARIANT.free,
       ) ?? hair(pick("hair").style, colourOf(look, "hair"), hatOn, head),
-    beard: beard(beardStyle, colourOf(look, "beard"), head),
+    beard:
+      fromAsset("beard", beardStyle, colourOf(look, "beard")) ??
+      beard(beardStyle, colourOf(look, "beard"), head),
     clothing: wearingDress
       ? new THREE.Group()
-      : clothing(pick("clothing").style, colourOf(look, "clothing"), skinColor),
+      : (fromAsset("clothing", pick("clothing").style, colourOf(look, "clothing")) ??
+        clothing(pick("clothing").style, colourOf(look, "clothing"), skinColor)),
     dresses: wearingDress
-      ? dress(pick("dresses").style, colourOf(look, "dresses"), skinColor)
+      ? (fromAsset("dresses", pick("dresses").style, colourOf(look, "dresses")) ??
+        dress(pick("dresses").style, colourOf(look, "dresses"), skinColor))
       : new THREE.Group(),
-    shoes: shoes(pick("shoes").style, colourOf(look, "shoes")),
+    shoes:
+      fromAsset("shoes", pick("shoes").style, colourOf(look, "shoes")) ??
+      shoes(pick("shoes").style, colourOf(look, "shoes")),
     accessories:
-      authored(
-        placePart(
-          assets,
-          "accessories",
-          hat.style,
-          VARIANT.free,
-          colourOf(look, "accessories"),
-          head,
-        ),
-      ) ?? accessory(hat.style, colourOf(look, "accessories"), head),
+      fromAsset("accessories", hat.style, colourOf(look, "accessories")) ??
+      accessory(hat.style, colourOf(look, "accessories"), head),
   };
 
   for (const { id } of CATEGORIES) {

@@ -1,10 +1,11 @@
-// Character Workshop (CHW-5a): generator for the authored hair and accessory models.
+// Character Workshop (CHW-5): generator for the authored character models: hair and
+// accessories (CHW-5a), the face, the face parts, the beard, the body and the clothes (CHW-5b).
 //
 // Builds every model listed in `MODEL_PARTS` from plain three.js geometry and writes it as a
 // binary glTF to `src/assets/models/<category>-<style>.glb`, following the contract in
 // `src/lib/assetSpec.ts`. Original design: stylised, slightly blocky and soft, with a few
 // faceted low-poly accents. The parts keep the silhouette and placement of the primitive
-// character in `src/lib/characterModel.ts`, so they sit on the same head.
+// character in `src/lib/characterModel.ts`, so they sit on the same head and body.
 //
 //   node scripts/models.ts           write all models
 //   node scripts/models.ts --check   compare with the files on disk, exit 1 on a mismatch
@@ -21,7 +22,12 @@ import type { ModelPart } from "../src/lib/assetSpec.ts";
 
 // --- Colours and materials -------------------------------------------------------------
 
-/** The authored `main` colour: the colour of the part's default option in `workshop.ts`. */
+/**
+ * The authored `main` colour: the colour of the part's first option of that style in
+ * `workshop.ts`. The legs use the trouser colour; the runtime sets the trouser or the skin
+ * colour. Models without a `main` material (the face, eyes, brows, nose, mouth and the bare
+ * skin) have no entry.
+ */
 const AUTHORED_COLOUR: Record<string, string> = {
   "hair-crop": "#6b4226",
   "hair-puff": "#ef6f5e",
@@ -32,16 +38,36 @@ const AUTHORED_COLOUR: Record<string, string> = {
   "accessories-beanie": "#ef6f5e",
   "accessories-headphones": "#7cb9e8",
   "accessories-scarf": "#f2b632",
+  "beard-stubble": "#6b4226",
+  "beard-full": "#6b4226",
+  "beard-goatee": "#2f2a28",
+  "body-legs": "#5b6b8c",
+  "clothing-tee": "#4caf6a",
+  "clothing-hoodie": "#7cb9e8",
+  "clothing-overalls": "#6fcfae",
+  "dresses-aline": "#f2b632",
+  "dresses-gown": "#6fcfae",
+  "shoes-sneaker": "#fdfbf6",
+  "shoes-boot": "#6b4226",
+  "shoes-slipper": "#f2b632",
 };
+
+/** The authored skin tone (the default skin option); the runtime sets the real one. */
+const SKIN = "#f5c9a0";
 
 /** Materials that keep their authored colour at runtime. */
 const ACCENT = {
   cream: { name: "accent-cream", color: "#fdfbf6" },
   white: { name: "accent-white", color: "#ffffff" },
   lens: { name: "lens", color: "#d6ecf5" },
+  ink: { name: "ink", color: "#2f2a28" },
+  cheek: { name: "cheek", color: "#f29a9a" },
+  lip: { name: "lip", color: "#b5523b" },
+  mouthInside: { name: "mouth-inside", color: "#8c3a2a" },
+  tongue: { name: "tongue", color: "#e88b8b" },
 } as const;
 
-type Paint = "main" | "shade" | keyof typeof ACCENT;
+type Paint = "main" | "shade" | "skin" | "skinShade" | keyof typeof ACCENT;
 
 /** A darker variant of a colour, the same formula as the runtime uses for `main-shade`. */
 function darken(hex: string, amount: number): string {
@@ -54,20 +80,27 @@ function darken(hex: string, amount: number): string {
   return `#${channels.join("")}`;
 }
 
-/** One shared material per paint and model, so every model exports each material once. */
-function palette(mainColour: string): (paint: Paint) => THREE.MeshStandardMaterial {
+/**
+ * One shared material per paint and model, so every model exports each material once. A model
+ * without an authored colour has no `main` material.
+ */
+function palette(mainColour: string | undefined): (paint: Paint) => THREE.MeshStandardMaterial {
   const cache = new Map<Paint, THREE.MeshStandardMaterial>();
   return (paint) => {
     const cached = cache.get(paint);
     if (cached) return cached;
     let name: string;
     let color: string;
-    if (paint === "main") {
-      name = MATERIAL.main;
-      color = mainColour;
-    } else if (paint === "shade") {
-      name = MATERIAL.mainShade;
-      color = darken(mainColour, SHADE_AMOUNT);
+    if (paint === "main" || paint === "shade") {
+      if (!mainColour) throw new Error(`no authored colour for the ${paint} material`);
+      name = paint === "main" ? MATERIAL.main : MATERIAL.mainShade;
+      color = paint === "main" ? mainColour : darken(mainColour, SHADE_AMOUNT);
+    } else if (paint === "skin") {
+      name = MATERIAL.skin;
+      color = SKIN;
+    } else if (paint === "skinShade") {
+      name = MATERIAL.skinShade;
+      color = darken(SKIN, 0.18);
     } else {
       name = ACCENT[paint].name;
       color = ACCENT[paint].color;
@@ -144,6 +177,32 @@ function disc(radius: number, depth: number, sides: number): THREE.BufferGeometr
   return reuse(`disc:${radius}:${depth}:${sides}`, () =>
     lean(new THREE.CylinderGeometry(radius, radius, depth, sides, 1)).rotateZ(Math.PI / 2),
   );
+}
+
+/** A low-poly sphere, flattened with the mesh scale for eyes and buttons. */
+function ball(radius: number, widthSegments = 12, heightSegments = 8): THREE.BufferGeometry {
+  return reuse(`ball:${radius}:${widthSegments}:${heightSegments}`, () =>
+    lean(new THREE.SphereGeometry(radius, widthSegments, heightSegments)),
+  );
+}
+
+/** A faceted, flat shaded frustum centred on the origin along +y: skirts and hems. */
+function flare(top: number, bottom: number, height: number, sides: number): THREE.BufferGeometry {
+  return reuse(`flare:${top}:${bottom}:${height}:${sides}`, () => {
+    const geometry = lean(
+      new THREE.CylinderGeometry(
+        top,
+        bottom,
+        height,
+        sides,
+        1,
+        false,
+        Math.PI / sides,
+      ).toNonIndexed(),
+    );
+    geometry.computeVertexNormals();
+    return geometry;
+  });
 }
 
 function merged(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -499,6 +558,615 @@ const scarf: Build = (_variant, p) => {
   ];
 };
 
+// --- Face ------------------------------------------------------------------------------
+
+/** The head itself: a soft skin block with shaded ears and rosy cheeks. */
+const faceHead: Build = (_variant, p) => {
+  const parts: THREE.Object3D[] = [mesh("face-head", soft(1, 1, 0.9, 0.08, 2), p("skin"))];
+  for (const [side, s] of SIDES) {
+    const ear = mesh(`face-ear-${side}`, soft(0.12, 0.22, 0.18, 0.04), p("skinShade"), [
+      s * 0.56,
+      0,
+      0,
+    ]);
+    ear.add(
+      mesh(`face-ear-inner-${side}`, soft(0.03, 0.12, 0.08, 0.012), p("skin"), [s * 0.06, 0, 0.01]),
+    );
+    parts.push(ear);
+    parts.push(
+      mesh(`face-cheek-${side}`, soft(0.14, 0.08, 0.02, 0.008), p("cheek"), [
+        s * 0.32,
+        -0.15,
+        FRONT + 0.005,
+      ]),
+    );
+  }
+  return parts;
+};
+
+// The face parts sit on the face plane of the reference head.
+const EYE_X = 0.2;
+const EYE_Y = 0.05;
+
+/** Dot eyes: soft ink squares with a tiny highlight. */
+const eyesDot: Build = (_variant, p) => {
+  const z = FRONT + 0.005;
+  return SIDES.flatMap(([side, s]) => [
+    mesh(`eyes-dot-${side}`, soft(0.1, 0.1, 0.02, 0.025), p("ink"), [s * EYE_X, EYE_Y, z]),
+    mesh(`eyes-dot-glint-${side}`, soft(0.03, 0.03, 0.01, 0.005), p("white"), [
+      s * EYE_X - 0.02,
+      EYE_Y + 0.02,
+      z + 0.012,
+    ]),
+  ]);
+};
+
+/** Round and big eyes: flattened ink balls with a large and a small highlight. */
+function roundEyes(name: string, radius: number, glint: number): Build {
+  return (_variant, p) => {
+    const z = FRONT + 0.005;
+    const front = z + radius * 0.3;
+    return SIDES.flatMap(([side, s]) => [
+      mesh(
+        `${name}-${side}`,
+        ball(radius),
+        p("ink"),
+        [s * EYE_X, EYE_Y, z],
+        [0, 0, 0],
+        [1, 1, 0.3],
+      ),
+      mesh(`${name}-glint-${side}`, soft(glint, glint * 1.1, 0.02, glint * 0.22), p("white"), [
+        s * EYE_X - radius * 0.38,
+        EYE_Y + radius * 0.45,
+        front + 0.008,
+      ]),
+      mesh(
+        `${name}-glint-small-${side}`,
+        soft(glint * 0.45, glint * 0.45, 0.02, glint * 0.1),
+        p("white"),
+        [s * EYE_X + radius * 0.35, EYE_Y - radius * 0.35, front + 0.004],
+      ),
+    ]);
+  };
+}
+
+/** Sleepy eyes: a closed lid line with a lash flick at the outer corner. */
+const eyesSleepy: Build = (_variant, p) => {
+  const z = FRONT + 0.005;
+  return SIDES.flatMap(([side, s]) => [
+    mesh(`eyes-sleepy-lid-${side}`, soft(0.17, 0.045, 0.02, 0.015), p("ink"), [
+      s * EYE_X,
+      EYE_Y - 0.03,
+      z,
+    ]),
+    mesh(
+      `eyes-sleepy-lash-${side}`,
+      soft(0.06, 0.035, 0.02, 0.012),
+      p("ink"),
+      [s * (EYE_X + 0.085), EYE_Y - 0.015, z],
+      [0, 0, s * 0.5],
+    ),
+  ]);
+};
+
+const BROW_Y = 0.24;
+
+/** Thin brows: a slim bar that tapers towards the outer end. */
+const browsThin: Build = (_variant, p) => {
+  const z = FRONT + 0.01;
+  return SIDES.flatMap(([side, s]) => [
+    mesh(
+      `brows-thin-${side}`,
+      soft(0.13, 0.03, 0.02, 0.01),
+      p("ink"),
+      [s * (EYE_X - 0.025), BROW_Y, z],
+      [0, 0, s * 0.06],
+    ),
+    mesh(
+      `brows-thin-tail-${side}`,
+      soft(0.07, 0.022, 0.02, 0.008),
+      p("ink"),
+      [s * (EYE_X + 0.06), BROW_Y + 0.005, z],
+      [0, 0, -s * 0.12],
+    ),
+  ]);
+};
+
+/** Bold brows: chunky bevelled blocks, a little thicker at the inner end. */
+const browsBold: Build = (_variant, p) => {
+  const z = FRONT + 0.01;
+  return SIDES.flatMap(([side, s]) => [
+    mesh(`brows-bold-${side}`, soft(0.2, 0.06, 0.025, 0.02), p("ink"), [s * EYE_X, BROW_Y, z]),
+    mesh(`brows-bold-head-${side}`, soft(0.07, 0.08, 0.025, 0.02), p("ink"), [
+      s * (EYE_X - 0.065),
+      BROW_Y - 0.005,
+      z + 0.002,
+    ]),
+  ]);
+};
+
+/** Arched brows: faceted half rings. */
+const browsArched: Build = (_variant, p) => {
+  const z = FRONT + 0.01;
+  const arch = reuse("arch", () => lean(new THREE.TorusGeometry(0.11, 0.024, 4, 8, Math.PI)));
+  return SIDES.map(([side, s]) =>
+    mesh(
+      `brows-arched-${side}`,
+      arch,
+      p("ink"),
+      [s * EYE_X, BROW_Y - 0.06, z],
+      [0, 0, 0],
+      [1, 1, 0.6],
+    ),
+  );
+};
+
+const NOSE_Y = -0.12;
+
+/** Button nose: a small faceted ball. */
+const noseButton: Build = (_variant, p) => [
+  mesh("nose-button", gem(0.055, 1), p("skinShade"), [0, NOSE_Y, FRONT + 0.01]),
+];
+
+/** Block nose: a bevelled block with a short bridge above it. */
+const noseBlock: Build = (_variant, p) => [
+  mesh("nose-block", soft(0.09, 0.08, 0.06, 0.015), p("skinShade"), [0, NOSE_Y, FRONT + 0.01]),
+  mesh("nose-block-bridge", soft(0.05, 0.08, 0.03, 0.012), p("skinShade"), [
+    0,
+    NOSE_Y + 0.07,
+    FRONT + 0.005,
+  ]),
+];
+
+const MOUTH_Y = -0.25;
+const MOUTH_Z = FRONT + 0.012;
+
+/** Smile: a lip bar with upturned corners. */
+const mouthSmile: Build = (_variant, p) => [
+  mesh("mouth-smile", soft(0.16, 0.05, 0.02, 0.015), p("lip"), [0, MOUTH_Y, MOUTH_Z]),
+  ...SIDES.map(([side, s]) =>
+    mesh(
+      `mouth-smile-corner-${side}`,
+      soft(0.07, 0.045, 0.02, 0.015),
+      p("lip"),
+      [s * 0.095, MOUTH_Y + 0.014, MOUTH_Z],
+      [0, 0, s * 0.45],
+    ),
+  ),
+];
+
+/** Grin: a wide lip shape with a row of teeth and a dark gap below. */
+const mouthGrin: Build = (_variant, p) => [
+  mesh("mouth-grin", soft(0.34, 0.08, 0.02, 0.025), p("lip"), [0, MOUTH_Y, MOUTH_Z]),
+  mesh("mouth-grin-inside", soft(0.28, 0.026, 0.02, 0.008), p("mouthInside"), [
+    0,
+    MOUTH_Y - 0.008,
+    MOUTH_Z + 0.004,
+  ]),
+  mesh("mouth-grin-teeth", soft(0.3, 0.03, 0.02, 0.008), p("cream"), [0, -0.22, MOUTH_Z + 0.005]),
+];
+
+/** Flat: a short level bar with tiny rounded ends. */
+const mouthFlat: Build = (_variant, p) => [
+  mesh("mouth-flat", soft(0.22, 0.035, 0.02, 0.012), p("lip"), [0, MOUTH_Y, MOUTH_Z]),
+];
+
+/** Open: a rounded dark opening with upper teeth and a tongue. */
+const mouthOpen: Build = (_variant, p) => [
+  mesh("mouth-open", soft(0.18, 0.14, 0.02, 0.04), p("mouthInside"), [0, MOUTH_Y, MOUTH_Z]),
+  mesh("mouth-open-teeth", soft(0.12, 0.025, 0.02, 0.008), p("cream"), [
+    0,
+    MOUTH_Y + 0.05,
+    MOUTH_Z + 0.004,
+  ]),
+  mesh("mouth-open-tongue", soft(0.1, 0.05, 0.02, 0.02), p("tongue"), [
+    0,
+    MOUTH_Y - 0.04,
+    MOUTH_Z + 0.005,
+  ]),
+];
+
+// --- Beard -----------------------------------------------------------------------------
+
+const BEARD_Z = FRONT + 0.025;
+
+/** Stubble: a sheer patch over the jaw. */
+const beardStubble: Build = (_variant, p) => {
+  const sheer = p("main");
+  sheer.transparent = true;
+  sheer.opacity = 0.35;
+  return [mesh("beard-stubble", soft(0.9, 0.3, 0.02, 0.01), sheer, [0, -0.33, BEARD_Z - 0.015])];
+};
+
+/** Full beard: a chunky jaw block with sides, a chin, a moustache and a few darker grooves. */
+const beardFull: Build = (_variant, p) => {
+  const front = BEARD_Z + 0.07;
+  const grooves = [-0.32, -0.16, 0.16, 0.32].map((x, i) =>
+    block(0.025, i % 2 === 0 ? 0.18 : 0.24, 0.012, [x, 0, 0]),
+  );
+  const parts: THREE.Object3D[] = [
+    mesh("beard-full-jaw", soft(1.02, 0.42, 0.14, 0.05, 2), p("main"), [0, -0.36, BEARD_Z]),
+    mesh("beard-full-chin", soft(0.6, 0.22, 0.14, 0.06), p("main"), [0, -0.62, BEARD_Z - 0.02]),
+    mesh(
+      "beard-full-tip",
+      gem(0.1, 0),
+      p("shade"),
+      [0, -0.7, BEARD_Z],
+      [0.3, 0.4, 0],
+      [1.4, 0.8, 0.7],
+    ),
+    mesh("beard-full-grooves", merged(grooves), p("shade"), [0, -0.46, front + 0.004]),
+    mesh("beard-full-moustache", soft(0.4, 0.07, 0.05, 0.025), p("shade"), [
+      0,
+      -0.14,
+      front - 0.01,
+    ]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`beard-full-side-${side}`, soft(0.12, 0.55, 0.81, 0.04), p("main"), [s * 0.5, -0.2, 0]),
+    );
+  }
+  return parts;
+};
+
+/** Goatee: a chin block with a faceted tip and a moustache with drooping ends. */
+const beardGoatee: Build = (_variant, p) => [
+  mesh("beard-goatee", soft(0.3, 0.26, 0.12, 0.04), p("main"), [0, -0.44, BEARD_Z]),
+  mesh(
+    "beard-goatee-tip",
+    gem(0.07, 0),
+    p("shade"),
+    [0, -0.58, BEARD_Z],
+    [0.4, 0.2, 0],
+    [1.3, 1, 0.8],
+  ),
+  mesh("beard-goatee-moustache", soft(0.4, 0.06, 0.06, 0.025), p("main"), [0, -0.18, BEARD_Z]),
+  ...SIDES.map(([side, s]) =>
+    mesh(
+      `beard-goatee-moustache-end-${side}`,
+      soft(0.05, 0.08, 0.05, 0.02),
+      p("shade"),
+      [s * 0.19, -0.215, BEARD_Z],
+      [0, 0, s * 0.3],
+    ),
+  ),
+];
+
+// --- Body and clothes ------------------------------------------------------------------
+// Body frame of the regular body: feet at y=0, neck top at y=2.07, +z forward.
+
+const LEG_X = 0.18;
+const ARM_X = 0.56;
+const TORSO_Y = 1.45;
+
+/** Legs: two soft blocks; `main` is the trouser or the skin colour. */
+const bodyLegs: Build = (_variant, p) =>
+  SIDES.map(([side, s]) =>
+    mesh(`body-leg-${side}`, soft(0.3, 0.8, 0.34, 0.06), p("main"), [s * LEG_X, 0.55, 0]),
+  );
+
+/** Bare skin outside the head: the neck in the shaded tone and the hands with thumbs. */
+const skinBase: Build = (_variant, p) => {
+  const parts: THREE.Object3D[] = [
+    mesh("skin-neck", soft(0.3, 0.14, 0.3, 0.03), p("skinShade"), [0, 2.0, 0]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`skin-hand-${side}`, soft(0.22, 0.22, 0.22, 0.06), p("skin"), [s * 0.62, 0.92, 0]),
+    );
+    parts.push(
+      mesh(`skin-thumb-${side}`, soft(0.06, 0.1, 0.08, 0.025), p("skin"), [s * 0.505, 0.95, 0.06]),
+    );
+  }
+  return parts;
+};
+
+/** A neckline trim: a thin frame around the neck at the top of the torso. */
+function neckline(): THREE.BufferGeometry {
+  return merged([
+    block(0.42, 0.03, 0.05, [0, 0, 0.185]),
+    block(0.42, 0.03, 0.05, [0, 0, -0.185]),
+    block(0.05, 0.03, 0.32, [0.185, 0, 0]),
+    block(0.05, 0.03, 0.32, [-0.185, 0, 0]),
+  ]);
+}
+
+/** The torso shared by the tee, the hoodie and the overalls. */
+function torso(name: string, paint: THREE.Material): THREE.Mesh {
+  return mesh(name, soft(0.86, 0.95, 0.5, 0.06, 2), paint, [0, TORSO_Y, 0]);
+}
+
+/** Tee: short sleeves with cuffs, bare forearms, a neckline and a hem band. */
+const tee: Build = (_variant, p) => {
+  const parts: THREE.Object3D[] = [
+    torso("tee-body", p("main")),
+    mesh("tee-hem", soft(0.88, 0.06, 0.52, 0.025), p("shade"), [0, 1.0, 0]),
+    mesh("tee-collar", neckline(), p("shade"), [0, 1.935, 0]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`tee-sleeve-${side}`, soft(0.24, 0.35, 0.3, 0.05), p("main"), [s * ARM_X, 1.675, 0]),
+    );
+    parts.push(
+      mesh(`tee-cuff-${side}`, soft(0.26, 0.05, 0.32, 0.02), p("shade"), [s * ARM_X, 1.52, 0]),
+    );
+    parts.push(
+      mesh(`tee-forearm-${side}`, soft(0.2, 0.3, 0.24, 0.05), p("skin"), [s * 0.6, 1.2, 0]),
+    );
+  }
+  return parts;
+};
+
+/** Hoodie: long sleeves with cuffs, a hood behind the neck, a pocket and drawstrings. */
+const hoodie: Build = (_variant, p) => {
+  const parts: THREE.Object3D[] = [
+    torso("hoodie-body", p("main")),
+    mesh("hoodie-hem", soft(0.88, 0.08, 0.52, 0.03), p("shade"), [0, 1.0, 0]),
+    mesh("hoodie-collar", neckline(), p("shade"), [0, 1.935, 0]),
+    mesh("hoodie-hood", soft(0.7, 0.3, 0.3, 0.08, 2), p("main"), [0, 1.92, -0.22]),
+    mesh("hoodie-hood-lining", soft(0.5, 0.18, 0.02, 0.01), p("shade"), [0, 1.97, -0.065]),
+    mesh("hoodie-pocket", soft(0.44, 0.2, 0.03, 0.02), p("shade"), [0, 1.25, 0.255]),
+    mesh("hoodie-pocket-seam", soft(0.36, 0.02, 0.01, 0.005), p("main"), [0, 1.33, 0.272]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`hoodie-sleeve-${side}`, soft(0.24, 0.62, 0.3, 0.05), p("main"), [s * ARM_X, 1.54, 0]),
+    );
+    parts.push(
+      mesh(`hoodie-cuff-${side}`, soft(0.26, 0.07, 0.32, 0.025), p("shade"), [s * ARM_X, 1.265, 0]),
+    );
+    parts.push(
+      mesh(`hoodie-drawstring-${side}`, soft(0.025, 0.2, 0.025, 0.01), p("cream"), [
+        s * 0.08,
+        1.8,
+        0.262,
+      ]),
+    );
+    parts.push(mesh(`hoodie-aglet-${side}`, gem(0.025, 0), p("cream"), [s * 0.08, 1.69, 0.265]));
+  }
+  return parts;
+};
+
+/** Overalls: a cream shirt, a bib with straps and buttons, and trouser legs with turn-ups. */
+const overalls: Build = (_variant, p) => {
+  const parts: THREE.Object3D[] = [
+    torso("overalls-body", p("main")),
+    mesh("overalls-shirt", soft(0.88, 0.4, 0.52, 0.05), p("cream"), [0, 1.75, 0]),
+    mesh("overalls-bib", soft(0.5, 0.3, 0.03, 0.02), p("main"), [0, 1.68, 0.262]),
+    mesh("overalls-bib-pocket", soft(0.22, 0.12, 0.02, 0.01), p("shade"), [0, 1.66, 0.28]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`overalls-strap-${side}`, soft(0.12, 0.42, 0.02, 0.008), p("main"), [
+        s * 0.25,
+        1.75,
+        0.27,
+      ]),
+    );
+    parts.push(
+      mesh(`overalls-strap-back-${side}`, soft(0.12, 0.42, 0.02, 0.008), p("main"), [
+        s * 0.2,
+        1.75,
+        -0.27,
+      ]),
+    );
+    parts.push(
+      mesh(
+        `overalls-button-${side}`,
+        ball(0.035, 8, 6),
+        p("cream"),
+        [s * 0.25, 1.82, 0.285],
+        [0, 0, 0],
+        [1, 1, 0.5],
+      ),
+    );
+    parts.push(
+      mesh(`overalls-sleeve-${side}`, soft(0.24, 0.62, 0.3, 0.05), p("cream"), [
+        s * ARM_X,
+        1.54,
+        0,
+      ]),
+    );
+    parts.push(
+      mesh(`overalls-leg-${side}`, soft(0.3, 0.8, 0.36, 0.06), p("main"), [s * LEG_X, 0.55, 0]),
+    );
+    parts.push(
+      mesh(`overalls-turnup-${side}`, soft(0.32, 0.08, 0.38, 0.03), p("shade"), [
+        s * LEG_X,
+        0.19,
+        0,
+      ]),
+    );
+  }
+  return parts;
+};
+
+/** The bodice, the puffed sleeves and the bare arms shared by both dresses. */
+function bodice(name: string, p: (paint: Paint) => THREE.MeshStandardMaterial): THREE.Object3D[] {
+  const parts: THREE.Object3D[] = [
+    mesh(`${name}-bodice`, soft(0.86, 0.6, 0.5, 0.06, 2), p("main"), [0, 1.62, 0]),
+    mesh(`${name}-neckline`, neckline(), p("shade"), [0, 1.935, 0]),
+  ];
+  for (const [side, s] of SIDES) {
+    parts.push(
+      mesh(`${name}-sleeve-${side}`, soft(0.24, 0.3, 0.3, 0.08, 2), p("main"), [s * ARM_X, 1.7, 0]),
+    );
+    parts.push(
+      mesh(`${name}-sleeve-trim-${side}`, soft(0.25, 0.04, 0.31, 0.015), p("shade"), [
+        s * ARM_X,
+        1.57,
+        0,
+      ]),
+    );
+    parts.push(
+      mesh(`${name}-arm-${side}`, soft(0.2, 0.4, 0.24, 0.05), p("skin"), [s * 0.6, 1.28, 0]),
+    );
+  }
+  return parts;
+}
+
+/** The waist of both dresses, where the skirt begins. */
+const WAIST = 1.32;
+/** Both skirts are flattened front to back, as in the primitive dress. */
+const SKIRT_DEPTH: Vec3 = [1, 1, 0.75];
+
+/** A-line dress: a faceted flared skirt with a hem band and a cream sash with a bow. */
+const aline: Build = (_variant, p) => {
+  const h = 0.75;
+  const bottom = WAIST - h;
+  return [
+    ...bodice("aline", p),
+    mesh(
+      "aline-skirt",
+      flare(0.42, 0.62, h, 10),
+      p("main"),
+      [0, WAIST - h / 2, 0],
+      [0, 0, 0],
+      SKIRT_DEPTH,
+    ),
+    mesh(
+      "aline-hem",
+      flare(0.62, 0.64, 0.06, 10),
+      p("shade"),
+      [0, bottom + 0.03, 0],
+      [0, 0, 0],
+      [1, 1, 0.76],
+    ),
+    mesh("aline-sash", soft(0.88, 0.08, 0.52, 0.03), p("cream"), [0, 1.33, 0]),
+    mesh("aline-bow-knot", soft(0.06, 0.07, 0.04, 0.02), p("cream"), [-0.22, 1.33, 0.275]),
+    ...SIDES.map(([side, s]) =>
+      mesh(
+        `aline-bow-loop-${side}`,
+        soft(0.1, 0.08, 0.03, 0.025),
+        p("cream"),
+        [-0.22 + s * 0.07, 1.335, 0.27],
+        [0, 0, s * 0.35],
+      ),
+    ),
+  ];
+};
+
+/** Gown: a long faceted skirt with an overskirt tier, hems and a sash tied at the back. */
+const gown: Build = (_variant, p) => {
+  const h = 0.98;
+  const bottom = WAIST - h;
+  const tier = 0.5;
+  return [
+    ...bodice("gown", p),
+    mesh(
+      "gown-skirt",
+      flare(0.42, 0.78, h, 12),
+      p("main"),
+      [0, WAIST - h / 2, 0],
+      [0, 0, 0],
+      SKIRT_DEPTH,
+    ),
+    mesh(
+      "gown-hem",
+      flare(0.78, 0.8, 0.06, 12),
+      p("shade"),
+      [0, bottom + 0.03, 0],
+      [0, 0, 0],
+      [1, 1, 0.76],
+    ),
+    mesh(
+      "gown-tier",
+      flare(0.43, 0.66, tier, 12),
+      p("main"),
+      [0, WAIST - tier / 2, 0],
+      [0, 0, 0],
+      SKIRT_DEPTH,
+    ),
+    mesh(
+      "gown-tier-hem",
+      flare(0.66, 0.68, 0.04, 12),
+      p("shade"),
+      [0, WAIST - tier + 0.02, 0],
+      [0, 0, 0],
+      [1, 1, 0.76],
+    ),
+    mesh("gown-sash", soft(0.88, 0.08, 0.52, 0.03), p("cream"), [0, 1.33, 0]),
+    mesh("gown-brooch", gem(0.035, 0), p("white"), [0, 1.33, 0.27]),
+    mesh("gown-bow-knot", soft(0.07, 0.07, 0.04, 0.02), p("cream"), [0, 1.33, -0.275]),
+    ...SIDES.flatMap(([side, s]) => [
+      mesh(
+        `gown-bow-loop-${side}`,
+        soft(0.12, 0.09, 0.03, 0.025),
+        p("cream"),
+        [s * 0.085, 1.335, -0.27],
+        [0, 0, -s * 0.35],
+      ),
+      mesh(
+        `gown-bow-tail-${side}`,
+        soft(0.05, 0.3, 0.02, 0.01),
+        p("cream"),
+        [s * 0.05, 1.16, -0.3],
+        [0.12, 0, s * 0.15],
+      ),
+    ]),
+  ];
+};
+
+const FOOT_Z = 0.06;
+
+/** Sneakers: a soft upper on a white sole, with a toe cap, laces and a heel tab. */
+const sneaker: Build = (_variant, p) => {
+  const laces = merged([0.1, 0.16, 0.22].map((z) => block(0.14, 0.02, 0.03, [0, 0, z])));
+  return SIDES.flatMap(([side, s]) => [
+    mesh(`sneaker-upper-${side}`, soft(0.34, 0.18, 0.48, 0.06, 2), p("main"), [
+      s * LEG_X,
+      0.09,
+      FOOT_Z,
+    ]),
+    mesh(`sneaker-sole-${side}`, soft(0.36, 0.05, 0.5, 0.02), p("white"), [
+      s * LEG_X,
+      0.025,
+      FOOT_Z,
+    ]),
+    mesh(`sneaker-toe-${side}`, soft(0.3, 0.08, 0.12, 0.03), p("shade"), [s * LEG_X, 0.075, 0.255]),
+    mesh(`sneaker-laces-${side}`, laces, p("shade"), [s * LEG_X, 0.185, 0]),
+    mesh(`sneaker-heel-${side}`, soft(0.12, 0.08, 0.04, 0.015), p("shade"), [
+      s * LEG_X,
+      0.14,
+      -0.18,
+    ]),
+  ]);
+};
+
+/** Boots: a tall upper on a dark sole, with a cuff, a toe cap and cream laces. */
+const boot: Build = (_variant, p) => {
+  const laces = merged([0.18, 0.24, 0.3].map((y) => block(0.14, 0.02, 0.02, [0, y, 0])));
+  return SIDES.flatMap(([side, s]) => [
+    mesh(`boot-upper-${side}`, soft(0.34, 0.38, 0.48, 0.06, 2), p("main"), [
+      s * LEG_X,
+      0.19,
+      FOOT_Z,
+    ]),
+    mesh(`boot-sole-${side}`, soft(0.36, 0.06, 0.5, 0.02), p("ink"), [s * LEG_X, 0.03, FOOT_Z]),
+    mesh(`boot-cuff-${side}`, soft(0.36, 0.06, 0.5, 0.025), p("shade"), [s * LEG_X, 0.36, FOOT_Z]),
+    mesh(`boot-toe-${side}`, soft(0.3, 0.1, 0.14, 0.03), p("shade"), [s * LEG_X, 0.09, 0.245]),
+    mesh(`boot-laces-${side}`, laces, p("cream"), [s * LEG_X, 0, 0.305]),
+  ]);
+};
+
+/** Slippers: a plump rounded upper on a cream sole, with a band and a fluffy pompom. */
+const slipper: Build = (_variant, p) =>
+  SIDES.flatMap(([side, s]) => [
+    mesh(`slipper-upper-${side}`, soft(0.34, 0.18, 0.48, 0.08, 2), p("main"), [
+      s * LEG_X,
+      0.09,
+      FOOT_Z,
+    ]),
+    mesh(`slipper-sole-${side}`, soft(0.35, 0.03, 0.49, 0.012), p("cream"), [
+      s * LEG_X,
+      0.015,
+      FOOT_Z,
+    ]),
+    mesh(`slipper-band-${side}`, soft(0.35, 0.05, 0.2, 0.02), p("shade"), [s * LEG_X, 0.155, 0.17]),
+    mesh(`slipper-pompom-${side}`, gem(0.07, 1), p("white"), [s * LEG_X, 0.2, 0.26]),
+  ]);
+
 const BUILDERS: Record<string, Build> = {
   "hair-crop": crop,
   "hair-puff": puff,
@@ -509,6 +1177,33 @@ const BUILDERS: Record<string, Build> = {
   "accessories-beanie": beanie,
   "accessories-headphones": headphones,
   "accessories-scarf": scarf,
+  "face-head": faceHead,
+  "eyes-dot": eyesDot,
+  "eyes-round": roundEyes("eyes-round", 0.09, 0.045),
+  "eyes-sleepy": eyesSleepy,
+  "eyes-big": roundEyes("eyes-big", 0.13, 0.065),
+  "brows-thin": browsThin,
+  "brows-bold": browsBold,
+  "brows-arched": browsArched,
+  "nose-button": noseButton,
+  "nose-block": noseBlock,
+  "mouth-smile": mouthSmile,
+  "mouth-grin": mouthGrin,
+  "mouth-flat": mouthFlat,
+  "mouth-open": mouthOpen,
+  "beard-stubble": beardStubble,
+  "beard-full": beardFull,
+  "beard-goatee": beardGoatee,
+  "body-legs": bodyLegs,
+  "skin-base": skinBase,
+  "clothing-tee": tee,
+  "clothing-hoodie": hoodie,
+  "clothing-overalls": overalls,
+  "dresses-aline": aline,
+  "dresses-gown": gown,
+  "shoes-sneaker": sneaker,
+  "shoes-boot": boot,
+  "shoes-slipper": slipper,
 };
 
 // --- Building and export ---------------------------------------------------------------
@@ -517,9 +1212,8 @@ const BUILDERS: Record<string, Build> = {
 export function buildModel(part: ModelPart): THREE.Group {
   const name = modelName(part.category, part.style);
   const build = BUILDERS[name];
-  const colour = AUTHORED_COLOUR[name];
-  if (!build || !colour) throw new Error(`no model builder for ${name}`);
-  const paint = palette(colour);
+  if (!build) throw new Error(`no model builder for ${name}`);
+  const paint = palette(AUTHORED_COLOUR[name]);
   shared.clear();
   const root = new THREE.Group();
   root.name = name;

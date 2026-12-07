@@ -19,7 +19,7 @@ import {
   parseModel,
   type PartAssets,
 } from "../lib/partAssets";
-import { DEFAULT_LOOK, type Look } from "../lib/workshop";
+import { DEFAULT_LOOK, isColourCategory, optionFor, type Look } from "../lib/workshop";
 
 const FILES = import.meta.glob<string>("../assets/models/*.glb", {
   query: "?inline",
@@ -85,10 +85,12 @@ describe("authored part models", () => {
         const group = root.getObjectByName(variant);
         expect(group, variant).toBeDefined();
         expect(triangles(group ?? new THREE.Group()), variant).toBeGreaterThan(0);
-        expect(
-          materials(group ?? new THREE.Group()).some((m) => m.name === MATERIAL.main),
-          `${variant} has a ${MATERIAL.main} material`,
-        ).toBe(true);
+        // A part whose colour the user can change must have something to recolour.
+        if (isColourCategory(part.category))
+          expect(
+            materials(group ?? new THREE.Group()).some((m) => m.name === MATERIAL.main),
+            `${variant} has a ${MATERIAL.main} material`,
+          ).toBe(true);
       }
       // No textures: every material is a plain coloured standard material.
       for (const m of materials(root)) {
@@ -189,5 +191,54 @@ describe("character with authored parts", () => {
     const spies = shared.map((g) => vi.spyOn(g, "dispose"));
     disposeCharacter(model);
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("uses an authored model for every category of a full look", () => {
+    const model = buildCharacter(
+      look({ beard: "full-cocoa", brows: "brows-bold", nose: "nose-block" }),
+      assets,
+    );
+    for (const category of Object.keys(PART_NAME) as (keyof typeof PART_NAME)[]) {
+      if (category === "dresses" || category === "accessories") continue; // none / not worn
+      expect(sourceOf(model, category)?.source, category).toBe("asset");
+    }
+    const dressed = buildCharacter(look({ dresses: "sun-dress" }), assets);
+    expect(sourceOf(dressed, "dresses")?.source).toBe("asset");
+  });
+
+  it("paints the head, the neck and the hands in the skin tone", () => {
+    const model = buildCharacter(look({ skin: "skin-espresso" }), assets);
+    const tone = optionFor("skin", "skin-espresso").color.slice(1);
+    for (const category of ["face", "skin"] as const) {
+      const skin = materials(model.getObjectByName(PART_NAME[category]) as THREE.Object3D).filter(
+        (m) => m.name === MATERIAL.skin,
+      );
+      expect(skin.length, category).toBeGreaterThan(0);
+      for (const m of skin) expect(m.color.getHexString(), category).toBe(tone);
+    }
+  });
+
+  it("shows bare legs under a dress and trousers otherwise", () => {
+    const legColour = (l: Look) =>
+      materials(buildCharacter(l, assets).getObjectByName(PART_NAME.body) as THREE.Object3D)
+        .find((m) => m.name === MATERIAL.main)
+        ?.color.getHexString();
+    const tone = optionFor("skin", DEFAULT_LOOK.skin).color.slice(1);
+    expect(legColour(look({ dresses: "sun-dress" }))).toBe(tone);
+    expect(legColour(DEFAULT_LOOK)).not.toBe(tone);
+  });
+
+  it("keeps body parts in the body frame and scales head parts to the head", () => {
+    const model = buildCharacter(look({ face: "face-long" }), assets);
+    const legs = model.getObjectByName(PART_NAME.body)?.children[0] as THREE.Object3D;
+    expect(legs.scale.toArray()).toEqual([1, 1, 1]);
+    const eyes = model.getObjectByName(PART_NAME.eyes)?.children[0] as THREE.Object3D;
+    expect(eyes.scale.y).toBeCloseTo(1.12 / REFERENCE_HEAD.h);
+  });
+
+  it("moves the mouth in front of a full beard", () => {
+    const mouthZ = (l: Look) =>
+      (buildCharacter(l, assets).getObjectByName(PART_NAME.mouth) as THREE.Object3D).position.z;
+    expect(mouthZ(look({ beard: "full-cocoa" }))).toBeGreaterThan(mouthZ(DEFAULT_LOOK));
   });
 });

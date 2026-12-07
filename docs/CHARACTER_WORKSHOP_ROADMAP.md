@@ -6,7 +6,7 @@ Visual direction: **stylised, slightly blocky, cute** — an original design ins
 
 This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
 
-> **Status note:** **CHW-1** … **CHW-4** are in review and **CHW-5** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a). **CHW-6 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
+> **Status note:** **CHW-1** … **CHW-4** are in review and **CHW-5** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3 → CHW-4 → CHW-5a → CHW-5b). **CHW-6 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
 
 ---
 
@@ -114,7 +114,7 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
   - [ ] Asset budget check passes in CI and GPU resources (geometries, materials, textures) are properly disposed on swap/unmount.
 - **Delivery:** in two pull requests.
   - **CHW-5a**: the pipeline plus the hair and accessory models.
-  - **CHW-5b**: the remaining categories (body, face parts, clothing, dresses, shoes).
+  - **CHW-5b**: the remaining categories (face and face parts, beard, body, neck and hands, clothing, dresses, shoes).
 - **Asset source (decided by the task owner):** the models are original work, generated in code by `apps/desktop/scripts/models.ts` with plain `three` and its `GLTFExporter`. They are licensed like the rest of the repository (`MIT OR Apache-2.0`).
   - Free CC0 packs such as Kenney and Quaternius were reviewed. They ship whole characters or realistic base bodies, which do not fit the modular, blocky parts of this design.
   - No paid or third-party model is copied or used as a reference.
@@ -122,13 +122,14 @@ _Numbering note: this phase was delivered before the persistence phase, so the o
 - **Asset specification:** `apps/desktop/src/lib/assetSpec.ts`.
   - One `.glb` per part style. The root node is `<category>-<style>`.
   - Variant groups are named `free` and (hair only) `under-hat`.
-  - Coordinates are in the head frame of a reference head; at runtime the model is scaled to the real head.
-  - The materials `main` and `main-shade` take the part colour. Other materials keep their colour.
+  - Head parts use the head frame of a reference head and are scaled to the real head at runtime.
+  - Body parts (legs, neck and hands, clothes, dresses, shoes) use the body frame of the regular body; the body type scales them, as it scales the primitives.
+  - The materials `main` and `main-shade` take the part colour, and `skin` and `skin-shade` take the skin tone. Other materials keep their colour.
   - No textures. The budget is 64 KiB and 4000 triangles per file.
 - **Loading:** the files are bundled as inline data and parsed in memory with `GLTFLoader.parse`. There is no `fetch` and no network request, so the production CSP is unchanged.
   - A missing or broken model falls back to the primitive shape.
   - Shared geometry is freed when the Workshop unmounts. Per-character materials are freed on every rebuild.
-- **Status:** `IN PROGRESS` (CHW-5a)
+- **Status:** `IN REVIEW`: CHW-5a is PR #65, CHW-5b is in progress.
 
 ### CHW-6 · Idle animations & preview expressions
 

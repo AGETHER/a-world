@@ -8,7 +8,14 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
-import { MATERIAL, REFERENCE_HEAD, SHADE_AMOUNT, VARIANT, modelName } from "./assetSpec";
+import {
+  MATERIAL,
+  REFERENCE_HEAD,
+  SHADE_AMOUNT,
+  SHARED_STYLE,
+  VARIANT,
+  modelName,
+} from "./assetSpec";
 
 /** Parsed models by name (`<category>-<style>`). Shared: never modify or dispose them. */
 export type PartAssets = ReadonlyMap<string, THREE.Object3D>;
@@ -78,18 +85,29 @@ export interface HeadSize {
   d: number;
 }
 
+/** The colours applied to the recolourable materials of a part. */
+export interface PartPaint {
+  /** `main`, and `main-shade` derived from it. Left as authored when absent. */
+  main?: string;
+  /** `skin`. Left as authored when absent. */
+  skin?: string;
+  /** `skin-shade`. Left as authored when absent. */
+  skinShade?: string;
+}
+
 /**
- * A copy of one variant of a model, coloured and scaled to the head, or `null` when the
- * model or the variant is not available. Geometry is shared with the cache; materials are
- * copied, so `disposeCharacter` may dispose them.
+ * A copy of one variant of a model, coloured with `paint`, or `null` when the model or the
+ * variant is not available. A head part is scaled to `head`; a body part (`head` null) keeps
+ * the body frame. Geometry is shared with the cache; materials are copied, so
+ * `disposeCharacter` may dispose them.
  */
 export function placePart(
   assets: PartAssets,
   category: string,
   style: string,
   variant: string,
-  colour: string,
-  head: HeadSize,
+  paint: PartPaint,
+  head: HeadSize | null,
 ): THREE.Group | null {
   const model = assets.get(modelName(category, style));
   const source = model?.getObjectByName(variant) ?? null;
@@ -100,8 +118,14 @@ export function placePart(
     if (!(o instanceof THREE.Mesh)) return;
     const original = o.material as THREE.MeshStandardMaterial;
     const material = original.clone();
-    if (original.name === MATERIAL.main) material.color.set(colour);
-    if (original.name === MATERIAL.mainShade) material.color.copy(darken(colour, SHADE_AMOUNT));
+    if (paint.main !== undefined) {
+      if (original.name === MATERIAL.main) material.color.set(paint.main);
+      if (original.name === MATERIAL.mainShade)
+        material.color.copy(darken(paint.main, SHADE_AMOUNT));
+    }
+    if (paint.skin !== undefined && original.name === MATERIAL.skin) material.color.set(paint.skin);
+    if (paint.skinShade !== undefined && original.name === MATERIAL.skinShade)
+      material.color.set(paint.skinShade);
     o.material = material;
     o.castShadow = true;
     o.receiveShadow = true;
@@ -109,7 +133,12 @@ export function placePart(
   });
 
   const group = new THREE.Group();
-  group.scale.set(head.w / REFERENCE_HEAD.w, head.h / REFERENCE_HEAD.h, head.d / REFERENCE_HEAD.d);
+  if (head)
+    group.scale.set(
+      head.w / REFERENCE_HEAD.w,
+      head.h / REFERENCE_HEAD.h,
+      head.d / REFERENCE_HEAD.d,
+    );
   group.add(part);
   group.userData = { source: "asset", model: modelName(category, style), variant };
   return group;
@@ -126,4 +155,4 @@ export function disposePartAssets(assets: PartAssets): void {
     });
 }
 
-export { VARIANT };
+export { SHARED_STYLE, VARIANT };
