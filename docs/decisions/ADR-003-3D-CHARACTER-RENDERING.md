@@ -9,7 +9,7 @@
 The desktop app (`apps/desktop`) plans to include a **Character Workshop** ([CHARACTER_WORKSHOP_ROADMAP.md](../CHARACTER_WORKSHOP_ROADMAP.md)) where a user designs a stylised, slightly blocky, cute 3D look for their AI character:
 
 1. The user needs to **inspect the character from all angles** (orbit rotate and zoom) and see customisation choices (Hair, Beard, Clothing, Dresses, Shoes, Accessories) applied live.
-2. In **CHW-1**, the character is assembled from primitive geometry prototypes with zero backend calls, zero API keys, and zero persistence. Later phases (CHW-4+) will load locally bundled `.glb`/`.gltf` assets and simple idle animations.
+2. In **CHW-1**, the character is assembled from primitive geometry prototypes with zero backend calls, zero API keys, and zero persistence. Later phases (CHW-5+) will load locally bundled `.glb`/`.gltf` assets and simple idle animations.
 3. The desktop app runs **React 19 + TypeScript + Vite** inside a **Tauri 2** webview with a strict Content Security Policy (no remote scripts, no remote assets).
 4. Adding a 3D rendering library is a **new dependency category** not listed in [ADR-001](ADR-001-TECHNOLOGY-STACK.md) or [docs/TECH_STACK.md](../TECH_STACK.md), so it requires an ADR under [PROJECT_RULES §1 and §3](../../PROJECT_RULES.md#approval-process).
 
@@ -34,7 +34,7 @@ This decision applies **strictly** to the single-character 3D preview inside the
 
 ## Rationale
 
-**Plain `three`.** `three` is the standard, mature WebGL scene graph for the browser. It provides everything the Character Workshop needs out of the box — primitive geometries, standard/lambert materials, lighting, `OrbitControls`, and `GLTFLoader` when CHW-4 arrives — behind a small, well-documented API with an MIT license.
+**Plain `three`.** `three` is the standard, mature WebGL scene graph for the browser. It provides everything the Character Workshop needs out of the box — primitive geometries, standard/lambert materials, lighting, `OrbitControls`, and `GLTFLoader` when CHW-5 arrives — behind a small, well-documented API with an MIT license.
 
 **No React Three Fiber (`@react-three/fiber`) or `@react-three/drei`.** The Workshop renders one character mesh group driven by a flat, pure `Look` object (`apps/desktop/src/lib/workshop.ts`). Rebuilding or toggling a handful of meshes imperatively in a small module is straightforward and easy to test. Avoiding R3F/drei eliminates:
 
@@ -60,7 +60,7 @@ This decision applies **strictly** to the single-character 3D preview inside the
 - **MIT license** (`three` and `@types/three`), compatible with A-WORLD's dual `MIT OR Apache-2.0` license ([ROADMAP D9](../../ROADMAP.md#decisions-made-in-phase-1)).
 - **Zero CSP impact:** `apps/desktop/src-tauri/tauri.conf.json` keeps its strict CSP (`default-src 'self'`, `script-src 'self'`, `connect-src ipc: http://ipc.localhost`). All meshes and future glTF files are local; no remote origins or `unsafe-eval` are needed.
 - **No React reconciler lock-in:** React upgrades in `apps/desktop` are not blocked by a 3D reconciler.
-- **Clean upgrade path:** Supports primitive geometry in CHW-1 and local `GLTFLoader` + skeletal/idle animation in CHW-4/CHW-5 without changing libraries.
+- **Clean upgrade path:** Supports primitive geometry in CHW-1 and local `GLTFLoader` + skeletal/idle animation in CHW-5/CHW-6 without changing libraries.
 
 **Negative / risks**
 

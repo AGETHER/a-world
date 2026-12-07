@@ -1,6 +1,7 @@
-import { lazy, Suspense, useReducer, useState } from "react";
+import { lazy, Suspense, useEffect, useReducer, useRef, useState } from "react";
 
-import { initialWorkshop, workshopReducer } from "./lib/workshop";
+import { loadLook, saveLook } from "./lib/lookStore";
+import { workshopReducer, type Look, type WorkshopState } from "./lib/workshop";
 import { AgentList } from "./screens/AgentList";
 import { Settings } from "./screens/Settings";
 import { Wizard } from "./screens/Wizard";
@@ -16,8 +17,22 @@ type Page =
 
 export function App() {
   const [page, setPage] = useState<Page>({ name: "agents" });
-  // The workshop look lives here so it survives switching pages during the session.
-  const [workshop, dispatchWorkshop] = useReducer(workshopReducer, initialWorkshop);
+  // The workshop look lives here so it survives switching pages, and it is saved on this
+  // device so it survives app restarts. Undo history is kept for the session only.
+  const [stored] = useState(loadLook);
+  const [workshop, dispatchWorkshop] = useReducer(
+    workshopReducer,
+    stored.look,
+    (look: Look): WorkshopState => ({ look, past: [] }),
+  );
+  const [saved, setSaved] = useState(true);
+  const lastSaved = useRef(stored.look);
+  useEffect(() => {
+    if (workshop.look === lastSaved.current) return;
+    lastSaved.current = workshop.look;
+    // A record that could not be backed up is never overwritten (see `loadLook`).
+    setSaved(stored.writable && saveLook(workshop.look, stored.extra));
+  }, [workshop.look, stored.extra, stored.writable]);
   const wide = page.name === "workshop";
 
   const nav = (target: Page["name"], label: string) => (
@@ -57,7 +72,7 @@ export function App() {
         )}
         {page.name === "workshop" && (
           <Suspense fallback={<p className="px-8 py-10 text-muted">Opening the workshop…</p>}>
-            <Workshop state={workshop} dispatch={dispatchWorkshop} />
+            <Workshop state={workshop} dispatch={dispatchWorkshop} saved={saved} />
           </Suspense>
         )}
         {page.name === "settings" && <Settings />}

@@ -1,8 +1,15 @@
-// Character Workshop (CHW-1): catalogue of look options and the local edit state.
-// Pure data and a pure reducer: no I/O, no API, no persistence. The 3D view and the
+// Character Workshop (CHW-1, CHW-2): catalogue of look options and the local edit state.
+// Pure data and a pure reducer: no I/O, no API (saving lives in `lookStore.ts`). The 3D view and the
 // customisation panel both read from here, so they never disagree about what is selected.
 
 export const CATEGORIES = [
+  { id: "body", label: "Body" },
+  { id: "face", label: "Face" },
+  { id: "eyes", label: "Eyes" },
+  { id: "brows", label: "Brows" },
+  { id: "nose", label: "Nose" },
+  { id: "mouth", label: "Mouth" },
+  { id: "skin", label: "Skin" },
   { id: "hair", label: "Hair" },
   { id: "beard", label: "Beard" },
   { id: "clothing", label: "Clothing" },
@@ -27,6 +34,50 @@ export const NONE = "none";
 const none = (label: string): LookOption => ({ id: NONE, label, style: NONE, color: "#f4efe6" });
 
 export const OPTIONS: Record<CategoryId, readonly LookOption[]> = {
+  body: [
+    { id: "body-slim", label: "Slim", style: "slim", color: "#7cb9e8" },
+    { id: "body-regular", label: "Regular", style: "regular", color: "#6fcfae" },
+    { id: "body-sturdy", label: "Sturdy", style: "sturdy", color: "#f2b632" },
+    { id: "body-tall", label: "Tall", style: "tall", color: "#b0466f" },
+    { id: "body-short", label: "Short", style: "short", color: "#ef6f5e" },
+  ],
+  face: [
+    { id: "face-square", label: "Square", style: "square", color: "#7cb9e8" },
+    { id: "face-round", label: "Round", style: "round", color: "#6fcfae" },
+    { id: "face-long", label: "Long", style: "long", color: "#f2b632" },
+  ],
+  eyes: [
+    { id: "eyes-dot", label: "Dot", style: "dot", color: "#2f2a28" },
+    { id: "eyes-round", label: "Round", style: "round", color: "#2f2a28" },
+    { id: "eyes-sleepy", label: "Sleepy", style: "sleepy", color: "#2f2a28" },
+    { id: "eyes-big", label: "Big", style: "big", color: "#2f2a28" },
+  ],
+  brows: [
+    none("No brows"),
+    { id: "brows-thin", label: "Thin", style: "thin", color: "#2f2a28" },
+    { id: "brows-bold", label: "Bold", style: "bold", color: "#2f2a28" },
+    { id: "brows-arched", label: "Arched", style: "arched", color: "#2f2a28" },
+  ],
+  nose: [
+    none("No nose"),
+    { id: "nose-button", label: "Button", style: "button", color: "#e9b184" },
+    { id: "nose-block", label: "Block", style: "block", color: "#e9b184" },
+  ],
+  mouth: [
+    { id: "mouth-smile", label: "Smile", style: "smile", color: "#b5523b" },
+    { id: "mouth-grin", label: "Grin", style: "grin", color: "#b5523b" },
+    { id: "mouth-flat", label: "Flat", style: "flat", color: "#b5523b" },
+    { id: "mouth-open", label: "Open", style: "open", color: "#8c3a2a" },
+  ],
+  skin: [
+    { id: "skin-sand", label: "Sand", style: "sand", color: "#f5c9a0" },
+    { id: "skin-cream", label: "Cream", style: "cream", color: "#f7ddc0" },
+    { id: "skin-honey", label: "Honey", style: "honey", color: "#e8b183" },
+    { id: "skin-bronze", label: "Bronze", style: "bronze", color: "#c98d5f" },
+    { id: "skin-umber", label: "Umber", style: "umber", color: "#9a6242" },
+    { id: "skin-cocoa", label: "Cocoa", style: "cocoa", color: "#6f4230" },
+    { id: "skin-espresso", label: "Espresso", style: "espresso", color: "#4a2b20" },
+  ],
   hair: [
     { id: "crop-cocoa", label: "Cocoa crop", style: "crop", color: "#6b4226" },
     { id: "crop-sun", label: "Sunny crop", style: "crop", color: "#f2b632" },
@@ -77,7 +128,58 @@ export const OPTIONS: Record<CategoryId, readonly LookOption[]> = {
 
 export type Look = Record<CategoryId, string>;
 
+/** A tab of the customisation panel: one or more categories edited together. */
+export interface PanelTab {
+  id: string;
+  label: string;
+  /** The categories this tab edits. */
+  parts: readonly CategoryId[];
+}
+
+/**
+ * The tabs of the customisation panel. The look keeps one entry per category (body,
+ * face, eyes, brows, nose, mouth, skin, ...), but the panel groups the face parts under
+ * a single Face tab so the bar stays short enough for a small window.
+ */
+export const PANEL_TABS = [
+  { id: "body", label: "Body", parts: ["body"] },
+  { id: "face", label: "Face", parts: ["face", "eyes", "brows", "nose", "mouth"] },
+  { id: "skin", label: "Skin", parts: ["skin"] },
+  { id: "hair", label: "Hair", parts: ["hair"] },
+  { id: "beard", label: "Beard", parts: ["beard"] },
+  { id: "clothing", label: "Clothing", parts: ["clothing"] },
+  { id: "dresses", label: "Dresses", parts: ["dresses"] },
+  { id: "shoes", label: "Shoes", parts: ["shoes"] },
+  { id: "accessories", label: "Accessories", parts: ["accessories"] },
+] as const satisfies readonly PanelTab[];
+
+export type PanelTabId = (typeof PANEL_TABS)[number]["id"];
+
+/** The heading of a category inside a panel tab. */
+export const PART_HEADING: Record<CategoryId, string> = {
+  body: "Body",
+  face: "Face shape",
+  eyes: "Eyes",
+  brows: "Brows",
+  nose: "Nose",
+  mouth: "Mouth",
+  skin: "Skin",
+  hair: "Hair",
+  beard: "Beard",
+  clothing: "Clothing",
+  dresses: "Dresses",
+  shoes: "Shoes",
+  accessories: "Accessories",
+};
+
 export const DEFAULT_LOOK: Look = {
+  body: "body-regular",
+  face: "face-square",
+  eyes: "eyes-round",
+  brows: "brows-thin",
+  nose: "nose-button",
+  mouth: "mouth-smile",
+  skin: "skin-sand",
   hair: "crop-cocoa",
   beard: NONE,
   clothing: "tee-green",
