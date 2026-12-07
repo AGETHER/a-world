@@ -7,6 +7,8 @@
 //! retention period are deleted.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use aworld_core::PublicKey;
 use aworld_realm::RealmEvent;
@@ -23,6 +25,11 @@ pub(crate) const DEFAULT_RETENTION_DAYS: u32 = 30;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 const MAX_LOCATION_CHARS: usize = 40;
+const APPEND_ATTEMPTS: u32 = 3;
+const APPEND_TIMEOUT: Duration = Duration::from_millis(250);
+const APPEND_BACKOFF: Duration = Duration::from_millis(10);
+static NEXT_RECORD_SEQ: AtomicU64 = AtomicU64::new(1);
+static EVENT_LOG_APPEND_FAILURES: AtomicU64 = AtomicU64::new(0);
 
 /// Kinds of logged events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,14 +252,31 @@ async fn list<L: EventLog>(
     }
 }
 
-/// Appends the public records of `events` at `at`. Failures are logged and skipped.
+/// Appends the public records of `events` at `at`, retrying each before moving on.
 pub(crate) async fn record<L: EventLog>(log: &L, events: &[RealmEvent], at: OffsetDateTime) {
-    for event in events {
-        if let Some(entry) = LogEvent::from_realm(event, at)
-            && log.append(&entry).await.is_err()
-        {
-            tracing::warn!(kind = entry.kind.as_str(), "event log append failed");
+    'records: for entry in events
+        .iter()
+        .filter_map(|event| LogEvent::from_realm(event, at))
+    {
+        // PostgreSQL only returns its public sequence after a successful insert.
+        let record_seq = NEXT_RECORD_SEQ.fetch_add(1, Ordering::Relaxed);
+        for attempt in 0..APPEND_ATTEMPTS {
+            if attempt > 0 {
+                tokio::time::sleep(APPEND_BACKOFF * attempt).await;
+            }
+            if let Ok(Ok(_)) = tokio::time::timeout(APPEND_TIMEOUT, log.append(&entry)).await {
+                continue 'records;
+            }
         }
+        let event_log_append_failures =
+            EVENT_LOG_APPEND_FAILURES.fetch_add(1, Ordering::Relaxed) + 1;
+        tracing::error!(
+            record_seq,
+            kind = entry.kind.as_str(),
+            attempts = APPEND_ATTEMPTS,
+            event_log_append_failures,
+            "public event log append exhausted retries"
+        );
     }
 }
 

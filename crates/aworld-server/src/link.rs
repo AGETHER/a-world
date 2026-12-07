@@ -97,14 +97,20 @@ pub(crate) enum Push {
     Frame(String, ServerFrame),
 }
 
-/// Agent key → (connection ID, that connection's push channel).
-type Routes = HashMap<String, (u64, mpsc::Sender<Push>)>;
+#[derive(Clone)]
+struct PushRoute {
+    connection: u64,
+    notify: mpsc::Sender<Push>,
+    // Separate from the push queue so overflow can interrupt a stalled socket write.
+    overflow: watch::Sender<bool>,
+}
 
 /// Routes pushes to the connection where an agent last authenticated.
 #[derive(Clone, Default)]
 pub(crate) struct Hub {
-    routes: Arc<Mutex<Routes>>,
+    routes: Arc<Mutex<HashMap<String, PushRoute>>>,
     next_connection: Arc<AtomicU64>,
+    push_queue_overflows: Arc<AtomicU64>,
 }
 
 impl Hub {
@@ -112,9 +118,9 @@ impl Hub {
         self.next_connection.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn register(&self, agent: &str, connection: u64, notify: mpsc::Sender<Push>) {
+    fn register(&self, agent: &str, route: &PushRoute) {
         if let Ok(mut routes) = self.routes.lock() {
-            routes.insert(agent.to_owned(), (connection, notify));
+            routes.insert(agent.to_owned(), route.clone());
         }
     }
 
@@ -125,8 +131,8 @@ impl Hub {
             return Vec::new();
         };
         let mut gone = Vec::new();
-        routes.retain(|agent, (owner, _)| {
-            let keep = *owner != connection;
+        routes.retain(|agent, route| {
+            let keep = route.connection != connection;
             if !keep {
                 gone.push(agent.clone());
             }
@@ -135,26 +141,40 @@ impl Hub {
         gone
     }
 
-    fn route(&self, agent: &str) -> Option<mpsc::Sender<Push>> {
-        self.routes
-            .lock()
-            .ok()
-            .and_then(|routes| routes.get(agent).map(|(_, tx)| tx.clone()))
+    fn enqueue(&self, agent: &str, push: Push) -> bool {
+        let Ok(routes) = self.routes.lock() else {
+            return false;
+        };
+        let Some(route) = routes.get(agent) else {
+            return false;
+        };
+        if *route.overflow.borrow() {
+            return false;
+        }
+        match route.notify.try_send(push) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                route.overflow.send_replace(true);
+                drop(routes);
+                let push_queue_overflows =
+                    self.push_queue_overflows.fetch_add(1, Ordering::Relaxed) + 1;
+                let agent_short: String = agent.chars().take(8).collect();
+                tracing::warn!(%agent_short, push_queue_overflows, "a-link push queue full; disconnecting");
+                false
+            }
+        }
     }
 
     /// Asks the recipient's connection, if any, to flush its queue.
     fn notify(&self, agent: &str) {
-        if let Some(tx) = self.route(agent) {
-            // A full channel already holds a pending flush for this connection.
-            let _ = tx.try_send(Push::Flush(agent.to_owned()));
-        }
+        self.enqueue(agent, Push::Flush(agent.to_owned()));
     }
 
-    /// Sends `frame` to `agent`'s connection if it is online. At-most-once: a frame for an
-    /// offline agent, or for a connection that cannot keep up, is dropped.
+    /// Queues `frame` for `agent`'s connection if it is online. Frames are at-most-once;
+    /// overflow disconnects the socket so clients can refresh presence when they authenticate.
     pub(crate) fn push(&self, agent: &PublicKey, frame: ServerFrame) -> bool {
-        self.route(&agent.0)
-            .is_some_and(|tx| tx.try_send(Push::Frame(agent.0.clone(), frame)).is_ok())
+        self.enqueue(&agent.0, Push::Frame(agent.0.clone(), frame))
     }
 }
 
@@ -391,57 +411,80 @@ async fn serve<S: LinkStore>(gateway: Gateway<S>, mut socket: WebSocket) {
     let mut session = Session::default();
     let connection = gateway.hub.connection_id();
     let (notify_tx, mut notify_rx) = mpsc::channel::<Push>(NOTIFY_CAPACITY);
+    let (overflow_tx, mut overflow_rx) = watch::channel(false);
+    let route = PushRoute {
+        connection,
+        notify: notify_tx,
+        overflow: overflow_tx,
+    };
+    let overloaded = overflow_rx.changed();
+    tokio::pin!(overloaded);
     let mut shutdown = gateway.shutdown.clone();
     // Without a live shutdown sender there is nothing to wait for.
     let mut watch_shutdown = true;
     tracing::debug!("a-link connection opened");
     loop {
-        let frames = tokio::select! {
+        let (mut frames, flush) = tokio::select! {
+            _ = &mut overloaded => break,
             message = socket.recv() => {
                 let Some(Ok(message)) = message else { break };
                 match message {
                     Message::Text(text) => {
                         let (reply, flush) =
                             handle_text(&gateway, &mut session, text.as_str()).await;
-                        let mut frames: Vec<ServerFrame> = reply.into_iter().collect();
-                        if let Some(agent) = flush {
-                            gateway.hub.register(&agent, connection, notify_tx.clone());
+                        if let Some(agent) = &flush {
+                            gateway.hub.register(agent, &route);
                             // After registering, so the realm host can push to the new route.
                             gateway
                                 .signal(crate::world::PresenceSignal::Connected(PublicKey(
                                     agent.clone(),
                                 )))
                                 .await;
-                            frames.extend(flush_queue(&gateway, &mut session, &agent).await);
                         }
-                        frames
+                        (reply.into_iter().collect::<Vec<_>>(), flush)
                     }
                     Message::Binary(_) => {
-                        vec![error(ErrorCode::BadFrame, None, "binary frames are not used")]
+                        (vec![error(ErrorCode::BadFrame, None, "binary frames are not used")], None)
                     }
                     Message::Close(_) => break,
                     Message::Ping(_) | Message::Pong(_) => continue,
                 }
             }
             Some(push) = notify_rx.recv() => match push {
-                Push::Flush(agent) => flush_queue(&gateway, &mut session, &agent).await,
-                Push::Frame(agent, frame) if session.authenticated.contains(&agent) => vec![frame],
-                Push::Frame(..) => Vec::new(),
+                Push::Flush(agent) => (Vec::new(), Some(agent)),
+                Push::Frame(agent, frame) if session.authenticated.contains(&agent) => (vec![frame], None),
+                Push::Frame(..) => (Vec::new(), None),
             },
             changed = shutdown.changed(), if watch_shutdown => {
                 if changed.is_err() {
                     watch_shutdown = false;
                 } else if *shutdown.borrow() {
-                    let _ = socket.send(Message::Close(None)).await;
+                    tokio::select! {
+                        _ = &mut overloaded => {},
+                        _ = socket.send(Message::Close(None)) => {},
+                    }
                     break;
                 }
                 continue;
             }
         };
-        if !send_frames(&mut socket, &frames).await {
+        // Finish processing an inbound frame before honoring overflow. Only the outgoing
+        // work can be interrupted, so an envelope being accepted can still reach the realm.
+        let sent = tokio::select! {
+            biased;
+            _ = &mut overloaded => false,
+            sent = async {
+                if let Some(agent) = flush {
+                    frames.extend(flush_queue(&gateway, &mut session, &agent).await);
+                }
+                send_frames(&mut socket, &frames).await
+            } => sent,
+        };
+        if !sent {
             break;
         }
     }
+    drop(socket);
     for agent in gateway.hub.unregister(connection) {
         gateway
             .signal(crate::world::PresenceSignal::Disconnected(PublicKey(agent)))
