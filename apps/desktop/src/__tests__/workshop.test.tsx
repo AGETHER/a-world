@@ -13,6 +13,7 @@ import {
   NONE,
   OPTIONS,
   colourOf,
+  describeLook,
   initialWorkshop,
   optionFor,
   workshopReducer,
@@ -222,6 +223,33 @@ describe("workshop colours", () => {
     let state = workshopReducer(initialWorkshop, set("hair", "#123456"));
     state = workshopReducer(state, { type: "select", category: "hair", id: "puff-coral" });
     expect(colourOf(state.look, "hair")).toBe("#123456");
+  });
+});
+
+describe("look description", () => {
+  it("lists every category with the label of its option", () => {
+    const lines = describeLook(DEFAULT_LOOK);
+    expect(lines).toHaveLength(CATEGORIES.length);
+    expect(lines).toContain("Body: Regular");
+    expect(lines).toContain("Face shape: Square");
+    expect(lines).toContain("Hair: Cocoa crop");
+  });
+
+  it("follows the look", () => {
+    const lines = describeLook(lookWith({ hair: "puff-coral", skin: "skin-espresso" }));
+    expect(lines).toContain("Hair: Coral puff");
+    expect(lines).toContain("Skin: Espresso");
+  });
+
+  it("falls back to the first option of a category for an unknown id", () => {
+    expect(describeLook(lookWith({ hair: "not-an-option" }))).toContain("Hair: Cocoa crop");
+  });
+
+  it("holds plain text only", () => {
+    for (const line of describeLook(DEFAULT_LOOK)) {
+      expect(line).not.toContain("<");
+      expect(line).toContain(": ");
+    }
   });
 });
 
