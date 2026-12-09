@@ -48,14 +48,14 @@ export function Field({ label, help, error, count, children }: FieldProps) {
 }
 
 export const inputClass =
-  "w-full rounded-sm border border-rule bg-field px-3 py-2 text-ink placeholder:text-muted/70 aria-[invalid=true]:border-danger";
+  "w-full rounded-[var(--radius-block)] border-2 border-rule bg-field px-3 py-2 text-ink placeholder:text-muted/70 aria-[invalid=true]:border-danger";
 
 export function PrimaryButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
     <button
       type="button"
       {...props}
-      className="rounded-sm bg-accent px-4 py-2 font-medium text-accent-ink disabled:opacity-50"
+      className="block-control bg-accent px-5 py-2.5 font-bold text-accent-ink [--block-ledge:var(--color-accent-ledge)] disabled:opacity-50"
     />
   );
 }
@@ -65,7 +65,7 @@ export function QuietButton(props: React.ButtonHTMLAttributes<HTMLButtonElement>
     <button
       type="button"
       {...props}
-      className="rounded-sm px-3 py-2 text-ink underline decoration-rule decoration-1 underline-offset-4 hover:decoration-ink disabled:opacity-50"
+      className="block-control border-2 border-rule bg-surface px-4 py-2 font-semibold text-ink hover:border-muted disabled:opacity-50"
     />
   );
 }

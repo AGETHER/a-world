@@ -547,11 +547,17 @@ describe("workshop screen", () => {
     );
   });
 
-  it("saves the look on this device when the user continues", async () => {
+  it("opens the wizard with the look and says the look is saved", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
-    await user.click(screen.getByRole("button", { name: /continue/i }));
+    await user.click(screen.getByRole("button", { name: "Create an agent with this look" }));
+    expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe(
+      "Where does your agent think?",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Workshop" }));
+    await screen.findByRole("heading", { level: 1, name: "Character Workshop" });
     const kept = screen.getByText(/Look saved on this device/);
     expect(kept.textContent).toContain("Cocoa crop");
   });
@@ -616,7 +622,6 @@ describe("workshop screen", () => {
     await user.click(screen.getByRole("tab", { name: "Hair" }));
     await user.click(screen.getByRole("radio", { name: "Coral puff" }));
     expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: /continue/i }));
     expect(screen.queryByText(/Look saved on this device/)).toBeNull();
   });
 

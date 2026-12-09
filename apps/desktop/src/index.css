@@ -1,31 +1,62 @@
 @import "tailwindcss";
 
-/* Editorial style (unslop-anything): paper page, serif headlines, one accent with a job.
-   Brand accent: amber #B45309 (chosen by the owner). */
+/* Toy workshop (unslop-anything, 2026-12-07).
+   Product: a desktop app where people make AI agents with a personality and a look.
+   Character: warm, handmade, playful. Bright spot: the character on its stage.
+   Signature: "block" controls with a ledge underneath, like the blocky characters; a press
+   pushes the block down onto its ledge.
+   Brand accent: amber #B45309 (chosen by the owner). Every colour below is a role; screens
+   use the roles, never raw hex values. */
 @theme {
-  --color-page: #fbfaf7;
-  --color-ink: #1c1b19;
-  --color-muted: #5c5853;
-  --color-rule: rgb(92 88 83 / 0.22);
-  --color-field: #ffffff;
+  /* Page and surfaces: cream paper, a lighter card, a sunken well for groups. */
+  --color-page: #f6eddc;
+  --color-surface: #fffaf0;
+  --color-well: #efe3cc;
+  --color-ink: #2b2118;
+  --color-muted: #6a5a4b;
+  --color-rule: rgb(106 90 75 / 0.24);
+  --color-field: #fffdf8;
+  /* The accent marks the one primary action and the current selection. */
   --color-accent: #b45309;
   --color-accent-ink: #ffffff;
+  --color-accent-ledge: #7c3a06;
+  --color-accent-soft: #fbe3c2;
+  /* Accent used as text on the page: #b45309 itself is 4.3:1 on cream, too low. */
+  --color-accent-text: #8f4107;
   --color-danger: #b42318;
-  --font-serif: ui-serif, "New York", Georgia, Cambria, "Times New Roman", serif;
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-ok: #2f6b3a;
+  /* The 3D stage: lit from above, warm in both themes. */
+  --color-stage-top: #fffaf0;
+  --color-stage-mid: #f9e6c4;
+  --color-stage-low: #efd2a6;
+  --font-sans:
+    ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", sans-serif;
+  --font-display: var(--font-sans);
+  --radius-block: 0.9rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-page: #151412;
-    --color-ink: #e8e4dd;
-    --color-muted: #a39e96;
-    --color-rule: rgb(163 158 150 / 0.25);
-    --color-field: #1d1b19;
+    /* A workshop at night: warm brown-black, never neutral gray. */
+    --color-page: #1b1510;
+    --color-surface: #261e17;
+    --color-well: #31271e;
+    --color-ink: #f4eadb;
+    --color-muted: #c2b19d;
+    --color-rule: rgb(194 177 157 / 0.22);
+    --color-field: #1f1813;
     /* Amber lightened so text and focus rings keep 4.5:1 on the dark page. */
     --color-accent: #f59e0b;
-    --color-accent-ink: #1c1b19;
+    --color-accent-ink: #1b1510;
+    --color-accent-ledge: #a35f05;
+    --color-accent-soft: #4a3214;
+    --color-accent-text: #f7b24a;
     --color-danger: #f97066;
+    --color-ok: #7fc48a;
+    --color-stage-top: #4a3b2c;
+    --color-stage-mid: #3a2e23;
+    --color-stage-low: #2a2119;
   }
 }
 
@@ -38,10 +69,16 @@ html {
   color-scheme: light dark;
 }
 
+body {
+  background: var(--color-page);
+}
+
 h1,
 h2,
 h3 {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: -0.01em;
   line-height: 1.15;
   text-wrap: balance;
 }
@@ -50,9 +87,29 @@ p {
   text-wrap: pretty;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
+::selection {
+  background: var(--color-accent-soft);
+  color: var(--color-ink);
+}
+
+/* Elements with tabindex="-1" are focused by code (a new step's headline), not by the user,
+   so they draw no ring. */
+:focus-visible:not([tabindex="-1"]) {
+  outline: 3px solid var(--color-accent);
   outline-offset: 2px;
+}
+
+/* The signature block: a control that sits on a ledge and is pushed down when pressed. */
+@utility block-control {
+  border-radius: var(--radius-block);
+  box-shadow: 0 3px 0 0 var(--block-ledge, var(--color-rule));
+  transition:
+    transform 80ms ease-out,
+    box-shadow 80ms ease-out;
+  &:active:not(:disabled) {
+    transform: translateY(3px);
+    box-shadow: 0 0 0 0 var(--block-ledge, var(--color-rule));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -255,7 +255,7 @@ export function OptionPreview({ option }: { option: LookOption }) {
   return (
     <span
       aria-hidden="true"
-      className="grid h-9 w-9 place-items-center rounded-full bg-[#f7f2e8] text-ink ring-1 ring-black/10"
+      className="grid h-9 w-9 place-items-center rounded-full bg-well text-ink ring-1 ring-rule"
     >
       <svg viewBox="0 0 24 24" width="22" height="22">
         <OptionArt option={option} />
