@@ -466,3 +466,29 @@ async fn provider_pause_is_a_checked_transition() {
         Some(AgentState::Paused)
     );
 }
+
+#[tokio::test]
+async fn agent_state_event_returns_latest_linked_event() {
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    assert_eq!(store.agent_state_event(AgentId::new()).await.unwrap(), None);
+    let born = store
+        .birth_agent(None, soul(9), &keychain, &RuntimeConfig::default())
+        .await
+        .unwrap();
+    let id = born.identity.agent_id;
+    let (_, _, born_at) = store.agent_state_event(id).await.unwrap().unwrap();
+    store
+        .transition_agent(
+            id,
+            AgentState::Awake,
+            TransitionReason::FirstWake,
+            &keychain,
+        )
+        .await
+        .unwrap();
+    let (state, reason, at) = store.agent_state_event(id).await.unwrap().unwrap();
+    assert_eq!(state, AgentState::Awake);
+    assert_eq!(reason, "first_wake");
+    assert!(at >= born_at);
+}

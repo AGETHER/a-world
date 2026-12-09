@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-export-soul"
+description = "Enables the export_soul command without any pre-configured scope."
+commands.allow = ["export_soul"]
+
+[[permission]]
+identifier = "deny-export-soul"
+description = "Denies the export_soul command without any pre-configured scope."
+commands.deny = ["export_soul"]

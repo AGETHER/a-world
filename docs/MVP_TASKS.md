@@ -689,17 +689,17 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Goal:** Show who the agent is and what state it is in, and let the user inspect memories and traces (PRODUCT_SPEC F3, F4).
 - **Dependencies:** MVP-30
 - **Tasks:**
-  - [ ] Profile: identity, personality, goals; edit with `soul_version` increment
-  - [ ] Status: lifecycle state + reason, location, simulated drive levels (labelled per PROJECT_RULES §10), usage summary
-  - [ ] Memory browser: list, filter by kind, search, delete with confirmation
-  - [ ] Trace inspector: per action, perception, recalled memories, prompt (secrets redacted), raw output, tokens, latency
-  - [ ] Export soul button
+  - [x] Profile: identity, personality, goals; edit with `soul_version` increment
+  - [x] Status: lifecycle state + reason, location, simulated drive levels (labelled per PROJECT_RULES §10), usage summary
+  - [x] Memory browser: list, filter by kind, search, delete with confirmation
+  - [x] Trace inspector: per action, perception, recalled memories, prompt (secrets redacted), raw output, tokens, latency
+  - [x] Export soul button
 - **Acceptance criteria:**
-  - [ ] Deleted memory disappears from UI and never appears in later prompts
-  - [ ] Every action in the trace view links to its full trace
-  - [ ] No UI text claims the agent has feelings or consciousness
+  - [x] Deleted memory disappears from UI and never appears in later prompts
+  - [x] Every action in the trace view links to its full trace
+  - [x] No UI text claims the agent has feelings or consciousness
 - **Test / verification:** Component tests; integration test: delete memory → next step's prompt does not contain it; copy review against PROJECT_RULES §10.
-- **Status:** `NOT STARTED`
+- **Status:** `IN REVIEW`
 
 ### MVP-32 · Desktop ↔ Rust runtime integration
 - **ID:** MVP-32

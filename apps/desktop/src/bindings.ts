@@ -13,16 +13,24 @@ export const commands = {
 	listAgents: (options?: InvokeOptions) => typedError<AgentSummary_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_agents", undefined, options)),
 	/**  One agent's profile. */
 	getAgent: (id: string, options?: InvokeOptions) => typedError<AgentDetail_Serialize, CommandError_Serialize>(__TAURI_INVOKE("get_agent", { id }, options)),
+	/**  Edits the soul if its version still matches. */
+	updateAgent: (id: string, edit: AgentEdit_Deserialize, options?: InvokeOptions) => typedError<AgentDetail_Serialize, CommandError_Serialize>(__TAURI_INVOKE("update_agent", { id, edit }, options)),
+	/**  Exports a soul and its memories as JSON. */
+	exportSoul: (id: string, options?: InvokeOptions) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("export_soul", { id }, options)),
 	/**  Creates an agent from the wizard input. */
 	createAgent: (draft: AgentDraft_Deserialize, options?: InvokeOptions) => typedError<AgentSummary_Serialize, CommandError_Serialize>(__TAURI_INVOKE("create_agent", { draft }, options)),
 	/**  Deletes an agent and all its local data. */
 	deleteAgent: (id: string, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_agent", { id }, options)),
 	/**  An agent's memories, optionally filtered by kind. */
 	listMemories: (id: string, kind: string | null, options?: InvokeOptions) => typedError<MemoryView[], CommandError_Serialize>(__TAURI_INVOKE("list_memories", { id, kind }, options)),
+	/**  Searches memory text, optionally filtering by kind. */
+	searchMemories: (id: string, query: string, kind: string | null, options?: InvokeOptions) => typedError<MemoryView[], CommandError_Serialize>(__TAURI_INVOKE("search_memories", { id, query, kind }, options)),
 	/**  Deletes one memory. */
 	deleteMemory: (memoryId: string, options?: InvokeOptions) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_memory", { memoryId }, options)),
 	/**  An agent's recent steps. */
 	listTraces: (id: string, limit: number, options?: InvokeOptions) => typedError<TraceView[], CommandError_Serialize>(__TAURI_INVOKE("list_traces", { id, limit }, options)),
+	/**  Loads one step with its perception, recall and redacted prompt. */
+	getTrace: (id: string, stepId: number, options?: InvokeOptions) => typedError<TraceDetail_Serialize, CommandError_Serialize>(__TAURI_INVOKE("get_trace", { id, stepId }, options)),
 	/**  Budget use in the current hour. */
 	usageSummary: (id: string, options?: InvokeOptions) => typedError<UsageView, CommandError_Serialize>(__TAURI_INVOKE("usage_summary", { id }, options)),
 	/**  Current settings. */
@@ -55,14 +63,22 @@ export type AgentDetail_Deserialize = {
 	values: string[],
 	/**  Speaking style. */
 	style: string,
-	/**  Goals. */
+	/**  Goals the user set (editable). */
 	goals: GoalDto[],
+	/**  Sub-goals the agent derived from the user's goals (read-only). */
+	sub_goals: GoalDto[],
 	/**  Simulated drives. */
 	drives: DrivesDto,
 	/**  Provider configuration. */
 	mind: MindDto,
 	/**  Soul version (increments on every edit). */
 	soul_version: number,
+	/**  Reason of the latest lifecycle event. */
+	state_reason?: string | null,
+	/**  Time of the latest lifecycle event. */
+	state_since?: string | null,
+	/**  Location observed in the latest trace. */
+	location?: string | null,
 };
 
 /**  Everything the profile screen shows about an agent. */
@@ -75,14 +91,22 @@ export type AgentDetail_Serialize = {
 	values: string[],
 	/**  Speaking style. */
 	style: string,
-	/**  Goals. */
+	/**  Goals the user set (editable). */
 	goals: GoalDto[],
+	/**  Sub-goals the agent derived from the user's goals (read-only). */
+	sub_goals: GoalDto[],
 	/**  Simulated drives. */
 	drives: DrivesDto,
 	/**  Provider configuration. */
 	mind: MindDto,
 	/**  Soul version (increments on every edit). */
 	soul_version: number,
+	/**  Reason of the latest lifecycle event. */
+	state_reason: string | null,
+	/**  Time of the latest lifecycle event. */
+	state_since: string | null,
+	/**  Location observed in the latest trace. */
+	location: string | null,
 };
 
 /**  Input of `create_agent`: the wizard's four steps. */
@@ -130,6 +154,45 @@ export type AgentDraft_Serialize = {
 	mind: MindDto,
 	/**  Step 4: optional fallback chat provider. */
 	fallback: FallbackDraft | null,
+};
+
+/**  Editable soul fields and the version the user started editing. */
+export type AgentEdit = AgentEdit_Serialize | AgentEdit_Deserialize;
+
+/**  Editable soul fields and the version the user started editing. */
+export type AgentEdit_Deserialize = {
+	/**  Version of the soul when editing began. */
+	expected_soul_version: number,
+	/**  Short bio. */
+	bio: string,
+	/**  Emoji or color code. */
+	avatar?: string | null,
+	/**  Big Five scores. */
+	big_five: BigFiveDto,
+	/**  Up to five values. */
+	values: string[],
+	/**  Speaking style. */
+	style: string,
+	/**  One to three goals. */
+	goals: GoalDto[],
+};
+
+/**  Editable soul fields and the version the user started editing. */
+export type AgentEdit_Serialize = {
+	/**  Version of the soul when editing began. */
+	expected_soul_version: number,
+	/**  Short bio. */
+	bio: string,
+	/**  Emoji or color code. */
+	avatar: string | null,
+	/**  Big Five scores. */
+	big_five: BigFiveDto,
+	/**  Up to five values. */
+	values: string[],
+	/**  Speaking style. */
+	style: string,
+	/**  One to three goals. */
+	goals: GoalDto[],
 };
 
 /**  One agent in the list. */
@@ -404,6 +467,29 @@ export type ProviderView_Serialize = {
 	local: boolean,
 };
 
+/**  A recalled memory reference with its current content, when still available. */
+export type RecalledMemoryView = RecalledMemoryView_Serialize | RecalledMemoryView_Deserialize;
+
+/**  A recalled memory reference with its current content, when still available. */
+export type RecalledMemoryView_Deserialize = {
+	/**  Memory ID recorded in the trace. */
+	id: string,
+	/**  Memory kind, when available. */
+	kind?: string | null,
+	/**  Current memory content, when available. */
+	content?: string | null,
+};
+
+/**  A recalled memory reference with its current content, when still available. */
+export type RecalledMemoryView_Serialize = {
+	/**  Memory ID recorded in the trace. */
+	id: string,
+	/**  Memory kind, when available. */
+	kind: string | null,
+	/**  Current memory content, when available. */
+	content: string | null,
+};
+
 /**  App settings (PRODUCT_SPEC F6, without providers). */
 export type SettingsDto = {
 	/**  A-LINK URL of the realm server. */
@@ -416,6 +502,41 @@ export type SettingsDto = {
 	budgets: BudgetsDto,
 	/**  Days local message history is kept. */
 	message_retention_days: number,
+};
+
+/**  The full inspection view of one recorded step. */
+export type TraceDetail = TraceDetail_Serialize | TraceDetail_Deserialize;
+
+/**  The full inspection view of one recorded step. */
+export type TraceDetail_Deserialize = {
+	/**  Action, result, timing, and token usage. */
+	view: TraceView,
+	/**  Serialized perception snapshot. */
+	perception: string,
+	/**  Recalled memories in trace order. */
+	recalled: RecalledMemoryView_Deserialize[],
+	/**  Stored digest of the original prompt. */
+	prompt_hash: string,
+	/**  Stored prompt with secrets masked, when available. */
+	prompt?: string | null,
+	/**  Raw model output with secrets masked, when available. */
+	raw_output?: string | null,
+};
+
+/**  The full inspection view of one recorded step. */
+export type TraceDetail_Serialize = {
+	/**  Action, result, timing, and token usage. */
+	view: TraceView,
+	/**  Serialized perception snapshot. */
+	perception: string,
+	/**  Recalled memories in trace order. */
+	recalled: RecalledMemoryView_Serialize[],
+	/**  Stored digest of the original prompt. */
+	prompt_hash: string,
+	/**  Stored prompt with secrets masked, when available. */
+	prompt: string | null,
+	/**  Raw model output with secrets masked, when available. */
+	raw_output: string | null,
 };
 
 /**  One agent-loop step in the trace inspector (prompt text is loaded separately). */

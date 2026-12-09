@@ -49,6 +49,24 @@ async fn get_agent(state: State<'_, AppState>, id: String) -> CommandResult<Agen
     commands::get_agent(&state, &id).await
 }
 
+/// Edits the soul if its version still matches.
+#[tauri::command]
+#[specta::specta]
+async fn update_agent(
+    state: State<'_, AppState>,
+    id: String,
+    edit: AgentEdit,
+) -> CommandResult<AgentDetail> {
+    commands::update_agent(&state, &id, edit).await
+}
+
+/// Exports a soul and its memories as JSON.
+#[tauri::command]
+#[specta::specta]
+async fn export_soul(state: State<'_, AppState>, id: String) -> CommandResult<String> {
+    commands::export_soul(&state, &id).await
+}
+
 /// Creates an agent from the wizard input.
 #[tauri::command]
 #[specta::specta]
@@ -77,6 +95,18 @@ async fn list_memories(
     commands::list_memories(&state, &id, kind).await
 }
 
+/// Searches memory text, optionally filtering by kind.
+#[tauri::command]
+#[specta::specta]
+async fn search_memories(
+    state: State<'_, AppState>,
+    id: String,
+    query: String,
+    kind: Option<String>,
+) -> CommandResult<Vec<MemoryView>> {
+    commands::search_memories(&state, &id, &query, kind).await
+}
+
 /// Deletes one memory.
 #[tauri::command]
 #[specta::specta]
@@ -93,6 +123,17 @@ async fn list_traces(
     limit: u32,
 ) -> CommandResult<Vec<TraceView>> {
     commands::list_traces(&state, &id, limit).await
+}
+
+/// Loads one step with its perception, recall and redacted prompt.
+#[tauri::command]
+#[specta::specta]
+async fn get_trace(
+    state: State<'_, AppState>,
+    id: String,
+    step_id: u32,
+) -> CommandResult<TraceDetail> {
+    commands::get_trace(&state, &id, step_id).await
 }
 
 /// Budget use in the current hour.
@@ -171,11 +212,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             app_info,
             list_agents,
             get_agent,
+            update_agent,
+            export_soul,
             create_agent,
             delete_agent,
             list_memories,
+            search_memories,
             delete_memory,
             list_traces,
+            get_trace,
             usage_summary,
             get_settings,
             update_settings,
