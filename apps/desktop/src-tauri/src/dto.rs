@@ -128,6 +128,31 @@ pub struct AgentDetail {
     pub mind: MindDto,
     /// Soul version (increments on every edit).
     pub soul_version: u32,
+    /// Reason of the latest lifecycle event.
+    pub state_reason: Option<String>,
+    /// Time of the latest lifecycle event.
+    pub state_since: Option<String>,
+    /// Location observed in the latest trace.
+    pub location: Option<String>,
+}
+
+/// Editable soul fields and the version the user started editing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentEdit {
+    /// Version of the soul when editing began.
+    pub expected_soul_version: u32,
+    /// Short bio.
+    pub bio: String,
+    /// Emoji or color code.
+    pub avatar: Option<String>,
+    /// Big Five scores.
+    pub big_five: BigFiveDto,
+    /// Up to five values.
+    pub values: Vec<String>,
+    /// Speaking style.
+    pub style: String,
+    /// One to three goals.
+    pub goals: Vec<GoalDto>,
 }
 
 /// Input of `create_agent`: the wizard's four steps.
@@ -200,6 +225,34 @@ pub struct TraceView {
     pub provider: String,
     /// Time of the step.
     pub created_at: String,
+}
+
+/// A recalled memory reference with its current content, when still available.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RecalledMemoryView {
+    /// Memory ID recorded in the trace.
+    pub id: String,
+    /// Memory kind, when available.
+    pub kind: Option<String>,
+    /// Current memory content, when available.
+    pub content: Option<String>,
+}
+
+/// The full inspection view of one recorded step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct TraceDetail {
+    /// Action, result, timing, and token usage.
+    pub view: TraceView,
+    /// Serialized perception snapshot.
+    pub perception: String,
+    /// Recalled memories in trace order.
+    pub recalled: Vec<RecalledMemoryView>,
+    /// Stored digest of the original prompt.
+    pub prompt_hash: String,
+    /// Stored prompt with secrets masked, when available.
+    pub prompt: Option<String>,
+    /// Raw model output with secrets masked, when available.
+    pub raw_output: Option<String>,
 }
 
 /// Budget use in the current hour.

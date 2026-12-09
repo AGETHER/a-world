@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aworld_core::memory::{MemoryId, MemoryKind};
+use aworld_core::memory::{Memory, MemoryId, MemoryKind};
 use aworld_core::soul::{
     AgentId, BigFive, Drives, FallbackMind, Goal, GoalOrigin, GoalStatus, Identity, Meta,
     MindConfig, Motivation, Personality, Priority, PublicKey, SOUL_SCHEMA, Soul,
@@ -12,7 +12,8 @@ use aworld_core::soul::{
 use aworld_mind::{ApiKey, FallbackProviderConfig};
 use aworld_runtime::identity::SecretStore;
 use aworld_runtime::lifecycle::{AgentState, LifecycleError, TransitionReason};
-use aworld_runtime::{RuntimeConfig, Store};
+use aworld_runtime::soul_transfer::SoulTransferError;
+use aworld_runtime::{RuntimeConfig, StepTrace, Store, StoreError};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::RwLock;
@@ -137,13 +138,39 @@ pub async fn list_agents(state: &AppState) -> Result<Vec<AgentSummary>> {
 /// One agent's profile.
 pub async fn get_agent(state: &AppState, id: &str) -> Result<AgentDetail> {
     let id = parse_agent(id)?;
-    let soul = state
+    let soul = load_soul(state, id).await?;
+    agent_detail(state, soul).await
+}
+
+async fn load_soul(state: &AppState, id: AgentId) -> Result<Soul> {
+    state
         .store
         .get_soul(id)
         .await
         .map_err(storage)?
-        .ok_or_else(|| CommandError::new("not_found", "agent not found"))?;
-    let lifecycle = state.store.agent_state(id).await.map_err(storage)?;
+        .ok_or_else(|| CommandError::new("not_found", "agent not found"))
+}
+
+async fn agent_detail(state: &AppState, soul: Soul) -> Result<AgentDetail> {
+    let id = soul.identity.agent_id;
+    let (lifecycle, state_reason, state_since) = state
+        .store
+        .agent_state_event(id)
+        .await
+        .map_err(storage)?
+        .map_or((None, None, None), |(status, reason, at)| {
+            (Some(status), Some(reason), Some(time_string(at)))
+        });
+    let location = state
+        .store
+        .traces()
+        .list_recent_traces(id, 1)
+        .await
+        .map_err(storage)?
+        .first()
+        .and_then(|trace| serde_json::from_str::<serde_json::Value>(&trace.perception).ok())
+        .and_then(|perception| perception["location"].as_str().map(str::to_owned))
+        .filter(|location| !location.trim().is_empty());
     let b = soul.personality.big_five;
     Ok(AgentDetail {
         summary: summary(&soul, lifecycle),
@@ -177,6 +204,9 @@ pub async fn get_agent(state: &AppState, id: &str) -> Result<AgentDetail> {
             embedding_model: soul.meta.mind.embedding_model.clone(),
         },
         soul_version: u32::try_from(soul.meta.soul_version).unwrap_or(u32::MAX),
+        state_reason,
+        state_since,
+        location,
     })
 }
 
@@ -187,6 +217,45 @@ fn parse_priority(value: &str, field: String) -> Result<Priority> {
         "high" => Ok(Priority::High),
         _ => Err(CommandError::new("invalid", "priority must be low, medium or high").on(field)),
     }
+}
+
+fn input_goals(goals: &[GoalDto]) -> Result<Vec<Goal>> {
+    if !(1..=3).contains(&goals.len()) {
+        return Err(CommandError::new("invalid", "enter one to three goals").on("goals"));
+    }
+    goals
+        .iter()
+        .enumerate()
+        .map(|(i, goal)| {
+            Ok(Goal {
+                id: Uuid::now_v7(),
+                text: goal.text.trim().to_owned(),
+                origin: GoalOrigin::User,
+                parent_id: None,
+                priority: parse_priority(&goal.priority, format!("goals[{i}].priority"))?,
+                status: GoalStatus::Active,
+                progress_note: String::new(),
+            })
+        })
+        .collect()
+}
+
+fn big_five(b: BigFiveDto) -> BigFive {
+    BigFive {
+        openness: b.openness,
+        conscientiousness: b.conscientiousness,
+        extraversion: b.extraversion,
+        agreeableness: b.agreeableness,
+        neuroticism: b.neuroticism,
+    }
+}
+
+fn input_values(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect()
 }
 
 /// Builds a soul from the wizard input. Field rules are the soul's own (`Soul::validate`).
@@ -228,23 +297,7 @@ fn soul_from_draft(
             })
         }
     };
-    let goals = draft
-        .goals
-        .iter()
-        .enumerate()
-        .map(|(i, goal)| {
-            Ok(Goal {
-                id: Uuid::now_v7(),
-                text: goal.text.trim().to_owned(),
-                origin: GoalOrigin::User,
-                parent_id: None,
-                priority: parse_priority(&goal.priority, format!("goals[{i}].priority"))?,
-                status: GoalStatus::Active,
-                progress_note: String::new(),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    let b = draft.big_five;
+    let goals = input_goals(&draft.goals)?;
     let soul = Soul {
         schema: SOUL_SCHEMA.to_owned(),
         identity: Identity {
@@ -258,19 +311,8 @@ fn soul_from_draft(
             owner_label: None,
         },
         personality: Personality {
-            big_five: BigFive {
-                openness: b.openness,
-                conscientiousness: b.conscientiousness,
-                extraversion: b.extraversion,
-                agreeableness: b.agreeableness,
-                neuroticism: b.neuroticism,
-            },
-            values: draft
-                .values
-                .iter()
-                .map(|v| v.trim().to_owned())
-                .filter(|v| !v.is_empty())
-                .collect(),
+            big_five: big_five(draft.big_five),
+            values: input_values(&draft.values),
             style: draft.style.trim().to_owned(),
             quirks: Vec::new(),
         },
@@ -344,6 +386,76 @@ pub async fn create_agent(state: &AppState, draft: AgentDraft) -> Result<AgentSu
     Ok(summary(&born, lifecycle))
 }
 
+fn soul_write_error(err: StoreError) -> CommandError {
+    match err {
+        StoreError::Conflict { .. } => {
+            CommandError::new("conflict", "the soul changed since it was loaded")
+        }
+        StoreError::ReadOnly(_) => CommandError::new("conflict", "the agent is read-only"),
+        StoreError::NotFound(_) => CommandError::new("not_found", "agent not found"),
+        StoreError::Invalid(err) => CommandError::new("invalid", err.reason).on(err.field),
+        other => storage(other),
+    }
+}
+
+/// Updates the editable profile using the version the user read.
+pub async fn update_agent(state: &AppState, id: &str, edit: AgentEdit) -> Result<AgentDetail> {
+    let mut soul = load_soul(state, parse_agent(id)?).await?;
+    let expected = u64::from(edit.expected_soul_version);
+    if soul.meta.soul_version != expected {
+        return Err(CommandError::new(
+            "conflict",
+            "the soul changed since it was loaded",
+        ));
+    }
+    soul.identity.bio = edit.bio.trim().to_owned();
+    soul.identity.avatar = edit.avatar.filter(|avatar| !avatar.trim().is_empty());
+    soul.personality.big_five = big_five(edit.big_five);
+    soul.personality.values = input_values(&edit.values);
+    soul.personality.style = edit.style.trim().to_owned();
+    let mut goals = input_goals(&edit.goals)?;
+    // The UI sends text without goal IDs. Match each unchanged text once to keep its progress.
+    let mut prior = std::mem::take(&mut soul.motivation.goals);
+    for goal in &mut goals {
+        if let Some(index) = prior
+            .iter()
+            .position(|existing| existing.origin == GoalOrigin::User && existing.text == goal.text)
+        {
+            let mut existing = prior.remove(index);
+            existing.priority = goal.priority;
+            *goal = existing;
+        }
+    }
+    let retained_user_ids: Vec<_> = goals.iter().map(|goal| goal.id).collect();
+    goals.extend(prior.into_iter().filter(|goal| {
+        goal.origin == GoalOrigin::Agent
+            && goal
+                .parent_id
+                .is_some_and(|id| retained_user_ids.contains(&id))
+    }));
+    soul.motivation.goals = goals;
+    state
+        .store
+        .update_soul(&mut soul)
+        .await
+        .map_err(soul_write_error)?;
+    agent_detail(state, soul).await
+}
+
+/// Exports a local soul and its memories as JSON.
+pub async fn export_soul(state: &AppState, id: &str) -> Result<String> {
+    state
+        .store
+        .export_soul(parse_agent(id)?)
+        .await
+        .map_err(|err| match err {
+            SoulTransferError::Store(StoreError::NotFound(_)) => {
+                CommandError::new("not_found", "agent not found")
+            }
+            other => storage(other),
+        })
+}
+
 /// Deletes an agent and all its local data after the user confirmed.
 pub async fn delete_agent(state: &AppState, id: &str) -> Result<()> {
     let id = parse_agent(id)?;
@@ -384,16 +496,35 @@ pub async fn list_memories(
         .list_memories(id, kind)
         .await
         .map_err(storage)?;
-    Ok(memories
-        .into_iter()
-        .map(|m| MemoryView {
-            id: m.id.as_uuid().to_string(),
-            kind: format!("{:?}", m.kind).to_lowercase(),
-            content: m.content,
-            importance: m.importance,
-            created_at: time_string(m.created_at),
-        })
-        .collect())
+    Ok(memories.into_iter().map(memory_view).collect())
+}
+
+fn memory_view(memory: Memory) -> MemoryView {
+    MemoryView {
+        id: memory.id.as_uuid().to_string(),
+        kind: memory.kind.as_str().to_owned(),
+        content: memory.content,
+        importance: memory.importance,
+        created_at: time_string(memory.created_at),
+    }
+}
+
+/// Searches an agent's memories by literal text and optional kind.
+pub async fn search_memories(
+    state: &AppState,
+    id: &str,
+    query: &str,
+    kind: Option<String>,
+) -> Result<Vec<MemoryView>> {
+    let id = parse_agent(id)?;
+    let kind = kind.as_deref().map(parse_kind).transpose()?;
+    let memories = state
+        .store
+        .memories()
+        .search_memories(id, query, kind)
+        .await
+        .map_err(storage)?;
+    Ok(memories.into_iter().map(memory_view).collect())
 }
 
 /// Deletes one memory (hard delete, A_SOUL_SPEC §2.3).
@@ -422,20 +553,98 @@ pub async fn list_traces(state: &AppState, id: &str, limit: u32) -> Result<Vec<T
         .list_recent_traces(id, limit.min(500) as usize)
         .await
         .map_err(storage)?;
-    Ok(traces
-        .into_iter()
-        .map(|t| TraceView {
-            step_id: u32::try_from(t.step_id).unwrap_or(u32::MAX),
-            tick: u32::try_from(t.tick).unwrap_or(u32::MAX),
-            action: serde_json::to_string(&t.action).unwrap_or_default(),
-            result: serde_json::to_string(&t.result).unwrap_or_default(),
-            input_tokens: t.tokens.input_tokens,
-            output_tokens: t.tokens.output_tokens,
-            latency_ms: u32::try_from(t.latency_ms).unwrap_or(u32::MAX),
-            provider: t.provider,
-            created_at: time_string(t.created_at),
-        })
-        .collect())
+    Ok(traces.iter().map(trace_view).collect())
+}
+
+fn trace_view(trace: &StepTrace) -> TraceView {
+    TraceView {
+        step_id: u32::try_from(trace.step_id).unwrap_or(u32::MAX),
+        tick: u32::try_from(trace.tick).unwrap_or(u32::MAX),
+        action: serde_json::to_string(&trace.action).unwrap_or_default(),
+        result: serde_json::to_string(&trace.result).unwrap_or_default(),
+        input_tokens: trace.tokens.input_tokens,
+        output_tokens: trace.tokens.output_tokens,
+        latency_ms: u32::try_from(trace.latency_ms).unwrap_or(u32::MAX),
+        provider: trace.provider.clone(),
+        created_at: time_string(trace.created_at),
+    }
+}
+
+/// Masks saved provider keys (literal and JSON-escaped) and tokens with common API key prefixes.
+fn redact_trace_text(mut text: String, keys: &[ApiKey]) -> String {
+    for key in keys {
+        let literal = key.expose();
+        let json = serde_json::Value::String(literal.clone()).to_string();
+        let escaped = &json[1..json.len() - 1];
+        let untrusted = escaped.replace('<', r"\u003c").replace('>', r"\u003e");
+        for secret in [&untrusted, escaped, literal] {
+            if !secret.is_empty() {
+                text = text.replace(secret, "[redacted]");
+            }
+        }
+    }
+    let is_token = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut redacted = String::with_capacity(text.len());
+    for chunk in text.split_inclusive(|c| !is_token(c)) {
+        let token = chunk.trim_end_matches(|c| !is_token(c));
+        let looks_like_key = ["sk-", "sk_", "xai-", "AIza", "gsk_", "hf_", "pplx-"]
+            .iter()
+            .any(|prefix| {
+                token
+                    .strip_prefix(prefix)
+                    .is_some_and(|suffix| suffix.len() >= 8)
+            });
+        redacted.push_str(if looks_like_key { "[redacted]" } else { token });
+        redacted.push_str(&chunk[token.len()..]);
+    }
+    redacted
+}
+
+/// Loads one trace and resolves its recalled memory IDs against the current store.
+pub async fn get_trace(state: &AppState, id: &str, step_id: u32) -> Result<TraceDetail> {
+    let id = parse_agent(id)?;
+    let trace = state
+        .store
+        .traces()
+        .get_trace(id, u64::from(step_id))
+        .await
+        .map_err(storage)?
+        .ok_or_else(|| CommandError::new("not_found", "trace not found"))?;
+    let mut recalled = Vec::with_capacity(trace.recalled_ids.len());
+    let memories = state.store.memories();
+    for &memory_id in &trace.recalled_ids {
+        let memory = memories
+            .get_memory(memory_id)
+            .await
+            .map_err(storage)?
+            .filter(|memory| memory.agent_id == id);
+        recalled.push(RecalledMemoryView {
+            id: memory_id.as_uuid().to_string(),
+            kind: memory
+                .as_ref()
+                .map(|memory| memory.kind.as_str().to_owned()),
+            content: memory.map(|memory| memory.content),
+        });
+    }
+    let view = trace_view(&trace);
+    let mut keys = Vec::new();
+    if trace.prompt.is_some() || trace.raw_output.is_some() {
+        for profile in state.providers.read().await.iter() {
+            if let Some(key) = providers::stored_key(state.keychain.as_ref(), &profile.id)? {
+                keys.push(key);
+            }
+        }
+        // Replace longer keys first so overlapping saved keys are fully masked.
+        keys.sort_by_key(|key| std::cmp::Reverse(key.expose().len()));
+    }
+    Ok(TraceDetail {
+        view,
+        perception: trace.perception,
+        recalled,
+        prompt_hash: trace.prompt_hash,
+        prompt: trace.prompt.map(|text| redact_trace_text(text, &keys)),
+        raw_output: trace.raw_output.map(|text| redact_trace_text(text, &keys)),
+    })
 }
 
 /// Budget use of the current hour.
