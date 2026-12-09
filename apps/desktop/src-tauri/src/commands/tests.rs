@@ -448,7 +448,7 @@ async fn profile_edits_are_versioned_and_exported() {
 
 #[tokio::test]
 async fn deleted_memory_is_absent_from_next_step_and_trace_inspector_resolves_recall() {
-    use aworld_core::memory::MemoryEmbedding;
+    use aworld_core::memory::Embedding;
     use aworld_mind::{Completion, MockEmbeddingBatch, MockProvider, TokenUsage};
     use aworld_runtime::{AgentLoop, AgentLoopConfig, InMemoryActionSink, StepInput};
 
@@ -478,7 +478,7 @@ async fn deleted_memory_is_absent_from_next_step_and_trace_inspector_resolves_re
             agent_id: id,
             kind,
             content: content.into(),
-            embedding: Some(MemoryEmbedding::new("embo-01", vec![1.0, 0.0]).unwrap()),
+            embedding: Some(Embedding::new("embo-01", vec![1.0, 0.0]).unwrap()),
             importance: 9,
             created_at: OffsetDateTime::now_utc(),
             last_accessed_at: None,
@@ -604,4 +604,48 @@ async fn deleted_memory_is_absent_from_next_step_and_trace_inspector_resolves_re
         }
     );
     assert_eq!(get_agent(&state, &created.id).await.unwrap().location, None);
+}
+
+#[tokio::test]
+async fn profile_edit_keeps_agent_sub_goals_separate() {
+    let state = state().await;
+    let created = create_agent(&state, draft("Ada")).await.unwrap();
+    let agent_id = parse_agent(&created.id).unwrap();
+    let mut soul = state.store.get_soul(agent_id).await.unwrap().unwrap();
+    let parent = soul.motivation.goals[0].id;
+    soul.motivation.goals.push(Goal {
+        id: Uuid::now_v7(),
+        text: "Find the map shelf".into(),
+        origin: GoalOrigin::Agent,
+        parent_id: Some(parent),
+        priority: Priority::Medium,
+        status: GoalStatus::Active,
+        progress_note: String::new(),
+    });
+    state.store.update_soul(&mut soul).await.unwrap();
+
+    let before = get_agent(&state, &created.id).await.unwrap();
+    assert_eq!(before.goals.len(), 1);
+    assert_eq!(before.sub_goals.len(), 1);
+    assert_eq!(before.sub_goals[0].text, "Find the map shelf");
+
+    // The form sends back only the user goals it shows; nothing else changes.
+    let edit = AgentEdit {
+        expected_soul_version: before.soul_version,
+        bio: "Draws maps.".into(),
+        avatar: before.summary.avatar.clone(),
+        big_five: before.big_five,
+        values: before.values.clone(),
+        style: before.style.clone(),
+        goals: before.goals.clone(),
+    };
+    let after = update_agent(&state, &created.id, edit).await.unwrap();
+    assert_eq!(after.goals, before.goals);
+    assert_eq!(after.sub_goals, before.sub_goals);
+    let stored = state.store.get_soul(agent_id).await.unwrap().unwrap();
+    assert_eq!(stored.motivation.goals.len(), 2);
+    assert_eq!(
+        stored.motivation.goals[1].parent_id,
+        Some(stored.motivation.goals[0].id)
+    );
 }

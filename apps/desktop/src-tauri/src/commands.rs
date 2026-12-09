@@ -151,16 +151,31 @@ async fn load_soul(state: &AppState, id: AgentId) -> Result<Soul> {
         .ok_or_else(|| CommandError::new("not_found", "agent not found"))
 }
 
+/// Goals of one origin. User goals are editable; agent sub-goals are shown read-only.
+fn goal_views(soul: &Soul, origin: GoalOrigin) -> Vec<GoalDto> {
+    soul.motivation
+        .goals
+        .iter()
+        .filter(|goal| goal.origin == origin)
+        .map(|goal| GoalDto {
+            text: goal.text.clone(),
+            priority: priority_name(goal.priority).to_owned(),
+            status: status_name(goal.status),
+        })
+        .collect()
+}
+
 async fn agent_detail(state: &AppState, soul: Soul) -> Result<AgentDetail> {
     let id = soul.identity.agent_id;
-    let (lifecycle, state_reason, state_since) = state
-        .store
-        .agent_state_event(id)
-        .await
-        .map_err(storage)?
-        .map_or((None, None, None), |(status, reason, at)| {
-            (Some(status), Some(reason), Some(time_string(at)))
-        });
+    let (lifecycle, state_reason, state_since) =
+        match state.store.agent_state_event(id).await.map_err(storage)? {
+            Some((status, reason, at)) => (Some(status), Some(reason), Some(time_string(at))),
+            None => (
+                state.store.agent_state(id).await.map_err(storage)?,
+                None,
+                None,
+            ),
+        };
     let location = state
         .store
         .traces()
@@ -183,16 +198,8 @@ async fn agent_detail(state: &AppState, soul: Soul) -> Result<AgentDetail> {
         },
         values: soul.personality.values.clone(),
         style: soul.personality.style.clone(),
-        goals: soul
-            .motivation
-            .goals
-            .iter()
-            .map(|goal| GoalDto {
-                text: goal.text.clone(),
-                priority: priority_name(goal.priority).to_owned(),
-                status: status_name(goal.status),
-            })
-            .collect(),
+        goals: goal_views(&soul, GoalOrigin::User),
+        sub_goals: goal_views(&soul, GoalOrigin::Agent),
         drives: DrivesDto {
             social: soul.motivation.drives.social,
             curiosity: soul.motivation.drives.curiosity,
@@ -629,8 +636,15 @@ pub async fn get_trace(state: &AppState, id: &str, step_id: u32) -> Result<Trace
     let view = trace_view(&trace);
     let mut keys = Vec::new();
     if trace.prompt.is_some() || trace.raw_output.is_some() {
-        for profile in state.providers.read().await.iter() {
-            if let Some(key) = providers::stored_key(state.keychain.as_ref(), &profile.id)? {
+        let provider_ids: Vec<String> = state
+            .providers
+            .read()
+            .await
+            .iter()
+            .map(|profile| profile.id.clone())
+            .collect();
+        for provider_id in &provider_ids {
+            if let Some(key) = providers::stored_key(state.keychain.as_ref(), provider_id)? {
                 keys.push(key);
             }
         }

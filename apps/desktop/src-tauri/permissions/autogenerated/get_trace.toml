@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-trace"
+description = "Enables the get_trace command without any pre-configured scope."
+commands.allow = ["get_trace"]
+
+[[permission]]
+identifier = "deny-get-trace"
+description = "Denies the get_trace command without any pre-configured scope."
+commands.deny = ["get_trace"]

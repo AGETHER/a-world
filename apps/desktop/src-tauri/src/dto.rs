@@ -120,8 +120,10 @@ pub struct AgentDetail {
     pub values: Vec<String>,
     /// Speaking style.
     pub style: String,
-    /// Goals.
+    /// Goals the user set (editable).
     pub goals: Vec<GoalDto>,
+    /// Sub-goals the agent derived from the user's goals (read-only).
+    pub sub_goals: Vec<GoalDto>,
     /// Simulated drives.
     pub drives: DrivesDto,
     /// Provider configuration.
