@@ -23,23 +23,6 @@ interface CustomizePanelProps {
   onClearColour: (category: ColourCategoryId) => void;
 }
 
-/** Tab tint per category: pastel background, readable ink. */
-const TINT: Record<CategoryId, string> = {
-  body: "aria-selected:bg-[#dcf1e2] aria-selected:text-[#1f5e33]",
-  face: "aria-selected:bg-[#fde3df] aria-selected:text-[#8a2d22]",
-  eyes: "aria-selected:bg-[#dbeefb] aria-selected:text-[#1d4f7a]",
-  brows: "aria-selected:bg-[#f3e4d6] aria-selected:text-[#5b3519]",
-  nose: "aria-selected:bg-[#d8f3ea] aria-selected:text-[#17604a]",
-  mouth: "aria-selected:bg-[#fdeccb] aria-selected:text-[#7a5200]",
-  skin: "aria-selected:bg-[#fbe3d0] aria-selected:text-[#8a4b1f]",
-  hair: "aria-selected:bg-[#fde3df] aria-selected:text-[#8a2d22]",
-  beard: "aria-selected:bg-[#f3e4d6] aria-selected:text-[#5b3519]",
-  clothing: "aria-selected:bg-[#dcf1e2] aria-selected:text-[#1f5e33]",
-  dresses: "aria-selected:bg-[#fdeccb] aria-selected:text-[#7a5200]",
-  shoes: "aria-selected:bg-[#dbeefb] aria-selected:text-[#1d4f7a]",
-  accessories: "aria-selected:bg-[#d8f3ea] aria-selected:text-[#17604a]",
-};
-
 function Icon({ category }: { category: CategoryId }) {
   return (
     <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -80,7 +63,7 @@ export function CustomizePanel({
 
   return (
     <div className="flex flex-col gap-3">
-      <div role="tablist" aria-label="Customise" className="grid grid-cols-3 gap-1.5">
+      <div role="tablist" aria-label="Customise" className="flex flex-wrap gap-2">
         {PANEL_TABS.map(({ id, label, parts }) => (
           <button
             key={id}
@@ -95,8 +78,10 @@ export function CustomizePanel({
             tabIndex={id === tab ? 0 : -1}
             onClick={() => onTab(id)}
             onKeyDown={onTabKey}
-            className={`flex flex-col items-center gap-0.5 rounded-xl px-1 py-1.5 text-[11px] leading-tight font-medium text-muted transition hover:bg-[#fbf6ec] ${
-              TINT[parts[0] ?? "body"]
+            className={`block-control inline-flex items-center gap-2 border-2 px-3 py-1.5 text-sm leading-tight font-semibold transition ${
+              id === tab
+                ? "border-accent bg-accent-soft text-ink ring-2 ring-accent"
+                : "border-rule bg-surface text-ink"
             }`}
           >
             <Icon category={parts[0] ?? "body"} />
@@ -109,13 +94,11 @@ export function CustomizePanel({
         role="tabpanel"
         id="chw-options"
         aria-labelledby={`chw-tab-${current.id}`}
-        className="rounded-3xl bg-[#fbf7ef] p-3"
+        className="rounded-[var(--radius-block)] bg-well p-3"
       >
         {current.parts.map((part) => (
           <section key={part} className="mb-3 last:mb-0">
-            <h3 className="mb-1.5 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
-              {PART_HEADING[part]}
-            </h3>
+            <h3 className="mb-1.5 px-1 text-sm font-bold text-ink">{PART_HEADING[part]}</h3>
             <div
               role="radiogroup"
               aria-label={`${PART_HEADING[part]} options`}
@@ -130,8 +113,8 @@ export function CustomizePanel({
                     role="radio"
                     aria-checked={checked}
                     onClick={() => onSelect(part, option.id)}
-                    className={`relative flex flex-col items-center gap-1 rounded-2xl bg-white px-2 py-2 text-center text-xs shadow-sm transition hover:-translate-y-0.5 ${
-                      checked ? "ring-[3px] ring-[#2f7d47]" : "ring-1 ring-black/5"
+                    className={`relative flex flex-col items-center gap-1 rounded-[var(--radius-block)] bg-surface px-2 py-2 text-center text-xs text-ink transition ${
+                      checked ? "ring-[3px] ring-accent" : "ring-1 ring-rule"
                     }`}
                   >
                     {isShapeCategory(part) ? (
@@ -139,7 +122,7 @@ export function CustomizePanel({
                     ) : (
                       <span
                         aria-hidden="true"
-                        className="h-9 w-9 rounded-full ring-1 ring-black/10"
+                        className="h-9 w-9 rounded-full ring-1 ring-rule"
                         style={{
                           background:
                             option.id === NONE
@@ -152,7 +135,7 @@ export function CustomizePanel({
                     {checked && (
                       <span
                         aria-hidden="true"
-                        className="absolute top-1 right-1 grid h-4 w-4 place-items-center rounded-full bg-[#2f7d47] text-[10px] text-white"
+                        className="absolute top-1 right-1 grid h-4 w-4 place-items-center rounded-full bg-accent text-[10px] text-accent-ink"
                       >
                         ✓
                       </span>

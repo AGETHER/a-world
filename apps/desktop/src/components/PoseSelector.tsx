@@ -33,9 +33,9 @@ export function PoseSelector({ pose, onPose }: PoseSelectorProps) {
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[2rem] bg-white px-4 py-3 shadow-sm ring-1 ring-black/5">
-      <span className="text-sm font-medium text-muted">Preview pose</span>
-      <div role="radiogroup" aria-label="Preview pose" className="flex gap-2">
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[var(--radius-block)] bg-surface px-4 py-3 ring-1 ring-rule">
+      <span className="text-sm font-semibold text-ink">Preview pose</span>
+      <div role="radiogroup" aria-label="Preview pose" className="flex flex-wrap gap-2">
         {POSES.map((option, index) => {
           const checked = option.id === pose;
           return (
@@ -50,10 +50,10 @@ export function PoseSelector({ pose, onPose }: PoseSelectorProps) {
               tabIndex={checked ? 0 : -1}
               onClick={() => onPose(option.id)}
               onKeyDown={(event) => onKeyDown(event, index)}
-              className={`rounded-full px-4 py-1.5 text-sm font-medium transition ${
+              className={`block-control border-2 px-3 py-1.5 text-sm font-semibold transition ${
                 checked
-                  ? "bg-[#2f7d47] text-white shadow-sm"
-                  : "bg-[#fbf6ec] text-ink ring-1 ring-black/10 hover:bg-[#f4ecda]"
+                  ? "border-accent bg-accent text-accent-ink"
+                  : "border-rule bg-surface text-ink"
               }`}
             >
               {option.label}
@@ -61,7 +61,7 @@ export function PoseSelector({ pose, onPose }: PoseSelectorProps) {
           );
         })}
       </div>
-      <p className="text-xs text-muted">
+      <p className="text-sm text-muted">
         A pose for the preview only: it is not saved with the look.
       </p>
     </div>

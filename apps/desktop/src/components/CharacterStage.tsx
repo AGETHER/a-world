@@ -54,10 +54,7 @@ function webglAvailable(): boolean {
  */
 export function ContextLostNotice() {
   return (
-    <p
-      role="status"
-      className="absolute inset-0 grid place-items-center p-8 text-center text-muted"
-    >
+    <p role="status" className="absolute inset-0 grid place-items-center p-8 text-center text-ink">
       The 3D preview paused because the graphics device was reset.
     </p>
   );
@@ -400,10 +397,10 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
   }
 
   const tool =
-    "grid h-10 w-10 place-items-center rounded-full bg-white/90 text-lg text-ink shadow-sm ring-1 ring-black/5 transition hover:-translate-y-0.5 hover:bg-white";
+    "block-control grid h-10 w-10 place-items-center rounded-full! bg-surface text-lg text-ink ring-1 ring-rule";
 
   return (
-    <div className="relative flex-1 min-h-[26rem] w-full overflow-hidden rounded-[2rem] bg-[radial-gradient(circle_at_50%_35%,#fffdf6_0%,#fdf1d8_55%,#f7e2c4_100%)]">
+    <div className="relative flex-1 min-h-[26rem] w-full overflow-hidden rounded-[var(--radius-block)] bg-[radial-gradient(circle_at_50%_35%,var(--color-stage-top)_0%,var(--color-stage-mid)_55%,var(--color-stage-low)_100%)]">
       <div
         ref={host}
         tabIndex={0}
@@ -413,17 +410,15 @@ export function CharacterStage({ look, pose = "neutral" }: { look: Look; pose?: 
         onKeyDown={onKeyDown}
       />
       {failed && (
-        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-8 text-center text-muted">
+        <div className="absolute inset-0 grid place-items-center overflow-y-auto p-8 text-center text-ink">
           <div className="w-full max-w-xs">
             {/* The message is the only live part: the summary below changes with the look
                 and would be read out again on every change. */}
-            <p role="alert" className="text-sm">
+            <p role="alert" className="text-sm font-semibold">
               3D preview needs WebGL, which this device does not offer.
             </p>
-            <p className="mt-4 text-left text-xs font-semibold tracking-wide uppercase">
-              Your look
-            </p>
-            <ul className="mt-1 space-y-0.5 text-left text-xs">
+            <p className="mt-4 text-left text-sm font-bold">Your look</p>
+            <ul className="mt-1 space-y-0.5 text-left text-sm">
               {describeLook(look).map((line) => (
                 <li key={line}>{line}</li>
               ))}

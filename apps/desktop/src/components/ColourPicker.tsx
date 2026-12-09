@@ -9,6 +9,7 @@ import {
   type ColourCategoryId,
   type Look,
 } from "../lib/workshop";
+import { QuietButton } from "./Field";
 
 interface ColourPickerProps {
   category: ColourCategoryId;
@@ -125,18 +126,16 @@ export function ColourPicker({ category, look, onColour, onClear }: ColourPicker
 
   return (
     <section className="mt-3">
-      <h3 className="mb-1.5 px-1 text-[11px] font-semibold tracking-wide text-muted uppercase">
-        {heading} colour
-      </h3>
+      <h3 className="mb-1.5 px-1 text-sm font-bold text-ink">{heading} colour</h3>
       {look[category] === NONE && (
-        <p className="mb-1.5 px-1 text-xs text-muted">
+        <p className="mb-1.5 px-1 text-sm text-muted">
           No {heading.toLowerCase()} picked: the colour shows once you pick one.
         </p>
       )}
       <div
         role="radiogroup"
         aria-label={`${heading} colour`}
-        className="grid grid-cols-7 gap-1.5 rounded-2xl bg-white p-2 shadow-sm ring-1 ring-black/5"
+        className="grid grid-cols-7 gap-1.5 rounded-[var(--radius-block)] bg-surface p-2 ring-1 ring-rule"
       >
         {swatches.map((swatch, i) => (
           <button
@@ -153,7 +152,7 @@ export function ColourPicker({ category, look, onColour, onClear }: ColourPicker
             onClick={swatch.pick}
             onKeyDown={(e) => onKey(e, i)}
             className={`grid h-8 w-8 place-items-center rounded-full ${
-              swatch.checked ? "ring-[3px] ring-[#2f7d47] ring-offset-2" : ""
+              swatch.checked ? "ring-[3px] ring-accent ring-offset-2 ring-offset-surface" : ""
             }`}
           >
             <span
@@ -167,7 +166,7 @@ export function ColourPicker({ category, look, onColour, onClear }: ColourPicker
 
       <div className="mt-2 flex flex-wrap items-end gap-2 px-1">
         <div className="flex flex-col gap-1">
-          <label htmlFor={inputId} className="text-xs text-muted">
+          <label htmlFor={inputId} className="text-sm font-medium text-ink">
             Custom hex colour
           </label>
           <input
@@ -185,26 +184,20 @@ export function ColourPicker({ category, look, onColour, onClear }: ColourPicker
                 apply();
               }
             }}
-            className="w-28 rounded-lg bg-white px-2 py-1.5 font-mono text-sm ring-1 ring-black/15 aria-[invalid=true]:ring-2 aria-[invalid=true]:ring-[#b3261e]"
+            className="w-28 rounded-[var(--radius-block)] border-2 border-rule bg-field px-2 py-1.5 font-mono text-sm text-ink aria-[invalid=true]:border-danger"
           />
         </div>
-        <button
-          type="button"
-          onClick={apply}
-          className="rounded-full bg-white px-3 py-1.5 text-sm ring-1 ring-black/15 hover:bg-[#fffaf0]"
-        >
-          Apply
-        </button>
+        <QuietButton onClick={apply}>Apply</QuietButton>
         <input
           ref={native}
           type="color"
           aria-label={`Pick a custom ${heading.toLowerCase()} colour`}
           defaultValue={custom ?? option.color}
-          className="h-8 w-10 cursor-pointer rounded-lg bg-white ring-1 ring-black/15"
+          className="h-8 w-10 cursor-pointer rounded-[var(--radius-block)] border-2 border-rule bg-field"
         />
       </div>
       {error && (
-        <p id={errorId} role="alert" className="mt-1 px-1 text-xs text-[#b3261e]">
+        <p id={errorId} role="alert" className="mt-1 px-1 text-sm text-danger">
           {error}
         </p>
       )}

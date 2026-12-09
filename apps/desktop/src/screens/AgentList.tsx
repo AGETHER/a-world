@@ -64,29 +64,41 @@ export function AgentList({
       )}
       {load.kind === "ready" && load.agents.length > 0 && (
         <ul className="mt-8 divide-y divide-rule border-y border-rule">
-          {load.agents.map((agent) => (
-            <li
-              key={agent.id}
-              className="py-5"
-              aria-current={agent.id === highlight ? "true" : undefined}
-            >
-              <div className="flex items-baseline justify-between gap-4">
-                <h2 className="text-xl">
-                  {agent.avatar && !agent.avatar.startsWith("#") && (
-                    <span className="mr-2">{agent.avatar}</span>
+          {load.agents.map((agent) => {
+            // A colour avatar is a small square of that colour; an emoji is shown as it is.
+            const colour = agent.avatar?.startsWith("#") ? agent.avatar : null;
+            const emoji = agent.avatar && !colour ? agent.avatar : null;
+            return (
+              <li
+                key={agent.id}
+                className="flex items-start gap-3 py-5"
+                aria-current={agent.id === highlight ? "true" : undefined}
+              >
+                {colour && (
+                  <span
+                    aria-hidden="true"
+                    className="mt-1 h-8 w-8 shrink-0 rounded-lg"
+                    style={{ background: colour }}
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-4">
+                    <h2 className="text-xl">
+                      {emoji && <span className="mr-2">{emoji}</span>}
+                      {agent.name}
+                    </h2>
+                    <span className="shrink-0 text-sm text-muted">
+                      {STATE_LABELS[agent.state] ?? agent.state}
+                    </span>
+                  </div>
+                  {agent.bio && <p className="mt-1 text-muted">{agent.bio}</p>}
+                  {agent.id === highlight && (
+                    <p className="mt-2 text-sm text-accent-text">Created just now.</p>
                   )}
-                  {agent.name}
-                </h2>
-                <span className="shrink-0 text-sm text-muted">
-                  {STATE_LABELS[agent.state] ?? agent.state}
-                </span>
-              </div>
-              {agent.bio && <p className="mt-1 text-muted">{agent.bio}</p>}
-              {agent.id === highlight && (
-                <p className="mt-2 text-sm text-accent">Created just now.</p>
-              )}
-            </li>
-          ))}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </article>
