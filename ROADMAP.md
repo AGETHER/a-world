@@ -74,6 +74,8 @@ Phase 2 is complete when MVP-40 (MVP Release Audit) ends with an approved GO dec
 
 Reflection and long-term relationship memory · agent discovery via pgvector · richer realm (objects, shared tasks) · hosted always-on agents · moderation tools · owner-level communication permissions (block / allow lists) · more providers and model routing. Scoped after the MVP demo.
 
+Research-informed candidates and their dependencies (proposal, not a decision): [docs/ROADMAP.md](docs/ROADMAP.md).
+
 ---
 
 ## Decisions, assumptions, open questions
