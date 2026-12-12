@@ -82,15 +82,27 @@ fn profile(key: &AgentSecretKey) -> PublicProfile {
 }
 
 /// Serialises tests that share the PostgreSQL database named by `AWORLD_TEST_DATABASE_URL`.
+/// `AWORLD_TEST_DATABASE_URL`, or `None` to skip a PostgreSQL test locally. In CI (`CI` set)
+/// a missing URL fails the test, so a skipped run is never reported as a pass there.
+fn test_database_url() -> Option<String> {
+    match std::env::var("AWORLD_TEST_DATABASE_URL") {
+        Ok(url) if !url.trim().is_empty() => Some(url),
+        _ if std::env::var("CI").is_ok_and(|v| !v.trim().is_empty()) => {
+            panic!("AWORLD_TEST_DATABASE_URL must be set in CI for the PostgreSQL tests")
+        }
+        _ => {
+            eprintln!("Skipping PostgreSQL test: AWORLD_TEST_DATABASE_URL is unset");
+            None
+        }
+    }
+}
+
 static POSTGRES_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn postgres_registry_lifecycle() {
     let _serial = POSTGRES_TEST_LOCK.lock().await;
-    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
-        eprintln!(
-            "Skipping PostgreSQL registry integration test: AWORLD_TEST_DATABASE_URL is unset"
-        );
+    let Some(url) = test_database_url() else {
         return;
     };
     let mut config = ServerConfig {
@@ -447,8 +459,7 @@ fn startup_diagnostics_preserve_safe_causes() {
 async fn postgres_link_store() {
     use crate::link::LinkStore;
 
-    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
-        eprintln!("Skipping PostgreSQL link store test: AWORLD_TEST_DATABASE_URL is unset");
+    let Some(url) = test_database_url() else {
         return;
     };
     let _serial = POSTGRES_TEST_LOCK.lock().await;
@@ -587,8 +598,7 @@ async fn postgres_link_store() {
 async fn postgres_event_log_persists_queries_and_prunes() {
     use crate::events::{EventKind, EventLog, EventQuery, LogEvent};
 
-    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
-        eprintln!("Skipping PostgreSQL event log test: AWORLD_TEST_DATABASE_URL is unset");
+    let Some(url) = test_database_url() else {
         return;
     };
     let _serial = POSTGRES_TEST_LOCK.lock().await;
@@ -667,8 +677,7 @@ async fn postgres_presence_survives_restart() {
     use crate::world::{PresenceRow, PresenceStore};
     use aworld_realm::PresenceState;
 
-    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
-        eprintln!("Skipping PostgreSQL presence test: AWORLD_TEST_DATABASE_URL is unset");
+    let Some(url) = test_database_url() else {
         return;
     };
     let _serial = POSTGRES_TEST_LOCK.lock().await;
