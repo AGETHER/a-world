@@ -8,7 +8,8 @@
 //! Delivery semantics: `send` reports the server's `ack` or error and is never retried by the
 //! client (at-most-once). Direct messages are queued by the server and may be delivered more
 //! than once after a reconnect; the client delivers each envelope ID to the app once per
-//! process.
+//! process. Across app restarts, [`crate::runner::LinkRealm::admit`] drops envelopes already
+//! recorded in the local message history.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -155,6 +156,28 @@ impl Delivered {
         Some(IncomingMessage {
             from: self.envelope.from.clone(),
             text: text.to_owned(),
+        })
+    }
+
+    /// The inbound history entry for a direct message, keyed by its envelope ID so a
+    /// redelivered envelope maps to the same row. `None` for envelopes that are not messages.
+    pub fn to_history_entry(
+        &self,
+        agent_id: aworld_core::soul::AgentId,
+        at: OffsetDateTime,
+    ) -> Option<crate::message_history::HistoryEntry> {
+        use crate::message_history::{Direction, HistoryEntry, MessageKind};
+        let message = self.to_incoming()?;
+        Some(HistoryEntry {
+            id: self.envelope.id,
+            agent_id,
+            direction: Direction::In,
+            kind: MessageKind::Message,
+            sender: message.from,
+            recipient: Some(self.agent.clone()),
+            location: None,
+            text: message.text,
+            at,
         })
     }
 }

@@ -120,13 +120,17 @@ fn from_row(row: Row) -> Result<HistoryEntry, StoreError> {
 
 impl MessageHistory {
     /// Stores `entry`. Recording the same envelope ID again is a no-op (redelivery).
-    pub async fn record(&self, entry: &HistoryEntry) -> Result<(), StoreError> {
+    ///
+    /// Returns `true` when the entry was stored and `false` when a row with this envelope ID
+    /// already existed. Use [`Self::has_inbound`] to tell a redelivery apart from the same
+    /// envelope stored for another local agent.
+    pub async fn record(&self, entry: &HistoryEntry) -> Result<bool, StoreError> {
         if (entry.kind == MessageKind::Message) != entry.recipient.is_some() {
             return Err(StoreError::Corrupt(
                 "message entries need a recipient; say entries must not have one",
             ));
         }
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO message_history (id, agent_id, direction, kind, sender, recipient, location, text, at_us)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
         )
@@ -147,7 +151,19 @@ impl MessageHistory {
         .bind(micros(entry.at)?)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Whether `agent` already has an inbound entry for envelope `id`.
+    pub async fn has_inbound(&self, agent: AgentId, id: Uuid) -> Result<bool, StoreError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM message_history WHERE id = ? AND agent_id = ? AND direction = 'in'",
+        )
+        .bind(id.to_string())
+        .bind(agent.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
     }
 
     /// `agent`'s messages, newest first, at most `limit`, optionally only those older than
