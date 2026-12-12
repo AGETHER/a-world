@@ -40,6 +40,8 @@ These items add no feature. They turn research findings into checks inside tasks
 
 Order: R4 any time; R1 with MVP-33/34; R2 and R3 during MVP-39.
 
+**Progress (2026-12-12):** R1, R2 and R3 are implemented with tests on branch `feat/research-r1-r3-reliability` ([research/IMPLEMENTATION_REPORT.md](../research/IMPLEMENTATION_REPORT.md)). R4 needs a run against a real model and stays open.
+
 ## 4. Phase 3 — candidates from research
 
 Start only after MVP-40 ends with GO. Ordered by dependency and by value per LLM call saved.

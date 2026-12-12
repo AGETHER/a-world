@@ -95,8 +95,15 @@ async fn redelivered_message_is_stored_once() {
     let store = Store::open_in_memory().await.unwrap();
     let ada = agent(&store, &MemoryKeychain::default(), 1).await;
     let entry = say(ada, "hello", at(0));
-    store.message_history().record(&entry).await.unwrap();
-    store.message_history().record(&entry).await.unwrap();
+    assert!(store.message_history().record(&entry).await.unwrap());
+    assert!(!store.message_history().record(&entry).await.unwrap());
+    assert!(
+        store
+            .message_history()
+            .has_inbound(ada, entry.id)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store
             .message_history()

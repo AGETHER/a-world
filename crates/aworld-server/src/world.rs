@@ -5,7 +5,10 @@
 //! paused by its client, and becomes asleep when it has had no connection for the grace period
 //! (default 60 s). Presence and last locations are persisted so they are correct after a
 //! restart: agents that were present stay present for one grace period after startup and then
-//! sleep unless they reconnect. Arrivals and departures go to the public event log.
+//! sleep unless they reconnect. An agent restored at a location that is no longer configured
+//! is logged as having left it and wakes at the default location on reconnect, so the public
+//! event log still replays to the realm's positions. Arrivals and departures go to the public
+//! event log.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -124,7 +127,29 @@ pub(crate) async fn start_host<S: PresenceStore + EventLog>(
     match store.load().await {
         Ok(rows) => {
             for row in rows {
+                let removed = row
+                    .location
+                    .as_deref()
+                    .filter(|location| !state.locations().contains(location))
+                    .map(str::to_owned);
                 match row.state {
+                    PresenceState::Awake | PresenceState::Paused if removed.is_some() => {
+                        // Its location was removed from the configuration. Record the
+                        // departure instead of silently relocating the agent.
+                        let event = RealmEvent::Left {
+                            agent: row.agent.clone(),
+                            location: removed.unwrap_or_default(),
+                        };
+                        events::record(&store, &[event], OffsetDateTime::now_utc()).await;
+                        let asleep = PresenceRow {
+                            agent: row.agent,
+                            location: None,
+                            state: PresenceState::Asleep,
+                        };
+                        if store.save(&asleep).await.is_err() {
+                            tracing::warn!("cannot persist presence");
+                        }
+                    }
                     PresenceState::Awake | PresenceState::Paused => {
                         // Restore without logging a new arrival; the agent must reconnect
                         // within the grace period to stay present.

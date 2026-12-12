@@ -6,10 +6,12 @@
 
 mod action;
 mod event;
+mod replay;
 mod world;
 
 pub use action::{Action, ActionValidationError, MAX_ACTION_TEXT_CHARS};
 pub use event::RealmEvent;
+pub use replay::{ReplayError, replay_positions};
 pub use world::{
     DEFAULT_LOCATIONS, Locations, MAX_LOCATION_NAME_CHARS, PresenceState, RealmError, RealmState,
     reject, tick,

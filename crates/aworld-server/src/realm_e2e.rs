@@ -426,9 +426,16 @@ mod conversation {
         let realm = Arc::new(LinkRealm::default());
         tokio::spawn(LinkRealm::clone(&realm).follow(client.take_realm_events().unwrap()));
         let inbox_realm = LinkRealm::clone(&realm);
+        let history = store.message_history();
+        let local: HashMap<PublicKey, AgentId> = keys.iter().cloned().zip(ids.clone()).collect();
         tokio::spawn(async move {
             while let Some(message) = delivered.recv().await {
-                inbox_realm.inbox().push(&message);
+                if let Some(id) = local.get(&message.agent) {
+                    inbox_realm
+                        .admit(&history, *id, &message, OffsetDateTime::now_utc())
+                        .await
+                        .unwrap();
+                }
             }
         });
         tokio::time::timeout(WAIT, async {

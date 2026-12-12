@@ -278,3 +278,216 @@ async fn unknown_location_query_is_not_found() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
+
+// R2 (docs/ROADMAP.md): the public event log is a sufficient record of where agents are.
+
+fn signed_key(seed: u8) -> aworld_core::crypto::AgentSecretKey {
+    aworld_core::crypto::AgentSecretKey::from_bytes(&[seed; aworld_core::crypto::SECRET_KEY_LEN])
+}
+
+/// An accepted action from `secret`, as the A-LINK gateway hands it to the host.
+fn accepted(secret: &aworld_core::crypto::AgentSecretKey, action: Action) -> Accepted {
+    use aworld_core::envelope::{Kind, UnsignedEnvelope};
+    let (kind, body) = match &action {
+        Action::Move { location } => (Kind::Move, serde_json::json!({ "location": location })),
+        Action::Say { text } => (Kind::Say, serde_json::json!({ "text": text })),
+        _ => (Kind::Wait, serde_json::json!({})),
+    };
+    let envelope = UnsignedEnvelope {
+        id: Uuid::now_v7(),
+        from: secret.public_key(),
+        to: None,
+        kind,
+        body: body.as_object().cloned().unwrap_or_default(),
+        ts: 0,
+    }
+    .sign(secret)
+    .unwrap();
+    Accepted { envelope, action }
+}
+
+/// The realm event a log row records. Direct message bodies are not logged, so a replayed
+/// `Messaged` carries no text.
+fn realm_event(row: &LoggedEvent) -> RealmEvent {
+    let location = || row.location.clone().unwrap();
+    match row.kind {
+        EventKind::Arrived => RealmEvent::Arrived {
+            agent: row.agent.clone(),
+            location: location(),
+        },
+        EventKind::Left => RealmEvent::Left {
+            agent: row.agent.clone(),
+            location: location(),
+        },
+        EventKind::Moved => RealmEvent::Moved {
+            agent: row.agent.clone(),
+            from: row.from.clone().unwrap(),
+            to: location(),
+        },
+        EventKind::Said => RealmEvent::Said {
+            agent: row.agent.clone(),
+            location: location(),
+            text: row.text.clone().unwrap_or_default(),
+        },
+        EventKind::Messaged => RealmEvent::Messaged {
+            agent: row.agent.clone(),
+            to: row.to.clone().unwrap(),
+            text: String::new(),
+        },
+    }
+}
+
+/// Replays the whole stored log, oldest first, from an empty realm.
+fn replayed(store: &MemoryWorldStore) -> std::collections::BTreeMap<PublicKey, String> {
+    let events: Vec<RealmEvent> = store
+        .log
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(realm_event)
+        .collect();
+    aworld_realm::replay_positions(Default::default(), &events).expect("consistent event log")
+}
+
+/// Present agents according to the persisted presence rows.
+fn persisted(store: &MemoryWorldStore) -> std::collections::BTreeMap<PublicKey, String> {
+    store
+        .rows
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|row| row.state != PresenceState::Asleep)
+        .map(|row| (row.agent.clone(), row.location.clone().unwrap()))
+        .collect()
+}
+
+async fn host(
+    store: &MemoryWorldStore,
+    locations: Locations,
+) -> (
+    WorldView,
+    mpsc::Sender<PresenceSignal>,
+    mpsc::Sender<Accepted>,
+) {
+    let (actions, inbox) = mpsc::channel(16);
+    let (view, signals) = start_host(
+        store.clone(),
+        locations,
+        GRACE,
+        Some(Host {
+            tick_interval: Duration::from_millis(20),
+            hub: Hub::default(),
+            actions: inbox,
+        }),
+    )
+    .await;
+    (view, signals, actions)
+}
+
+#[tokio::test]
+async fn event_log_replays_to_the_live_and_persisted_realm_across_a_restart() {
+    let store = MemoryWorldStore::default();
+    let (ada, bob) = (signed_key(1), signed_key(2));
+    let (view, signals, actions) = host(&store, Locations::default()).await;
+    for agent in [&ada, &bob] {
+        signals
+            .send(PresenceSignal::Connected(agent.public_key()))
+            .await
+            .unwrap();
+    }
+    until(|| store.logged().len() == 2).await;
+    for action in [
+        accepted(
+            &ada,
+            Action::Move {
+                location: "Library".into(),
+            },
+        ),
+        accepted(
+            &bob,
+            Action::Say {
+                text: "Anyone here?".into(),
+            },
+        ),
+    ] {
+        actions.send(action).await.unwrap();
+    }
+    until(|| store.logged().len() == 4).await;
+    for action in [
+        accepted(
+            &ada,
+            Action::Move {
+                location: "Workshop".into(),
+            },
+        ),
+        accepted(
+            &bob,
+            Action::Move {
+                location: "Library".into(),
+            },
+        ),
+    ] {
+        actions.send(action).await.unwrap();
+    }
+    until(|| store.logged().len() == 6).await;
+    signals
+        .send(PresenceSignal::Disconnected(bob.public_key()))
+        .await
+        .unwrap();
+    until(|| store.logged().len() == 7).await;
+    until(|| persisted(&store).len() == 1).await;
+
+    let live = view.snapshot().unwrap().positions().clone();
+    assert_eq!(
+        live,
+        std::collections::BTreeMap::from([(ada.public_key(), "Workshop".to_owned())])
+    );
+    assert_eq!(replayed(&store), live);
+    assert_eq!(persisted(&store), live);
+
+    // Restart: the host is rebuilt from persisted presence only.
+    drop((signals, actions));
+    let (view, _signals, _actions) = host(&store, Locations::default()).await;
+    assert_eq!(view.snapshot().unwrap().positions(), &replayed(&store));
+    // Nobody reconnects; after the grace period the log and the realm agree again.
+    until(|| view.snapshot().unwrap().positions().is_empty()).await;
+    until(|| store.logged().len() == 8).await;
+    assert!(replayed(&store).is_empty());
+}
+
+#[tokio::test]
+async fn restart_with_a_removed_location_keeps_the_event_log_replayable() {
+    let store = MemoryWorldStore::default();
+    let ada = signed_key(1);
+    let custom = Locations::new(vec!["Plaza".into(), "Observatory".into()]).unwrap();
+    let (_view, signals, actions) = host(&store, custom).await;
+    signals
+        .send(PresenceSignal::Connected(ada.public_key()))
+        .await
+        .unwrap();
+    actions
+        .send(accepted(
+            &ada,
+            Action::Move {
+                location: "Observatory".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    until(|| store.logged().len() == 2).await;
+    until(|| persisted(&store).get(&ada.public_key()).map(String::as_str) == Some("Observatory"))
+        .await;
+
+    // The server restarts with a configuration that no longer has the Observatory.
+    drop((signals, actions));
+    let (view, signals, _actions) = host(&store, Locations::default()).await;
+    signals
+        .send(PresenceSignal::Connected(ada.public_key()))
+        .await
+        .unwrap();
+    until(|| persisted(&store).get(&ada.public_key()).map(String::as_str) == Some("Plaza")).await;
+
+    assert_eq!(view.snapshot().unwrap().positions(), &replayed(&store));
+    assert_eq!(persisted(&store), replayed(&store));
+}

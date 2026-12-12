@@ -278,3 +278,174 @@ async fn two_agents_converse_in_the_sandbox_and_remember_each_other() {
         assert!(record.summary.starts_with("Had a conversation with"));
     }
 }
+
+/// A signed direct message from a fixed sender to `to`, delivered to `to`.
+fn direct_message(to: &PublicKey, text: &str) -> crate::link::Delivered {
+    use aworld_core::crypto::{AgentSecretKey, SECRET_KEY_LEN};
+    use aworld_core::envelope::{Kind, UnsignedEnvelope};
+    let sender = AgentSecretKey::from_bytes(&[7; SECRET_KEY_LEN]);
+    let envelope = UnsignedEnvelope {
+        id: uuid::Uuid::now_v7(),
+        from: sender.public_key(),
+        to: Some(to.clone()),
+        kind: Kind::Message,
+        body: serde_json::json!({ "text": text })
+            .as_object()
+            .cloned()
+            .unwrap(),
+        ts: 0,
+    }
+    .sign(&sender)
+    .unwrap();
+    crate::link::Delivered {
+        agent: to.clone(),
+        envelope,
+    }
+}
+
+fn received_at() -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(1_765_000_000).unwrap()
+}
+
+#[tokio::test]
+async fn admit_records_a_direct_message_once_and_buffers_it_once() {
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    let (id, key) = awake_agent(&store, &keychain, 1).await;
+    let realm = LinkRealm::default();
+    let history = store.message_history();
+    let message = direct_message(&key, "Meet me at the Library.");
+
+    assert!(
+        realm
+            .admit(&history, id, &message, received_at())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !realm
+            .admit(&history, id, &message, received_at())
+            .await
+            .unwrap(),
+        "a redelivery is dropped"
+    );
+
+    let (_, messages) = realm.take_input(&key);
+    assert_eq!(messages, vec![message.to_incoming().unwrap()]);
+    let stored = history.list(id, None, 10).await.unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, message.envelope.id);
+    assert_eq!(stored[0].direction, crate::message_history::Direction::In);
+    assert_eq!(stored[0].recipient.as_ref(), Some(&key));
+}
+
+#[tokio::test]
+async fn admit_drops_a_message_redelivered_after_an_app_restart() {
+    let dir = std::env::temp_dir().join(format!("aworld-admit-{}", uuid::Uuid::now_v7()));
+    let keychain = MemoryKeychain::default();
+    let store = Store::open(&dir).await.unwrap();
+    let (id, key) = awake_agent(&store, &keychain, 1).await;
+    let message = direct_message(&key, "Did you find the old map?");
+    let before = LinkRealm::default();
+    assert!(
+        before
+            .admit(&store.message_history(), id, &message, received_at())
+            .await
+            .unwrap()
+    );
+    // The app stops before the server saw `received`; memory-only state is gone.
+    drop(before);
+    store.close().await;
+
+    let store = Store::open(&dir).await.unwrap();
+    let after = LinkRealm::default();
+    assert!(
+        !after
+            .admit(&store.message_history(), id, &message, received_at())
+            .await
+            .unwrap()
+    );
+    assert!(after.take_input(&key).1.is_empty(), "not perceived twice");
+    assert_eq!(
+        store
+            .message_history()
+            .list(id, None, 10)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    store.close().await;
+    tokio::fs::remove_dir_all(dir).await.unwrap();
+}
+
+#[tokio::test]
+async fn admit_ignores_envelopes_that_are_not_direct_messages() {
+    use aworld_core::crypto::{AgentSecretKey, SECRET_KEY_LEN};
+    use aworld_core::envelope::{Kind, UnsignedEnvelope};
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    let (id, key) = awake_agent(&store, &keychain, 1).await;
+    let sender = AgentSecretKey::from_bytes(&[7; SECRET_KEY_LEN]);
+    let say = crate::link::Delivered {
+        agent: key.clone(),
+        envelope: UnsignedEnvelope {
+            id: uuid::Uuid::now_v7(),
+            from: sender.public_key(),
+            to: None,
+            kind: Kind::Say,
+            body: serde_json::json!({ "text": "Hello" })
+                .as_object()
+                .cloned()
+                .unwrap(),
+            ts: 0,
+        }
+        .sign(&sender)
+        .unwrap(),
+    };
+    let realm = LinkRealm::default();
+
+    assert!(
+        !realm
+            .admit(&store.message_history(), id, &say, received_at())
+            .await
+            .unwrap()
+    );
+    assert!(realm.take_input(&key).1.is_empty());
+    assert!(
+        store
+            .message_history()
+            .list(id, None, 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn admit_delivers_an_envelope_already_stored_for_another_local_agent() {
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    let (sender_id, _) = awake_agent(&store, &keychain, 1).await;
+    let (id, key) = awake_agent(&store, &keychain, 2).await;
+    let message = direct_message(&key, "Hello from the next room.");
+    // The sending agent runs in the same app and logged the envelope as outbound first.
+    let outbound = crate::message_history::HistoryEntry {
+        agent_id: sender_id,
+        direction: crate::message_history::Direction::Out,
+        ..message.to_history_entry(id, received_at()).unwrap()
+    };
+    assert!(store.message_history().record(&outbound).await.unwrap());
+    let realm = LinkRealm::default();
+
+    assert!(
+        realm
+            .admit(&store.message_history(), id, &message, received_at())
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        realm.take_input(&key).1,
+        vec![message.to_incoming().unwrap()]
+    );
+}
