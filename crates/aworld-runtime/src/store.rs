@@ -19,7 +19,7 @@ use crate::lifecycle::{AgentState, latest_state};
 /// File name of the database inside the data directory.
 pub const DB_FILE: &str = "aworld.db";
 
-static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
+pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 /// Errors from the local store.
 #[derive(Debug, thiserror::Error)]

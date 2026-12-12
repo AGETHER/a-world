@@ -708,3 +708,139 @@ async fn postgres_presence_survives_restart() {
     let stored: Vec<_> = rows.into_iter().filter(|r| r.agent == agent).collect();
     assert_eq!(stored, [row("Library", PresenceState::Asleep)]);
 }
+
+/// Real A-LINK flow on PostgreSQL: the runtime's `LinkClient` against the gateway backed by
+/// the registry. A queued message stays in `alink_message_queue` until the client has
+/// persisted it, also across a client restart.
+#[tokio::test]
+async fn postgres_queue_keeps_a_message_until_the_client_persisted_it() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    use aworld_runtime::link::{LinkClient, LinkConfig, LinkStatus};
+
+    use crate::link::e2e::TestDeliveries;
+
+    let Ok(url) = std::env::var("AWORLD_TEST_DATABASE_URL") else {
+        eprintln!("Skipping PostgreSQL delivery test: AWORLD_TEST_DATABASE_URL is unset");
+        return;
+    };
+    let _serial = POSTGRES_TEST_LOCK.lock().await;
+    let fresh = || {
+        Arc::new(AgentSecretKey::from_bytes(
+            &Uuid::now_v7().into_bytes().repeat(2).try_into().unwrap(),
+        ))
+    };
+    let (ada, mira) = (fresh(), fresh());
+    let config = ServerConfig {
+        database_url: Redacted::new(url),
+        ..ServerConfig::default()
+    };
+    let registry = Registry::connect(&config).await.unwrap();
+    let app = crate::http::router(registry.clone(), config.request_timeout_ms);
+    let ts = OffsetDateTime::now_utc().unix_timestamp();
+    for key in [&ada, &mira] {
+        let body = signed(key, "register", &profile(key), Uuid::now_v7(), ts);
+        assert!(
+            request(&app, Method::POST, "/agents", body)
+                .await
+                .status()
+                .is_success()
+        );
+    }
+    let (inbound, mut accepted) = tokio::sync::mpsc::channel(64);
+    tokio::spawn(async move { while accepted.recv().await.is_some() {} });
+    let gateway = crate::link::Gateway::new(registry.clone(), vec!["Plaza".into()], inbound);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, crate::link::router(gateway)).await });
+    let link = || LinkConfig {
+        url: format!("ws://{addr}/link"),
+        min_backoff: Duration::from_millis(50),
+        max_backoff: Duration::from_millis(200),
+        ..LinkConfig::default()
+    };
+    let wait = Duration::from_secs(10);
+    let connected = |client: &LinkClient| {
+        let mut status = client.status();
+        async move {
+            tokio::time::timeout(wait, status.wait_for(|s| *s == LinkStatus::Connected))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    };
+    let queued = || {
+        let pool = registry.pool.clone();
+        let recipient = mira.public_key().0;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM alink_message_queue WHERE recipient = $1",
+            )
+            .bind(recipient)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+
+    let (sender, _) = LinkClient::start(
+        link(),
+        vec![ada.clone()],
+        Arc::new(TestDeliveries::default()),
+    );
+    connected(&sender).await;
+    sender
+        .send(
+            &ada.public_key(),
+            aworld_core::Kind::Message,
+            Some(mira.public_key()),
+            json!({"text": "kept until stored"})
+                .as_object()
+                .cloned()
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(queued().await, 1);
+
+    // The app cannot store it: the row stays.
+    let failing = Arc::new(TestDeliveries::default());
+    failing.refuse.store(u32::MAX, Ordering::SeqCst);
+    let (receiver, _) = LinkClient::start(link(), vec![mira.clone()], failing);
+    connected(&receiver).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(queued().await, 1);
+    drop(receiver);
+
+    // After a restart the write is slow: the row stays until it finishes, then goes.
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let slow = Arc::new(TestDeliveries {
+        gate: Some(gate.clone()),
+        ..TestDeliveries::default()
+    });
+    let (receiver, _) = LinkClient::start(link(), vec![mira.clone()], slow.clone());
+    connected(&receiver).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(queued().await, 1);
+    gate.add_permits(1);
+    tokio::time::timeout(wait, async {
+        while queued().await > 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("confirmed after the write");
+    assert_eq!(slow.stored(), 1);
+    drop((sender, receiver));
+
+    // Leave no active profile behind: other tests list every active profile.
+    for key in [&ada, &mira] {
+        sqlx::query("UPDATE agent_profiles SET retired = true WHERE public_key = $1")
+            .bind(&key.public_key().0)
+            .execute(&registry.pool)
+            .await
+            .unwrap();
+    }
+}

@@ -7,9 +7,11 @@
 //!
 //! Delivery semantics: `send` reports the server's `ack` or error and is never retried by the
 //! client (at-most-once). Direct messages are queued by the server and may be delivered more
-//! than once after a reconnect; the client delivers each envelope ID to the app once per
-//! process. Across app restarts, [`crate::runner::LinkRealm::admit`] drops envelopes already
-//! recorded in the local message history.
+//! than once after a reconnect. The client hands each delivery to a [`DeliveryStore`] and
+//! confirms `received` only after the store has persisted it, so the server deletes its copy
+//! only once the device holds one; a delivery the store cannot persist stays unconfirmed and is
+//! pushed again on the next authentication. Redeliveries are recognised by envelope ID, in
+//! memory within one process and by the store across restarts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -156,6 +158,7 @@ impl Delivered {
         Some(IncomingMessage {
             from: self.envelope.from.clone(),
             text: text.to_owned(),
+            envelope_id: Some(self.envelope.id),
         })
     }
 
@@ -180,6 +183,22 @@ impl Delivered {
             at,
         })
     }
+}
+
+/// Future returned by [`DeliveryStore::persist`].
+pub type PersistFuture<'a> = std::pin::Pin<
+    Box<
+        dyn std::future::Future<Output = Result<crate::inbox::Persisted, crate::StoreError>>
+            + Send
+            + 'a,
+    >,
+>;
+
+/// Durable storage the client writes each delivery to before it confirms `received`.
+/// [`crate::inbox::MessageInbox`] is the runtime's implementation.
+pub trait DeliveryStore: Send + Sync + 'static {
+    /// Persists `delivered`. The client confirms the delivery only after `Ok`.
+    fn persist<'a>(&'a self, delivered: &'a Delivered) -> PersistFuture<'a>;
 }
 
 /// Realm information pushed to one of this client's agents (at-most-once).
@@ -342,10 +361,14 @@ impl std::fmt::Debug for Command {
 
 impl LinkClient {
     /// Starts the connection task for `agents` on the current Tokio runtime.
-    /// Delivered, verified envelopes arrive on the returned receiver.
+    ///
+    /// Each verified delivery is persisted to `store` before the client confirms it. Newly
+    /// stored direct messages are also announced on the returned receiver; the announcement is
+    /// best effort (dropped while the receiver is full or closed), since the store holds them.
     pub fn start(
         config: LinkConfig,
         agents: Vec<Arc<AgentSecretKey>>,
+        store: Arc<dyn DeliveryStore>,
     ) -> (Self, mpsc::Receiver<Delivered>) {
         let keys: Arc<BTreeMap<PublicKey, Arc<AgentSecretKey>>> = Arc::new(
             agents
@@ -366,8 +389,11 @@ impl LinkClient {
             command_rx,
             status_tx,
             auth_tx,
-            delivered_tx,
-            updates_tx,
+            Outputs {
+                delivered: delivered_tx,
+                updates: updates_tx,
+                store,
+            },
         ));
         (
             Self {
@@ -536,6 +562,7 @@ enum Expect {
 struct Outputs {
     delivered: mpsc::Sender<Delivered>,
     updates: mpsc::Sender<RealmUpdate>,
+    store: Arc<dyn DeliveryStore>,
 }
 
 enum SessionEnd {
@@ -554,6 +581,11 @@ impl RecentIds {
             order: VecDeque::new(),
             set: HashSet::new(),
         }
+    }
+
+    /// Whether `id` was seen recently.
+    fn contains(&self, id: Uuid) -> bool {
+        self.set.contains(&id)
     }
 
     /// Returns `true` the first time `id` is seen.
@@ -577,10 +609,8 @@ async fn run(
     mut commands: mpsc::Receiver<Command>,
     status: watch::Sender<LinkStatus>,
     authenticated: watch::Sender<BTreeSet<PublicKey>>,
-    delivered: mpsc::Sender<Delivered>,
-    updates: mpsc::Sender<RealmUpdate>,
+    outputs: Outputs,
 ) {
-    let outputs = Outputs { delivered, updates };
     let mut backoff = config.min_backoff;
     let mut recent = RecentIds::new();
     loop {
@@ -705,7 +735,7 @@ where
                     frame => frame,
                 };
                 if let ServerFrame::Deliver { envelope } = frame {
-                    let Some(confirm) = accept_delivery(envelope, &authed, &outputs.delivered, recent).await
+                    let Some(confirm) = accept_delivery(envelope, &authed, outputs, recent).await
                     else {
                         continue;
                     };
@@ -799,12 +829,13 @@ where
     end
 }
 
-/// Verifies a pushed envelope and forwards it once. Returns the `received` frame to send, or
-/// `None` when the envelope is invalid or not addressed to an authenticated local agent.
+/// Verifies a pushed envelope, persists it and announces new messages. Returns the `received`
+/// frame to send, or `None` when the envelope is invalid, not addressed to an authenticated
+/// local agent, or could not be persisted (the server then keeps it and pushes it again).
 async fn accept_delivery(
     value: Value,
     authed: &BTreeSet<PublicKey>,
-    delivered: &mpsc::Sender<Delivered>,
+    outputs: &Outputs,
     recent: &mut RecentIds,
 ) -> Option<Value> {
     let envelope = match Envelope::from_value(value) {
@@ -819,14 +850,27 @@ async fn accept_delivery(
         return None;
     }
     let agent = envelope.to.clone().filter(|to| authed.contains(to))?;
-    let confirm = json!({"type": "received", "agent": agent, "id": envelope.id});
-    if recent.insert(envelope.id) {
-        // Confirm only what the app received; an unconfirmed message is delivered again.
-        if delivered.send(Delivered { agent, envelope }).await.is_err() {
-            return None;
+    let id = envelope.id;
+    let confirm = json!({"type": "received", "agent": agent, "id": id});
+    if recent.contains(id) {
+        // Persisted earlier in this process; the confirmation was lost.
+        return Some(confirm);
+    }
+    let delivered = Delivered { agent, envelope };
+    match outputs.store.persist(&delivered).await {
+        Ok(persisted) => {
+            recent.insert(id);
+            if persisted == crate::inbox::Persisted::New {
+                // Best effort: the store holds the message whether or not anyone listens.
+                let _ = outputs.delivered.try_send(delivered);
+            }
+            Some(confirm)
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "a-link: cannot persist delivery; not confirming it");
+            None
         }
     }
-    Some(confirm)
 }
 
 fn json_message(value: &Value) -> Message {

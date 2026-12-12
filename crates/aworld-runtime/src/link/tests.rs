@@ -6,6 +6,19 @@ fn key(seed: u8) -> Arc<AgentSecretKey> {
     Arc::new(AgentSecretKey::from_bytes(&[seed; SECRET_KEY_LEN]))
 }
 
+/// A delivery store for clients that never receive a delivery.
+struct Discard;
+
+impl DeliveryStore for Discard {
+    fn persist<'a>(&'a self, _: &'a Delivered) -> PersistFuture<'a> {
+        Box::pin(async { Ok(crate::inbox::Persisted::Ignored) })
+    }
+}
+
+fn discard() -> Arc<dyn DeliveryStore> {
+    Arc::new(Discard)
+}
+
 fn envelope(kind: Kind, to: Option<PublicKey>, body: Value) -> Envelope {
     UnsignedEnvelope {
         id: Uuid::now_v7(),
@@ -33,7 +46,8 @@ fn delivered_message_becomes_incoming_message() {
         delivered.to_incoming(),
         Some(IncomingMessage {
             from: key(1).public_key(),
-            text: "Hi".into()
+            text: "Hi".into(),
+            envelope_id: Some(delivered.envelope.id),
         })
     );
     let say = Delivered {
@@ -86,8 +100,11 @@ fn unreachable(url: &str) -> LinkConfig {
 async fn sends_fail_fast_while_disconnected() {
     // Port 9 (discard) on localhost is closed in test environments.
     let agent = key(1);
-    let (client, _delivered) =
-        LinkClient::start(unreachable("ws://127.0.0.1:9/link"), vec![agent.clone()]);
+    let (client, _delivered) = LinkClient::start(
+        unreachable("ws://127.0.0.1:9/link"),
+        vec![agent.clone()],
+        discard(),
+    );
     let result = client
         .send(&agent.public_key(), Kind::Wait, None, Map::new())
         .await;
@@ -103,8 +120,11 @@ async fn sends_fail_fast_while_disconnected() {
 
 #[tokio::test]
 async fn unknown_sender_is_refused_locally() {
-    let (client, _delivered) =
-        LinkClient::start(unreachable("ws://127.0.0.1:9/link"), vec![key(1)]);
+    let (client, _delivered) = LinkClient::start(
+        unreachable("ws://127.0.0.1:9/link"),
+        vec![key(1)],
+        discard(),
+    );
     let result = client
         .send(&key(2).public_key(), Kind::Wait, None, Map::new())
         .await;
@@ -113,8 +133,11 @@ async fn unknown_sender_is_refused_locally() {
 
 #[tokio::test]
 async fn tls_urls_are_supported_without_panicking() {
-    let (client, _delivered) =
-        LinkClient::start(unreachable("wss://127.0.0.1:9/link"), vec![key(1)]);
+    let (client, _delivered) = LinkClient::start(
+        unreachable("wss://127.0.0.1:9/link"),
+        vec![key(1)],
+        discard(),
+    );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(*client.status().borrow(), LinkStatus::Connecting);
     assert!(
@@ -155,8 +178,11 @@ fn outgoing_actions_are_checked_before_sending() {
 #[tokio::test]
 async fn oversized_text_is_rejected_before_sending() {
     let agent = key(1);
-    let (client, _delivered) =
-        LinkClient::start(unreachable("ws://127.0.0.1:9/link"), vec![agent.clone()]);
+    let (client, _delivered) = LinkClient::start(
+        unreachable("ws://127.0.0.1:9/link"),
+        vec![agent.clone()],
+        discard(),
+    );
     let body = json!({"text": "x".repeat(1_001)})
         .as_object()
         .cloned()

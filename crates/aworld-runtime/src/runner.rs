@@ -24,8 +24,8 @@ use crate::agent_loop::{
     ActionOutcome, AgentLoop, IncomingMessage, LoopError, StepInput, StepOutcome,
 };
 use crate::config::RuntimeConfig;
-use crate::link::{Delivered, Inbox, RealmUpdate};
-use crate::message_history::MessageHistory;
+use crate::inbox::PENDING_LIMIT;
+use crate::link::{Inbox, RealmUpdate};
 use crate::store::{Store, StoreError};
 
 /// Ticks without an exchange after which a conversation counts as ended.
@@ -126,36 +126,6 @@ impl LinkRealm {
         while let Some(update) = updates.recv().await {
             self.apply(&update);
         }
-    }
-
-    /// Admits one delivered direct message for local agent `agent_id`: records it in the
-    /// message history, then buffers it for the agent's next step. Returns `true` when the
-    /// message will be perceived and `false` when it was dropped.
-    ///
-    /// The history row is keyed by envelope ID and survives restarts, so an envelope the server
-    /// delivers again after the app restarted (for example because the `received` frame was
-    /// lost) is perceived at most once. The link client's in-memory duplicate filter only
-    /// covers one process. Envelopes that are not direct messages are dropped.
-    pub async fn admit(
-        &self,
-        history: &MessageHistory,
-        agent_id: AgentId,
-        delivered: &Delivered,
-        at: OffsetDateTime,
-    ) -> Result<bool, StoreError> {
-        let Some(entry) = delivered.to_history_entry(agent_id, at) else {
-            return Ok(false);
-        };
-        if !history.record(&entry).await? {
-            if history.has_inbound(agent_id, entry.id).await? {
-                tracing::debug!("dropped a redelivered direct message");
-                return Ok(false);
-            }
-            // The row holds the same envelope for another local agent or direction (history
-            // is keyed by envelope ID alone). Not a redelivery: deliver it unrecorded.
-            tracing::warn!("direct message already in history for another local entry");
-        }
-        Ok(self.inbox.push(delivered))
     }
 }
 
@@ -337,13 +307,20 @@ impl<P: RealmPort> Runner<P> {
     }
 
     /// Steps every present agent once, in order, then stores the conversations that ended.
+    ///
+    /// Direct messages come from the realm port and from the agent's durable inbox
+    /// ([`crate::inbox`]): every received message the agent has not yet processed, oldest
+    /// first, up to [`PENDING_LIMIT`]. A message stays there until a step commits its intent
+    /// with it, so it is given again after a crash, an aborted step or a restart.
     pub async fn tick(&mut self, tick: u64) -> Result<Vec<AgentTick>, RunnerError> {
         let mut report = Vec::new();
+        let inbox = self.store.message_inbox();
         for agent in &mut self.agents {
             let Some(view) = self.port.view(&agent.key) else {
                 continue;
             };
-            let (events, messages) = self.port.take_input(&agent.key);
+            let (events, mut messages) = self.port.take_input(&agent.key);
+            messages.extend(inbox.pending(agent.agent_id, PENDING_LIMIT).await?);
             let input = StepInput {
                 tick,
                 allowed_locations: view
@@ -395,6 +372,9 @@ pub enum RunnerError {
     /// A memory or relationship could not be stored.
     #[error(transparent)]
     Memory(#[from] crate::memory_store::MemoryStoreError),
+    /// The inbox could not be read.
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// Stores a relationship memory and refreshes the relationship record for an ended

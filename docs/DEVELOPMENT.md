@@ -217,7 +217,13 @@ restart. Location names in the server config must not have surrounding spaces.
 The runtime keeps each agent's inbound and outbound `say` and `message` in SQLite
 (`message_history`) for `message_retention_days` (default 30) in the runtime config. It is
 private, not part of the soul export, and deleted with the agent. `MessageHistory::prune` applies
-the retention; the user can delete one message or an agent's whole history.
+the retention; the user can delete one message or an agent's whole history. History rows are keyed by
+`(envelope id, agent, direction)`, so a sender and a recipient in the same app each keep their row.
+
+Inbound direct messages are also written to `message_inbox` before the A-LINK client confirms
+them. A row is *received* until the agent loop perceives it and commits the step intent; then it is
+*processed* and its text is cleared (the text stays only in `message_history`). Unprocessed rows are
+perceived again after a restart. Inbox rows follow the same retention and deletion as the history.
 
 ### Server container
 
