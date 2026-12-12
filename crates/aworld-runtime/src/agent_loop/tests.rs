@@ -488,6 +488,7 @@ async fn invalid_twice_falls_back_to_wait_without_crashing() {
 }
 
 mod dispatch;
+mod phase_crash;
 mod provider_recovery;
 mod redteam;
 
