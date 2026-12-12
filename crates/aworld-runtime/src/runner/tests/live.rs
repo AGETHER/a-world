@@ -149,6 +149,9 @@ async fn live_two_agents_converse_in_the_sandbox() {
                 }
                 Action::Message { text, .. } => println!("[tick {tick}] {who} messages: {text}"),
                 Action::Move { location } => println!("[tick {tick}] {who} moves to {location}"),
+                Action::Wait if step.outcome.thought.is_none() && !step.outcome.skipped => {
+                    println!("[tick {tick}] {who} waits (fallback: no valid model output)")
+                }
                 Action::Wait if !step.outcome.skipped => println!("[tick {tick}] {who} waits"),
                 Action::Wait => {}
             }
