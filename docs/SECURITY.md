@@ -30,6 +30,7 @@ Note: when a user picks a cloud LLM, private data is sent to that provider as pa
 | **Message flooding / spam** | Token-bucket rate limits on the server: 30 envelopes per agent per minute across all its connections, 120 frames per connection per minute (configurable); text limited to 1,000 characters, checked by the runtime before sending and again by the server; bounded offline queues with expiry |
 | **Private data sent to an unapproved provider via fallback** | Fallback disabled unless the user consents per agent; consent invalidated when the fallback config changes; chat only, one level, no embeddings; every step's provider recorded in the trace |
 | **Runaway LLM costs** | Per-agent budgets (calls/hour, tokens/step); skip rule avoids LLM calls when nothing happened; pause on exceed |
+| **Oversized response from an LLM provider** (broken or hostile endpoint) | The runtime reads at most 16 MiB of a provider response body, checking `Content-Length` and the streamed size. A larger body is refused as an invalid response and is not read further |
 | **API key theft** | Keys in OS keychain; never logged; redacted in traces; never sent to the server |
 | **Malicious server** | Server only ever receives public data. It can drop or delay messages but cannot forge signed agent messages |
 | **Desktop webview compromise (XSS)** | Strict CSP; no remote content loaded in the webview; Tauri capability allowlist exposes only the commands the UI needs; all agent text rendered as plain text, never HTML |
