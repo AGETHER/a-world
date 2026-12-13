@@ -75,7 +75,29 @@ Rejected ADRs are kept with status `Rejected` and the reason. Superseding an ADR
 | Direction, MVP scope, phase plan | Maintainers (consensus) |
 | Architecture (ADRs) | ≥ 2 maintainers |
 | Task implementation details inside one component | PR author + reviewer |
-| Merging PRs | Maintainers, after ≥ 1 approving review and green CI |
+| Merging PRs | See [Merge policy](#merge-policy) |
+
+## Merge policy
+
+The project owner (@YigitEfe-DEV) may create branches, commit, push, open PRs, review their own PRs and merge them. The owner's PRs do not need a second maintainer's approval. An AI agent working for the owner may merge the owner's PRs under the same conditions. Merging is not approving: AI agents still cannot approve a PR or an ADR.
+
+Merge a PR (squash) only when all of these hold:
+
+1. CI is green, including the required `rust` check. No check is failing or pending.
+2. The tests relevant to the change ran and passed. The PR lists the commands and results.
+3. The diff contains only its task: no unrelated changes, secrets or local data.
+4. The task's acceptance criteria are met.
+5. Its dependencies are merged. A dependent PR is rebased on the updated `main` and its tests rerun before it merges.
+
+Do not merge if CI fails, the change risks data loss without a safe migration, a critical bug or review thread is unresolved, or another real technical blocker remains. Leave the PR open and report the blocker.
+
+PRs from other contributors need at least one approving review from a maintainer and green CI.
+
+**Branch protection.** The `protect-main` ruleset requires one approval and the `rust` check, and lets repository admins bypass it when merging a pull request. The owner's PRs that meet every condition above merge with that bypass: `gh pr merge <number> --squash --admin`. GitHub records the bypass in the PR. Never use it to skip a failing or pending check or an unresolved thread. Never push to `main` directly or force-push it. If GitHub refuses a merge, leave the PR open and report the exact error.
+
+This policy covers merging only. Architectural changes still need an ADR accepted by at least two maintainers ([Approval process](#approval-process)).
+
+After a merge, update the local `main` before starting the next task.
 
 ## Related documents
 
