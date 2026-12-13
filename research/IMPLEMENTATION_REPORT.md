@@ -116,7 +116,7 @@ New tests (13):
 
 # Part 2 — Message delivery reliability and R4
 
-> **Branch:** `feat/alink-durable-inbox`, stacked on `feat/research-r1-r3-reliability` (PR #85). **Scope:** maintainer decisions 1–8 for delivery reliability. Closes decisions 1 and 2 of §8 above. R5–R10 were not started.
+> **Branch:** `feat/alink-durable-inbox`, built on R1–R3 (PR #85, merged). **Scope:** maintainer decisions 1–8 for delivery reliability. Closes decisions 1 and 2 of §8 above. R5–R10 were not started.
 
 ## P2.1 Decisions applied
 
