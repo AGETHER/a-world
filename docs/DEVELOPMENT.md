@@ -49,11 +49,12 @@ To verify model listing, completion and embeddings against your running Ollama:
 
 ```bash
 AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
-  cargo test -p aworld-mind --test live_providers live_ollama -- --nocapture
+  cargo test -p aworld-mind --test live_providers live_ollama -- --ignored --nocapture
 ```
 
 Set `AWORLD_TEST_OLLAMA_CHAT_MODEL` and `AWORLD_TEST_OLLAMA_EMBED_MODEL` if you pulled
-different models. The live test skips when `AWORLD_TEST_OLLAMA_URL` is unset.
+different models. The live tests are ignored by default and still skip when
+`AWORLD_TEST_OLLAMA_URL` is unset.
 
 ## 2. Get the code
 
@@ -163,7 +164,7 @@ real local model (results go into the PR):
 
 ```bash
 AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
-  cargo test -p aworld-runtime --test redteam_live -- --nocapture
+  cargo test -p aworld-runtime --test redteam_live -- --ignored --nocapture
 ```
 
 ### Public event log
@@ -273,7 +274,8 @@ docker compose exec postgres psql -U aworld -d aworld -c 'CREATE EXTENSION IF NO
 
 The registry integration test runs against a disposable database and leaves test rows
 in it. Set `AWORLD_TEST_DATABASE_URL` to run it locally. With the variable unset, the
-test prints a skip message (visible with `--nocapture`).
+PostgreSQL tests print a skip message (visible with `--nocapture`). In CI (`CI` set) an unset
+variable fails them instead, so a skipped run never counts as a pass.
 
 ```bash
 AWORLD_TEST_DATABASE_URL=postgres://aworld:aworld_dev@127.0.0.1:5432/aworld \
