@@ -42,6 +42,8 @@ Order: R4 any time; R1 with MVP-33/34; R2 and R3 during MVP-39.
 
 **Progress (2026-12-12):** R1, R2 and R3 are implemented with tests on branch `feat/research-r1-r3-reliability` ([research/IMPLEMENTATION_REPORT.md](../research/IMPLEMENTATION_REPORT.md)). R4 needs a run against a real model and stays open.
 
+**Progress (2026-12-12, delivery reliability):** confirm-after-persist, the durable `message_inbox` (received vs processed) and the `(envelope_id, agent_id, direction)` history key are implemented on `feat/alink-durable-inbox`. R4: opt-in real-model tests exist for MVP-23 (passes with `qwen2.5:3b`/`7b`) and MVP-28 (fails with local models up to 7B). See Part 2 of the implementation report. R5–R10 not started.
+
 ## 4. Phase 3 — candidates from research
 
 Start only after MVP-40 ends with GO. Ordered by dependency and by value per LLM call saved.

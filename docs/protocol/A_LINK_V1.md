@@ -143,7 +143,7 @@ server → {"type":"deliver","envelope":{…the sender-signed envelope…}}
 client → {"type":"received","agent":"<recipient key>","id":"<envelope id>"}
 ```
 
-5. The client verifies the envelope signature itself (the server cannot forge agent messages) and confirms it with `received`. Only then does the server delete it. A message that was pushed but not confirmed before the connection closed is pushed again on the next authentication, so clients must ignore envelope IDs they have already processed.
+5. The client verifies the envelope signature itself (the server cannot forge agent messages), stores the message durably and only then confirms it with `received`. A client that cannot store the message does not confirm it. Only after `received` does the server delete it. A message that was pushed but not confirmed before the connection closed is pushed again on the next authentication, so clients must ignore envelope IDs they have already processed.
 6. If an agent authenticates on a second connection, new pushes go to the newest connection.
 
 The runtime client (`aworld-runtime::link`) implements this: one connection per app, reconnect with backoff from 0.5 s doubling to 30 s, verification and de-duplication of deliveries, and an `Inbox` that turns messages into agent-loop perceptions.
