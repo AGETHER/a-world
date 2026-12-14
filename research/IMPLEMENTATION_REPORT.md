@@ -1,6 +1,6 @@
 # Implementation Report — research-informed reliability work (R1–R3)
 
-> **Date:** 2026-12-12. **Branch:** `feat/research-r1-r3-reliability`, stacked on `research/open-source-integration` (PR #84).
+> **Date:** 2026-12-12. **Merged:** PR #85, after PR #84.
 > **Inputs:** [CODE_REUSE_AUDIT.md](CODE_REUSE_AUDIT.md), [docs/ROADMAP.md](../docs/ROADMAP.md) §3.
 > **Scope:** R1–R3 from the roadmap. R4 needs a real model and is not done. R5–R10 need an accepted ADR and were not started.
 
@@ -103,7 +103,6 @@ New tests (13):
 
 ## 7. Out-of-scope findings
 
-- This branch is stacked on PR #84 (`docs/ROADMAP.md`, `CODE_REUSE_AUDIT.md`); merge PR #84 first.
 - Embedding usage after an interrupted recall was not asserted (the counter semantics for an unfinished request are not specified in AGENT_LIFECYCLE §3).
 
 ## 8. Decisions needed
@@ -116,7 +115,7 @@ New tests (13):
 
 # Part 2 — Message delivery reliability and R4
 
-> **Branch:** `feat/alink-durable-inbox`, built on R1–R3 (PR #85, merged). **Scope:** maintainer decisions 1–8 for delivery reliability. Closes decisions 1 and 2 of §8 above. R5–R10 were not started.
+> **Merged:** PR #89, built on R1–R3 (PR #85). **Scope:** maintainer decisions 1–8 for delivery reliability. Closes decisions 1 and 2 of §8 above. R5–R10 were not started.
 
 ## P2.1 Decisions applied
 
