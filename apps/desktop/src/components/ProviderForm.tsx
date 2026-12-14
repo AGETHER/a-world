@@ -37,6 +37,8 @@ export function ProviderForm({ saved, onSaved, onCancel }: ProviderFormProps) {
 
   const chosen = presets.find((p) => p.label === preset);
   const local = chosen?.local ?? /\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(baseUrl);
+  // The backend accepts plain http:// only for this computer or the local network.
+  const plainHttp = !local && /^http:\/\//i.test(baseUrl.trim());
 
   function applyPreset(name: string) {
     setPreset(name);
@@ -219,6 +221,12 @@ export function ProviderForm({ saved, onSaved, onCancel }: ProviderFormProps) {
         <p className="border-l-2 border-accent pl-3 text-sm">
           A cloud provider receives the agent&apos;s private data in every prompt: its personality,
           goals and recalled memories.
+        </p>
+      )}
+      {plainHttp && (
+        <p className="border-l-2 border-danger pl-3 text-sm">
+          This address uses plain http://, so the API key and the agent&apos;s prompts cross your
+          network unencrypted. Use https:// if the server supports it.
         </p>
       )}
       {(errors.form || status) && (
