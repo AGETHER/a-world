@@ -145,6 +145,11 @@ version and memory records, and registers it locally as Born. The section 4 form
 covers memory records. Lifecycle history and the separate relationship summary
 table are outside the archive.
 
+Retirement is a local lifecycle state, not part of the soul. An agent exported while
+Retired is imported as Born and is editable again; the user can retire it again on the
+receiving installation. The archive carries no lifecycle state, and `soul.v1` rejects
+unknown fields, so keeping the retired state across import would need a schema change.
+
 Deleting an agent removes its local signing key. Importing the exported JSON after
 deletion restores the public identity and private soul data, but the agent can
 sign as that identity only if the matching private key already exists in the OS
