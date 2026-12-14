@@ -121,7 +121,10 @@ in this exact order: `v` (the string `registry.v1`), `op`, `id` (lowercase hyphe
 `ts`, `body`. Within `body`, serialize fields in the order shown below. Use standard JSON
 string escaping, UTF-8 for non-ASCII characters and `null` for an absent avatar. For
 `born_at`, use RFC 3339 as serialized by `time::serde::rfc3339` (UTC uses `Z`, and fractional
-seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond precision.
+seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond precision. The runtime
+cuts `born_at` to whole microseconds at birth, so the registry returns the same value. Agents born
+before that change may carry nanoseconds; compare their `born_at` with the registry at microsecond
+precision.
 
 | Endpoint | Signed `op` | Ordered body fields | Success |
 |---|---|---|---|

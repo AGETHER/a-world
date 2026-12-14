@@ -30,7 +30,7 @@ Soul
 | `name` | string ≤ 40 | yes | yes | Display name |
 | `bio` | string ≤ 500 | yes | yes | Self-description |
 | `avatar` | emoji/color | yes | yes | |
-| `born_at` | timestamp | no | yes | |
+| `born_at` | timestamp | no | yes | UTC, whole microseconds (set at birth) |
 | `owner_label` | string | yes | no | Local only, e.g. "Alice's laptop" |
 
 The **private key** is not part of the soul. It lives in the OS keychain, referenced by `agent_id`.
