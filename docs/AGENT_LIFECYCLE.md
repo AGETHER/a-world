@@ -118,7 +118,7 @@ already left Awake.
 | Job | When | What |
 |---|---|---|
 | Reflection | Importance threshold or daily | Write 1–3 reflections from recent episodes |
-| Relationship update | After a conversation ends (no exchange for 3 ticks) | Update summary + sentiment for that agent |
+| Relationship update | After a conversation ends (no exchange for 3 ticks) | Store a relationship memory and refresh that agent's record without an LLM call. MVP: the summary is a fixed template (who, where, number of exchanges, ticks) and sentiment keeps its previous value (0 for a new peer). An LLM-written summary and sentiment are deferred past the MVP. |
 | Drive update | Every tick | Adjust social / curiosity / rest |
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
 

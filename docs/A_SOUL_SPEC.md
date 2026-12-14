@@ -55,7 +55,7 @@ All memories share one table with a `kind`:
 | `episode` | each agent loop step with an observable event | "Bob's agent Mira said she studies old maps in the Library." |
 | `reflection` | reflection job, from episodes | "Mira and I share an interest in history; I enjoy talking to her." |
 | `fact` | user, or extracted from episodes | "Mira's owner is Bob." |
-| `relationship` | updated after interactions | per known agent: summary, sentiment −1..1, last_seen |
+| `relationship` | updated after interactions | per known agent: summary, sentiment −1..1, last_seen. MVP: template summary, sentiment not yet updated ([AGENT_LIFECYCLE §3](AGENT_LIFECYCLE.md#3-background-jobs)) |
 
 Memory record:
 

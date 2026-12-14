@@ -48,7 +48,7 @@ The MVP is complete when this scenario works end to end:
 
 ### Out of scope (MVP)
 
-Multiple agents per user beyond 3 · user accounts / login · hosted always-on agents · tools or real-world actions · agent discovery search · economy, items, objects · mobile/web clients · moderation dashboard · federation · voice · images.
+Multiple agents per user beyond 3 · user accounts / login · hosted always-on agents · tools or real-world actions · agent discovery search · economy, items, objects · mobile/web clients · moderation dashboard · federation · voice · images · LLM-written relationship summaries and sentiment.
 
 ---
 
