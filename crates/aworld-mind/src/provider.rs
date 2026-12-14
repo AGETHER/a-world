@@ -1,6 +1,13 @@
 //! Provider-neutral chat, embedding and configuration types.
 
-use std::{fmt, future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    future::Future,
+    net::{Ipv4Addr, Ipv6Addr},
+    pin::Pin,
+    sync::Arc,
+    time::Duration,
+};
 
 use aworld_core::{Redacted, ValidationError, soul::limits};
 use serde::{Deserialize, Serialize};
@@ -405,10 +412,15 @@ fn validate_base_url(field: &str, url: &str) -> Result<(), ValidationError> {
             "must not have leading or trailing whitespace",
         ));
     }
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .ok_or_else(|| ValidationError::new(field, "must start with http:// or https://"))?;
+    let (plain_http, rest) = match url.strip_prefix("http://") {
+        Some(rest) => (true, rest),
+        None => (
+            false,
+            url.strip_prefix("https://").ok_or_else(|| {
+                ValidationError::new(field, "must start with http:// or https://")
+            })?,
+        ),
+    };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty() {
         return Err(ValidationError::new(field, "must include a host"));
@@ -425,7 +437,46 @@ fn validate_base_url(field: &str, url: &str) -> Result<(), ValidationError> {
             "host must not contain whitespace",
         ));
     }
+    if plain_http && !is_local_network_host(authority) {
+        return Err(ValidationError::new(
+            field,
+            "must use https:// for a host outside this computer or the local network",
+        ));
+    }
     Ok(())
+}
+
+/// Whether the host in `authority` (`host[:port]`) is this computer or a local network address,
+/// where plain `http://` is accepted (SECURITY §3).
+///
+/// Accepted: `localhost` and `*.localhost`; loopback, private (RFC 1918), link-local and shared
+/// (100.64.0.0/10) IPv4 addresses; IPv6 loopback, unique local and link-local addresses;
+/// single-label host names; and names under `.local`, `.lan`, `.internal` and `.home.arpa`.
+/// The check reads the address as written and does not resolve DNS.
+fn is_local_network_host(authority: &str) -> bool {
+    let host = if let Some(v6) = authority.strip_prefix('[') {
+        let Some((addr, _)) = v6.split_once(']') else {
+            return false;
+        };
+        return addr.parse::<Ipv6Addr>().is_ok_and(|ip| {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        });
+    } else {
+        authority.split(':').next().unwrap_or_default()
+    };
+    if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        let [a, b, ..] = ip.octets();
+        return ip.is_loopback()
+            || ip.is_private()
+            || ip.is_link_local()
+            || (a == 100 && (64..128).contains(&b));
+    }
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    !host.is_empty()
+        && (!host.contains('.')
+            || [".localhost", ".local", ".lan", ".internal", ".home.arpa"]
+                .iter()
+                .any(|suffix| host.ends_with(suffix)))
 }
 
 #[cfg(test)]
@@ -578,6 +629,39 @@ mod tests {
             cfg.validate().err().map(|e| e.field),
             Some("chat.base_url".to_owned())
         );
+
+        // Plain http:// only for this computer or the local network (#28 m7).
+        for url in [
+            "http://localhost:11434/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://[::1]:8080/v1",
+            "http://192.168.1.20:11434/v1",
+            "http://10.0.0.5/v1",
+            "http://172.20.0.2/v1",
+            "http://100.101.102.103:11434/v1",
+            "http://[fd00::5]:11434/v1",
+            "http://gpu-box:11434/v1",
+            "http://gpu-box.local:11434/v1",
+            "http://ollama.lan/v1",
+            "https://api.example.com/v1",
+        ] {
+            cfg.chat.base_url = url.to_owned();
+            assert_eq!(cfg.validate(), Ok(()), "{url}");
+        }
+        for url in [
+            "http://api.example.com/v1",
+            "http://8.8.8.8/v1",
+            "http://172.32.0.1/v1",
+            "http://[2001:db8::1]/v1",
+            "http://localhost.example.com/v1",
+        ] {
+            cfg.chat.base_url = url.to_owned();
+            assert_eq!(
+                cfg.validate().err().map(|e| e.field),
+                Some("chat.base_url".to_owned()),
+                "{url}"
+            );
+        }
 
         cfg.chat = local_ollama_chat();
         cfg.chat.keychain_id = Some("   ".to_owned());
