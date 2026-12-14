@@ -350,6 +350,8 @@ async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() 
         .unwrap();
     assert_eq!(episodes.len(), 1);
     assert_eq!(episodes[0].created_at, agent.identity.born_at);
+    // The registry keeps microseconds; birth must not create a finer `born_at`.
+    assert_eq!(agent.identity.born_at.nanosecond() % 1_000, 0);
     let reflection = Memory {
         id: MemoryId::new(),
         kind: MemoryKind::Reflection,

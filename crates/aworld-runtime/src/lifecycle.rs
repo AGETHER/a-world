@@ -397,7 +397,7 @@ impl Store {
             });
         }
 
-        let at = OffsetDateTime::now_utc();
+        let at = now_utc_micros();
         soul.identity.public_key = identity::create_identity(keychain, id)?;
         soul.identity.agent_id = id;
         soul.identity.born_at = at;
@@ -526,6 +526,16 @@ impl Store {
         }
         Ok(to)
     }
+}
+
+/// Current UTC time cut to whole microseconds.
+///
+/// `born_at` is public and the registry stores it in PostgreSQL `timestamptz`, which keeps
+/// microseconds. Cutting it at birth makes the local value equal the value the server returns.
+fn now_utc_micros() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .unwrap_or(now)
 }
 
 pub(crate) async fn clear_birth_intent(
