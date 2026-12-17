@@ -16,6 +16,7 @@ try {
   await page.getByRole("button", { name: "Create workspace" }).click();
   await page.getByLabel("Agent name").fill("Mira");
   await page.getByLabel("Bio", { exact: true }).fill("Gardener");
+  await page.getByLabel("Initial goal").fill("Tend the garden");
   await page.getByRole("button", { name: "Create agent" }).click();
   await page.getByText("Agent created.", { exact: true }).waitFor();
   await page.getByLabel("Bio", { exact: true }).fill("Botanist");

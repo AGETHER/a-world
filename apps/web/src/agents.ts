@@ -10,11 +10,13 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
   const form = root.querySelector<HTMLFormElement>("#agent-form");
   const name = root.querySelector<HTMLInputElement>("#agent-name");
   const bio = root.querySelector<HTMLTextAreaElement>("#agent-bio");
+  const goalField = root.querySelector<HTMLElement>("#agent-goal-field");
+  const goal = root.querySelector<HTMLInputElement>("#agent-goal");
   const submit = root.querySelector<HTMLButtonElement>("#agent-submit");
   const download = root.querySelector<HTMLAnchorElement>("#agent-export");
   const file = root.querySelector<HTMLInputElement>("#agent-import");
   const status = root.querySelector<HTMLElement>("#agent-feedback");
-  if (!picker || !form || !name || !bio || !submit || !download || !file || !status) {
+  if (!picker || !form || !name || !bio || !goalField || !goal || !submit || !download || !file || !status) {
     throw new Error("Missing agent profile controls.");
   }
 
@@ -32,6 +34,9 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     picker.value = profile?.id ?? "";
     name.value = profile?.name ?? "";
     bio.value = profile?.bio ?? "";
+    goalField.hidden = Boolean(profile);
+    goal.disabled = Boolean(profile);
+    goal.value = "";
     submit.textContent = profile ? "Save profile" : "Create agent";
     download.hidden = !profile;
     if (profile && workspace) {
@@ -87,7 +92,7 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
       const result = await fetch(path, {
         method: selected ? "PUT" : "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.value, bio: bio.value, version: selected?.version }),
+        body: JSON.stringify({ name: name.value, bio: bio.value, version: selected?.version, goal: selected ? undefined : goal.value }),
       });
       if (result.status === 409 && selected) {
         await load(id, selected.id);

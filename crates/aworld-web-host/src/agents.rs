@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use aworld_core::soul::{
-    AgentId, BigFive, Drives, Identity, Meta, MindConfig, Motivation, Personality, PublicKey,
-    SOUL_SCHEMA, Soul,
+    AgentId, BigFive, Drives, Goal, GoalOrigin, GoalStatus, Identity, Meta, MindConfig, Motivation,
+    Personality, Priority, PublicKey, SOUL_SCHEMA, Soul,
 };
 use aworld_runtime::{
     RuntimeConfig, Store as RuntimeStore, StoreError,
@@ -91,6 +91,7 @@ struct Profile {
     name: String,
     bio: String,
     version: Option<u64>,
+    goal: Option<String>,
 }
 
 impl Profile {
@@ -101,6 +102,12 @@ impl Profile {
     }
 
     fn initial(self) -> Result<Soul, StatusCode> {
+        let goal = self
+            .goal
+            .as_deref()
+            .ok_or(StatusCode::BAD_REQUEST)?
+            .trim()
+            .to_owned();
         let now = OffsetDateTime::now_utc();
         let mut soul = Soul {
             schema: SOUL_SCHEMA.to_owned(),
@@ -126,7 +133,15 @@ impl Profile {
                 quirks: vec![],
             },
             motivation: Motivation {
-                goals: vec![],
+                goals: vec![Goal {
+                    id: Uuid::now_v7(),
+                    text: goal,
+                    origin: GoalOrigin::User,
+                    parent_id: None,
+                    priority: Priority::Medium,
+                    status: GoalStatus::Active,
+                    progress_note: String::new(),
+                }],
                 drives: Drives {
                     social: 50,
                     curiosity: 50,
@@ -302,6 +317,7 @@ mod tests {
             name: "Mira".into(),
             bio: "Gardener".into(),
             version: None,
+            goal: Some("Tend the garden".into()),
         }
         .initial()
         .map_err(|err| anyhow::anyhow!("{err}"))?;
@@ -313,6 +329,7 @@ mod tests {
             name: "Mira".into(),
             bio: "Botanist".into(),
             version: Some(1),
+            goal: None,
         }
         .apply(&mut soul)
         .map_err(|err| anyhow::anyhow!("{err}"))?;
