@@ -317,6 +317,28 @@ impl MemoryStore {
         rows.iter().map(decode_memory_row).collect()
     }
 
+    /// Returns one page of at most 50 stored memories, newest first, using literal substring search.
+    pub async fn search_memory_page(
+        &self,
+        agent_id: AgentId,
+        query: &str,
+        offset: u32,
+    ) -> Result<Vec<Memory>, MemoryStoreError> {
+        let pattern = format!("%{}%", escape_like(query));
+        let rows = sqlx::query(
+            "SELECT id, agent_id, kind, content, embedding, embedding_model, embedding_dim,
+                    importance, created_at, last_accessed_at, subjects, source_ids
+             FROM memories WHERE agent_id = ? AND content LIKE ? ESCAPE '\\'
+             ORDER BY created_at DESC, id DESC LIMIT 50 OFFSET ?",
+        )
+        .bind(agent_id.to_string())
+        .bind(pattern)
+        .bind(i64::from(offset))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(decode_memory_row).collect()
+    }
+
     /// Lists retrieval candidates embedded with `embedding_model` for `agent_id` (ROADMAP D17).
     ///
     /// Memories without an embedding or embedded with a different model are excluded, so

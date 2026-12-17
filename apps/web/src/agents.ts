@@ -1,3 +1,4 @@
+import { connectRecords } from "./records";
 import { connectRuntime } from "./runtime";
 
 interface AgentProfile {
@@ -24,6 +25,8 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
 
   const runtime = root.querySelector<HTMLElement>("#agent-runtime");
   const showRuntime = runtime ? connectRuntime(runtime) : () => {};
+  const records = root.querySelector<HTMLElement>("#agent-records");
+  const showRecords = records ? connectRecords(records) : () => {};
   let workspace: string | null = null;
   let current: AgentProfile | undefined;
   let profiles: AgentProfile[] = [];
@@ -43,6 +46,7 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     goal.value = "";
     submit.textContent = profile ? "Save profile" : "Create agent";
     download.hidden = !profile;
+    showRecords(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showRuntime(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/runtime` : null);
     if (profile && workspace) {
       download.href = `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/export`;

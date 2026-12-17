@@ -78,6 +78,42 @@
           </div>
           <p id="runtime-error" role="alert"></p>
         </section>
+        <section id="agent-records" aria-labelledby="record-title" hidden>
+          <h3 id="record-title">Goals and memories</h3>
+          <label for="goal-list">Goal</label>
+          <select id="goal-list"></select>
+          <form id="goal-form" hidden>
+            <label for="goal-text">Goal text</label>
+            <input id="goal-text" required maxlength="300" />
+            <div class="form-row">
+              <label for="goal-priority">Priority</label>
+              <select id="goal-priority"><option>low</option><option>medium</option><option>high</option></select>
+              <label for="goal-status">Status</label>
+              <select id="goal-status"><option>active</option><option>done</option><option>dropped</option></select>
+            </div>
+            <p id="goal-progress"></p>
+            <button id="goal-save" type="submit">Save goal</button>
+          </form>
+          <form id="memory-search">
+            <label for="memory-query">Stored memory search</label>
+            <div class="form-row">
+              <input id="memory-query" maxlength="200" />
+              <button type="submit">Search</button>
+              <button type="button" id="recall-memories">Semantic recall</button>
+            </div>
+          </form>
+          <ul id="memory-results"></ul>
+          <button id="previous-memories" type="button" hidden>Previous memories</button>
+          <button id="next-memories" type="button" hidden>Next memories</button>
+          <form id="add-fact">
+            <label for="fact-content">Fact to remember</label>
+            <div class="form-row">
+              <input id="fact-content" maxlength="1000" required />
+              <button type="submit">Save fact</button>
+            </div>
+          </form>
+          <p id="records-feedback" role="status"></p>
+        </section>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

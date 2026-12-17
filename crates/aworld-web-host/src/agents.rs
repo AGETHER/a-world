@@ -66,7 +66,7 @@ pub(crate) fn routes() -> Router<Store> {
         )
 }
 
-async fn workspace_store(
+pub(crate) async fn workspace_store(
     accounts: &Store,
     agents: &AgentStores,
     headers: &HeaderMap,

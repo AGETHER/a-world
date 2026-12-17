@@ -40,6 +40,27 @@ try {
   assert.equal(await page.getByLabel("Bio", { exact: true }).inputValue(), "Botanist");
   console.log("Browser created, edited, exported, and reloaded an actual A-SOUL profile.");
 
+  if (process.env.AWORLD_TEST_RECORDS === "1") {
+    const records = page.getByRole("region", { name: "Goals and memories" });
+    await records.getByLabel("Goal text").fill("Catalog spring flowers");
+    await records.getByLabel("Priority").selectOption("high");
+    await records.getByRole("button", { name: "Save goal" }).click();
+    await records.getByText("Goal saved.", { exact: true }).waitFor();
+    await records.getByLabel("Fact to remember").fill("Daffodils grow by the gate.");
+    await records.getByRole("button", { name: "Save fact" }).click();
+    await records.getByText("Fact saved.", { exact: true }).waitFor();
+
+    await page.reload();
+    await page.getByLabel("Agent profile").selectOption({ label: "Mira" });
+    await records.getByText("Daffodils grow by the gate.", { exact: true }).waitFor();
+    assert.equal(await records.getByLabel("Goal text").inputValue(), "Catalog spring flowers");
+    assert.equal(await records.getByLabel("Priority").inputValue(), "high");
+    await records.getByLabel("Stored memory search").fill("daffodils");
+    await records.getByRole("button", { name: "Search", exact: true }).click();
+    await records.getByText("Daffodils grow by the gate.", { exact: true }).waitFor();
+    console.log("Browser saved and reloaded a goal and a stored fact.");
+  }
+
   if (process.env.AWORLD_TEST_RUNTIME === "1") {
     const runtime = page.getByRole("region", { name: "Local runtime" });
     await runtime.getByText("Born", { exact: true }).waitFor();

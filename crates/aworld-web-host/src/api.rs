@@ -49,6 +49,7 @@ pub(crate) fn router(
         .route("/api/workspaces", get(list).post(create))
         .route("/api/workspaces/{id}/select", post(select))
         .merge(crate::agents::routes())
+        .merge(crate::memory::routes())
         .merge(crate::workers::routes())
         .with_state(store)
         .layer(DefaultBodyLimit::max(4096))

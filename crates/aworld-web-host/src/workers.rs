@@ -163,7 +163,7 @@ enum Command {
     Stop,
 }
 
-fn provider() -> Result<(Arc<dyn LlmProvider>, MindConfig), StatusCode> {
+pub(crate) fn provider() -> Result<(Arc<dyn LlmProvider>, MindConfig), StatusCode> {
     let read = |name| std::env::var(name).map_err(|_| StatusCode::PRECONDITION_FAILED);
     let url = read("AWORLD_WEB_MODEL_URL")?;
     let model = read("AWORLD_WEB_CHAT_MODEL")?;

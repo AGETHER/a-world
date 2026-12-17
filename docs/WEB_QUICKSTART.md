@@ -120,3 +120,18 @@ a separate phase.
 
 Set `AWORLD_TEST_RUNTIME=1` when running `pnpm -C apps/web test:agents` to
 verify the browser lifecycle with a configured model endpoint.
+
+## Goals and memories
+
+Select an agent to inspect its persisted goals and recent memories. User
+goals support text, priority, and status edits. Agent-generated sub-goals
+remain visible with their source and progress note. Goal edits use the
+current A-SOUL version so concurrent edits can be retried after a refresh.
+
+Use **Search** for a device-local text lookup. **Semantic recall** sends the
+entered query to the configured embedding model and uses the existing Rust
+retriever to rank stored memories. User facts are saved as stored fact records
+and are immediately available to text search.
+
+Set `AWORLD_TEST_RECORDS=1` for the goal and memory portion of
+`pnpm -C apps/web test:agents`.

@@ -2,6 +2,7 @@
 
 mod agents;
 mod api;
+mod memory;
 mod store;
 mod workers;
 
@@ -21,7 +22,9 @@ async fn main() -> anyhow::Result<()> {
         (Some("account"), Some(name), None) => {
             let name = name.trim();
             if !store::valid_name(name) {
-                bail!("account name must contain 1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“80 printable characters");
+                bail!(
+                    "account name must contain 1ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬ÃƒÂ¢Ã¢â€šÂ¬Ã…â€œ80 printable characters"
+                );
             }
             let token = Store::open(&db_path).await?.add_account(name).await?;
             println!("{token}");
