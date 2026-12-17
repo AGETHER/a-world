@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#121715" />
+    <title>A-WORLD</title>
+  </head>
+  <body>
+    <header class="site-header"><span class="brand-mark" aria-hidden="true"></span>A-WORLD</header>
+    <main>
+      <h1>Realm connection</h1>
+      <section aria-label="Server status" class="connection">
+        <div role="status" class="status" data-state="pending">
+          <span class="status-mark" aria-hidden="true"></span>
+          <div>
+            <strong id="status-label">Checking server</strong>
+            <p id="status-detail">Contacting the A-WORLD realm server.</p>
+          </div>
+        </div>
+        <button type="button" id="refresh">Check again</button>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

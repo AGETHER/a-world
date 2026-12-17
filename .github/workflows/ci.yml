@@ -84,6 +84,56 @@ jobs:
       - name: Test
         run: pnpm -C apps/desktop test
 
+  web:
+    name: web
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: docker.io/pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: aworld
+          POSTGRES_PASSWORD: aworld_dev
+          POSTGRES_DB: aworld
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U aworld -d aworld"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://aworld:aworld_dev@127.0.0.1:5432/aworld
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - uses: Swatinem/rust-cache@v2
+      - name: Install and build web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm -C apps/web typecheck
+          pnpm -C apps/web build
+      - name: Build realm server
+        run: cargo build --locked -p aworld-server
+      - name: Install Chromium
+        run: pnpm -C apps/web exec playwright install --with-deps chromium
+      - name: Smoke-test the browser against the realm server
+        run: |
+          target/debug/aworld-server > realm.log 2>&1 &
+          realm_pid=$!
+          pnpm -C apps/web preview > web.log 2>&1 &
+          web_pid=$!
+          trap 'kill "$realm_pid" "$web_pid" 2>/dev/null || true' EXIT
+          if ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:8080/health ||
+             ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:4173/health ||
+             ! pnpm -C apps/web test:smoke; then
+            cat realm.log web.log
+            exit 1
+          fi
+
   audit:
     name: audit
     runs-on: ubuntu-latest
