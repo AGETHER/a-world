@@ -167,3 +167,27 @@ Selecting an agent also shows its private stored relationship records.
 
 Set `AWORLD_TEST_WORLD=1` and `AWORLD_TEST_RUNTIME=1` for the two-agent
 world view and reconnect portion of `pnpm -C apps/web test:agents`.
+
+## Model providers
+
+The device-local host configures model access. OpenAI-compatible chat and
+embeddings can use the same local endpoint. To use Anthropic for chat, set
+`AWORLD_WEB_CHAT_KIND=anthropic`, point `AWORLD_WEB_MODEL_URL` and
+`AWORLD_WEB_CHAT_MODEL` at the Anthropic service and model, and set
+`AWORLD_WEB_EMBEDDING_URL` and `AWORLD_WEB_EMBEDDING_MODEL` for an
+OpenAI-compatible embedding service. Remote provider URLs use HTTPS under
+the existing A-MIND endpoint checks.
+
+For authenticated OpenAI-compatible chat, set
+`AWORLD_WEB_CHAT_AUTH=keychain`. Set `AWORLD_WEB_EMBEDDING_AUTH=keychain`
+for a separate embedding key. If both OpenAI-compatible endpoints are the
+same and embedding auth is unspecified, embeddings reuse chat auth.
+Anthropic always reads the chat key.
+
+Pipe credentials from a secret manager into the appropriate
+`aworld-web-host provider-key chat` or `aworld-web-host provider-key embedding`
+command. The startup database path selects the keychain service. The host
+reads keys from the OS keychain and exposes no credential read API.
+Run `aworld-web-host provider-check` to send a fixed test input to both
+configured providers. It prints the outcome without model content or keys.
+Existing agents preserve their selected provider kind and model names.

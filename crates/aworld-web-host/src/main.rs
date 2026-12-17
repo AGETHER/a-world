@@ -4,6 +4,7 @@ mod agents;
 mod api;
 mod memory;
 mod messages;
+mod providers;
 mod shared;
 mod store;
 mod workers;
@@ -49,7 +50,9 @@ async fn main() -> anyhow::Result<()> {
             let mut data_root = db_path.as_os_str().to_owned();
             data_root.push(".agents");
             let agents = agents::AgentStores::new(data_root.into());
-            let app = api::router(Store::open(&db_path).await?, agents, &origin)?;
+            let store = Store::open(&db_path).await?;
+            let keys = providers::ModelKeys::for_database(&db_path)?;
+            let app = api::router(store, agents, keys, &origin)?;
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             eprintln!("A-WORLD web host listening on {}", listener.local_addr()?);
             axum::serve(listener, app)
@@ -58,7 +61,21 @@ async fn main() -> anyhow::Result<()> {
                 })
                 .await?;
         }
-        _ => bail!("usage: aworld-web-host [serve | account NAME]"),
+        (Some("provider-key"), Some(slot), None) => {
+            let _store = Store::open(&db_path).await?;
+            providers::ModelKeys::for_database(&db_path)?.save(&slot)?;
+            println!("Provider key saved in the OS keychain.");
+        }
+        (Some("provider-check"), None, None) => {
+            let _store = Store::open(&db_path).await?;
+            providers::ModelKeys::for_database(&db_path)?
+                .smoke()
+                .await?;
+            println!("Chat and embedding requests succeeded.");
+        }
+        _ => bail!(
+            "usage: aworld-web-host [serve | account NAME | provider-key chat|embedding | provider-check]"
+        ),
     }
     Ok(())
 }

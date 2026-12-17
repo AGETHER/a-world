@@ -1,7 +1,6 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use aworld_core::soul::{AgentId, MindConfig};
-use aworld_mind::{LlmProvider, OpenAiCompatibleProvider};
+use aworld_core::soul::AgentId;
 use aworld_runtime::{
     AgentLoop, AgentLoopConfig, LinkRealm, Runner, RunnerAgent, RuntimeConfig, SandboxRealm,
     Store as RuntimeStore,
@@ -24,6 +23,7 @@ use uuid::Uuid;
 use crate::{
     agents::{self, AgentStores},
     api,
+    providers::ModelKeys,
     shared::{Connection, SharedRealm},
     store::Store,
 };
@@ -177,36 +177,13 @@ enum Command {
     Stop,
 }
 
-pub(crate) fn provider() -> Result<(Arc<dyn LlmProvider>, MindConfig), StatusCode> {
-    let read = |name| std::env::var(name).map_err(|_| StatusCode::PRECONDITION_FAILED);
-    let url = read("AWORLD_WEB_MODEL_URL")?;
-    let model = read("AWORLD_WEB_CHAT_MODEL")?;
-    let embedding = read("AWORLD_WEB_EMBEDDING_MODEL")?;
-    let provider = OpenAiCompatibleProvider::new(
-        url,
-        Some(model.clone()),
-        Some(embedding.clone()),
-        None,
-        Duration::from_secs(20),
-    )
-    .map_err(|_| StatusCode::PRECONDITION_FAILED)?;
-    Ok((
-        Arc::new(provider),
-        MindConfig {
-            provider: "web-host".into(),
-            chat_model: model,
-            embedding_model: embedding,
-            fallback: None,
-        },
-    ))
-}
-
 async fn action(
     State(accounts): State<Store>,
     Extension(agents): Extension<AgentStores>,
     Extension(workers): Extension<Workers>,
     headers: HeaderMap,
     Path((workspace_id, id)): Path<(Uuid, AgentId)>,
+    Extension(keys): Extension<ModelKeys>,
     Json(command): Json<Command>,
 ) -> Result<Json<RuntimeStatus>, StatusCode> {
     let cell = workspace(&workers, &accounts, &agents, &headers, workspace_id).await?;
@@ -243,15 +220,15 @@ async fn action(
         TransitionReason::FirstWake | TransitionReason::UserWake
     );
     let runner = if starts {
-        let (provider, mind) = provider()?;
+        let models = keys.build().map_err(|_| StatusCode::PRECONDITION_FAILED)?;
         if soul.meta.mind.provider.is_empty() {
-            soul.meta.mind = mind;
+            soul.meta.mind = models.mind;
             workspace
                 .store
                 .update_soul(&mut soul)
                 .await
                 .map_err(api::internal)?;
-        } else if soul.meta.mind != mind {
+        } else if soul.meta.mind != models.mind {
             return Err(StatusCode::PRECONDITION_FAILED);
         }
         let loop_config = AgentLoopConfig::from_budgets(&workspace.config.budgets);
@@ -262,8 +239,8 @@ async fn action(
             let agent = AgentLoop::new(
                 id,
                 store.clone(),
-                provider.clone(),
-                provider,
+                models.chat,
+                models.embed,
                 sink,
                 loop_config,
             )
@@ -279,8 +256,8 @@ async fn action(
             let agent = AgentLoop::new(
                 id,
                 store.clone(),
-                provider.clone(),
-                provider,
+                models.chat,
+                models.embed,
                 workspace.realm.clone(),
                 loop_config,
             )

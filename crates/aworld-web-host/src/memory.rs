@@ -17,8 +17,8 @@ use uuid::Uuid;
 use crate::{
     agents::{self, AgentStores},
     api,
+    providers::ModelKeys,
     store::Store,
-    workers,
 };
 
 pub(crate) fn routes() -> Router<Store> {
@@ -235,6 +235,7 @@ async fn recall(
     Extension(agents): Extension<AgentStores>,
     headers: HeaderMap,
     Path((workspace, id)): Path<(Uuid, AgentId)>,
+    Extension(keys): Extension<ModelKeys>,
     Json(input): Json<Recall>,
 ) -> Result<Json<Vec<MemoryView>>, StatusCode> {
     let (store, _) = agents::workspace_store(&accounts, &agents, &headers, workspace).await?;
@@ -243,17 +244,18 @@ async fn recall(
     if query.is_empty() || query.chars().count() > 200 {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let (provider, mind) = workers::provider()?;
-    if soul.meta.mind != mind {
+    let models = keys.build().map_err(|_| StatusCode::PRECONDITION_FAILED)?;
+    if soul.meta.mind != models.mind {
         return Err(StatusCode::PRECONDITION_FAILED);
     }
-    let vectors = provider
+    let vectors = models
+        .embed
         .embed(&[query.to_owned()])
         .await
         .map_err(|_| StatusCode::BAD_GATEWAY)?;
     let [values]: [_; 1] = vectors.try_into().map_err(|_| StatusCode::BAD_GATEWAY)?;
     let embedding =
-        Embedding::new(mind.embedding_model, values).map_err(|_| StatusCode::BAD_GATEWAY)?;
+        Embedding::new(models.mind.embedding_model, values).map_err(|_| StatusCode::BAD_GATEWAY)?;
     let results = MemoryRetriever::new(store.memories())
         .retrieve(id, &embedding, &[])
         .await

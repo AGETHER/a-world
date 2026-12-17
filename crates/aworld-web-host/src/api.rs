@@ -22,6 +22,7 @@ struct Origin {
 pub(crate) fn router(
     store: Store,
     agents: crate::agents::AgentStores,
+    model_keys: crate::providers::ModelKeys,
     origin: &str,
 ) -> anyhow::Result<Router> {
     let uri: Uri = origin.parse()?;
@@ -57,6 +58,7 @@ pub(crate) fn router(
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::Extension(origin.secure))
         .layer(axum::Extension(agents))
+        .layer(axum::Extension(model_keys))
         .layer(axum::Extension(crate::workers::Workers::default()))
         .layer(middleware::from_fn_with_state(origin, guard)))
 }
@@ -226,6 +228,7 @@ mod tests {
         let app = router(
             Store::open(Path::new(":memory:")).await?,
             crate::agents::AgentStores::new(std::env::temp_dir()),
+            crate::providers::ModelKeys::for_database(&std::env::temp_dir())?,
             "http://127.0.0.1:5173",
         )?;
         let foreign_host = Request::get("/api/session")
