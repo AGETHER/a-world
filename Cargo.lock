@@ -391,6 +391,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "aworld-web-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aworld-core",
+ "aworld-mind",
+ "aworld-realm",
+ "aworld-runtime",
+ "axum",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "sqlx",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "uuid",
+]
+
+[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

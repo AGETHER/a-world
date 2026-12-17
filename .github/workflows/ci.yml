@@ -114,26 +114,59 @@ jobs:
       - name: Install and build web
         run: |
           pnpm install --frozen-lockfile
+          pnpm audit --audit-level high
           pnpm -C apps/web typecheck
           pnpm -C apps/web build
       - name: Build realm server
-        run: cargo build --locked -p aworld-server
+        run: cargo build --locked -p aworld-server -p aworld-web-host
       - name: Install Chromium
         run: pnpm -C apps/web exec playwright install --with-deps chromium
       - name: Smoke-test the browser against the realm server
         run: |
           target/debug/aworld-server > realm.log 2>&1 &
           realm_pid=$!
+          export AWORLD_WEB_DB="$RUNNER_TEMP/aworld-web.sqlite"
+          export AWORLD_WEB_ORIGIN="http://127.0.0.1:4173"
+          AWORLD_TEST_ACCOUNT_KEY="$(target/debug/aworld-web-host account Smoke)"
+          echo "::add-mask::$AWORLD_TEST_ACCOUNT_KEY"
+          export AWORLD_TEST_ACCOUNT_KEY
+          target/debug/aworld-web-host > workspace.log 2>&1 &
+          workspace_pid=$!
           pnpm -C apps/web preview > web.log 2>&1 &
           web_pid=$!
-          trap 'kill "$realm_pid" "$web_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$realm_pid" "$web_pid" "$workspace_pid" 2>/dev/null || true' EXIT
           if ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:8080/health ||
              ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:4173/health ||
-             ! pnpm -C apps/web test:smoke; then
-            cat realm.log web.log
+             ! pnpm -C apps/web test:smoke ||
+             ! pnpm -C apps/web test:workspaces; then
+            cat realm.log web.log workspace.log
             exit 1
           fi
 
+      - name: Install Nginx and the browser smoke keychain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nginx gnome-keyring dbus-x11
+      - name: Deploy the production build and verify browser messaging and restart
+        env:
+          AWORLD_SERVER_TICK_INTERVAL_MS: 500
+          AWORLD_TEST_DATABASE_URL: postgres://aworld:aworld_dev@127.0.0.1:5432/aworld
+        run: |
+          sudo install -d /srv/aworld-web
+          sudo cp -a apps/web/dist/. /srv/aworld-web/
+          sudo install -m 0644 apps/web/nginx.conf /etc/nginx/conf.d/aworld-web.conf
+          sudo nginx -t
+          sudo nginx -s reload || sudo nginx
+          export AWORLD_WEB_URL=http://127.0.0.1:8090
+          curl --retry 10 --retry-connrefused --fail --silent --show-error -I "$AWORLD_WEB_URL/" > production-headers.log
+          grep -qi '^content-security-policy:' production-headers.log
+          grep -qi '^x-content-type-options: nosniff' production-headers.log
+          dbus-run-session -- bash -e -c '
+            export XDG_DATA_HOME="$RUNNER_TEMP/aworld-smoke-keychain"
+            mkdir -p "$XDG_DATA_HOME"
+            printf "%s" "browser-smoke-keyring" | gnome-keyring-daemon --unlock --components=secrets
+            pnpm -C apps/web test:messaging
+          '
   audit:
     name: audit
     runs-on: ubuntu-latest

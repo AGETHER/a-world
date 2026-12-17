@@ -9,7 +9,10 @@ if (
   throw new Error("AWORLD_WEB_BACKEND must be an HTTP(S) origin.");
 }
 
-const proxy = { "^/health$": { target: backend.origin, changeOrigin: true } };
+const proxy = {
+  "^/health$": { target: backend.origin, changeOrigin: true },
+  "/api/": { target: "http://127.0.0.1:8081" },
+};
 
 export default defineConfig({
   server: { host: "127.0.0.1", strictPort: true, proxy },

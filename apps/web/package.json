@@ -9,7 +9,10 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test:smoke": "node tests/browser-smoke.mjs"
+    "test:smoke": "node tests/browser-smoke.mjs",
+    "test:workspaces": "node tests/workspaces-smoke.mjs",
+    "test:agents": "node tests/agents-smoke.mjs",
+    "test:messaging": "node tests/messaging-smoke.mjs"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

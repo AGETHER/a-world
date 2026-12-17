@@ -1,4 +1,5 @@
 import "./style.css";
+import "./workspaces";
 
 const status = document.querySelector<HTMLElement>(".status");
 const label = document.querySelector<HTMLElement>("#status-label");
