@@ -60,3 +60,29 @@ button {
 button:hover { background: #304635; }
 button:focus-visible { outline: 2px solid #abdc9d; outline-offset: 4px; }
 button[aria-disabled="true"] { cursor: wait; }
+
+.workspaces {
+  margin-top: 30px;
+  padding: 24px;
+  border: 1px solid #435446;
+  border-radius: 14px;
+  background: #1a241e;
+}
+
+.workspaces h2 { margin: 0 0 20px; }
+.workspaces label { display: block; margin-bottom: 8px; }
+.workspaces input, .workspaces select {
+  box-sizing: border-box;
+  width: min(100%, 360px);
+  appearance: auto;
+  border: 1px solid #647b65;
+  border-radius: 8px;
+  padding: 10px;
+  background: #121715;
+  color: inherit;
+  font: inherit;
+}
+.workspaces form + form, #create-workspace, .account-row { margin: 18px 0; }
+.form-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#workspace-feedback:empty { display: none; }
+#workspace-feedback { margin-top: 16px; color: #f0a79c; }

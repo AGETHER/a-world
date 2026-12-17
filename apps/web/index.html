@@ -20,6 +20,32 @@
         </div>
         <button type="button" id="refresh">Check again</button>
       </section>
+      <section id="workspace-panel" aria-labelledby="workspace-title" class="workspaces">
+        <h2 id="workspace-title">Workspaces</h2>
+        <form id="sign-in" hidden>
+          <label for="account-key">Account access key</label>
+          <div class="form-row">
+            <input id="account-key" type="password" autocomplete="off" required maxlength="64" />
+            <button type="submit">Sign in</button>
+          </div>
+        </form>
+        <div id="signed-in" hidden>
+          <div class="form-row account-row">
+            <strong id="account-name"></strong>
+            <button type="button" id="sign-out">Sign out</button>
+          </div>
+          <label for="workspace-list">Active workspace</label>
+          <select id="workspace-list"></select>
+          <form id="create-workspace">
+            <label for="workspace-name">New workspace name</label>
+            <div class="form-row">
+              <input id="workspace-name" autocomplete="off" required maxlength="80" />
+              <button type="submit">Create workspace</button>
+            </div>
+          </form>
+        </div>
+        <p id="workspace-feedback" role="alert"></p>
+      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

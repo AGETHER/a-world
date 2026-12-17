@@ -117,20 +117,28 @@ jobs:
           pnpm -C apps/web typecheck
           pnpm -C apps/web build
       - name: Build realm server
-        run: cargo build --locked -p aworld-server
+        run: cargo build --locked -p aworld-server -p aworld-web-host
       - name: Install Chromium
         run: pnpm -C apps/web exec playwright install --with-deps chromium
       - name: Smoke-test the browser against the realm server
         run: |
           target/debug/aworld-server > realm.log 2>&1 &
           realm_pid=$!
+          export AWORLD_WEB_DB="$RUNNER_TEMP/aworld-web.sqlite"
+          export AWORLD_WEB_ORIGIN="http://127.0.0.1:4173"
+          AWORLD_TEST_ACCOUNT_KEY="$(target/debug/aworld-web-host account Smoke)"
+          echo "::add-mask::$AWORLD_TEST_ACCOUNT_KEY"
+          export AWORLD_TEST_ACCOUNT_KEY
+          target/debug/aworld-web-host > workspace.log 2>&1 &
+          workspace_pid=$!
           pnpm -C apps/web preview > web.log 2>&1 &
           web_pid=$!
-          trap 'kill "$realm_pid" "$web_pid" 2>/dev/null || true' EXIT
+          trap 'kill "$realm_pid" "$web_pid" "$workspace_pid" 2>/dev/null || true' EXIT
           if ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:8080/health ||
              ! curl --fail --silent --show-error --retry 30 --retry-connrefused http://127.0.0.1:4173/health ||
-             ! pnpm -C apps/web test:smoke; then
-            cat realm.log web.log
+             ! pnpm -C apps/web test:smoke ||
+             ! pnpm -C apps/web test:workspaces; then
+            cat realm.log web.log workspace.log
             exit 1
           fi
 

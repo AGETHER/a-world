@@ -59,3 +59,32 @@ The site is available at <http://127.0.0.1:8090> on the host. To publish it,
 configure the public TLS entry point to forward to that address. When the realm
 server listens elsewhere, update the `proxy_pass` destination in the deployed
 Nginx configuration. The web build needs no environment secrets.
+
+## Local accounts and workspaces
+
+The device-local web host uses a separate SQLite database. Run the following
+on the same machine as the browser. Use a database path inside a directory
+accessible only to your OS account. The credential printed by the account
+command is a reusable access key. Save it in your password manager.
+
+```sh
+export AWORLD_WEB_DB="$HOME/.aworld-web.sqlite"
+cargo run --locked -p aworld-web-host -- account "My account"
+cargo run --locked -p aworld-web-host
+```
+
+PowerShell uses `$env:AWORLD_WEB_DB` in place of `export`. The host listens
+on loopback port 8081 and defaults to accepting the Vite development origin.
+Open the frontend, sign in using that account key, then create and select a
+workspace. The selection persists across refresh in the current session.
+Sessions expire after 12 hours and can be ended with Sign out.
+
+Set `AWORLD_WEB_ORIGIN` to the exact browser origin before starting the local
+host when using preview (http://127.0.0.1:4173) or the loopback Nginx example
+(http://127.0.0.1:8090). Keep the workspace API available only on the user's
+device. Keep the original incoming Host header in the frontend proxy.
+
+To run the browser workspace smoke test, provision a test account in a
+temporary database and set `AWORLD_TEST_ACCOUNT_KEY` to the resulting key.
+Start the local host and a matching production preview, then run
+`pnpm -C apps/web test:workspaces`.
