@@ -55,10 +55,7 @@ sudo systemctl reload nginx
 curl --fail http://127.0.0.1:8090/health
 ```
 
-The site is available at <http://127.0.0.1:8090> on the host. To publish it,
-configure the public TLS entry point to forward to that address. When the realm
-server listens elsewhere, update the `proxy_pass` destination in the deployed
-Nginx configuration. The web build needs no environment secrets.
+The site is available at <http://127.0.0.1:8090> on the device. Keep the Nginx listener and the private web API on loopback. Adjust only the realm upstream when the public realm server is hosted separately. The web build needs no environment secrets.
 
 ## Local accounts and workspaces
 
@@ -73,7 +70,7 @@ cargo run --locked -p aworld-web-host -- account "My account"
 cargo run --locked -p aworld-web-host
 ```
 
-PowerShell uses `$env:AWORLD_WEB_DB` in place of `export`. The host listens
+Provision accounts while the local web host is stopped. PowerShell uses `$env:AWORLD_WEB_DB` in place of `export`. The host listens
 on loopback port 8081 and defaults to accepting the Vite development origin.
 Open the frontend, sign in using that account key, then create and select a
 workspace. The selection persists across refresh in the current session.
@@ -221,3 +218,28 @@ mechanism. Restore into a fresh database with pgvector available. With a tested
 backup in hand, upgrade the Rust binaries and web build together, then run the
 health and browser checks. For rollback, stop the upgraded processes and resume
 the previous binaries with their pre-upgrade database copies.
+
+## Release checks
+
+Set the production browser origin explicitly and run
+`aworld-web-host config-check` after database provisioning. Run
+`aworld-web-host provider-check` separately to make the opt-in live model
+requests. Then verify the actual Nginx build:
+
+```sh
+curl --fail --head http://127.0.0.1:8090/
+curl --fail http://127.0.0.1:8090/health
+AWORLD_WEB_URL=http://127.0.0.1:8090 pnpm -C apps/web test:messaging
+```
+
+The messaging test owns both local Rust processes and requires a disposable
+realm database. Run it before starting the regular production processes or
+while they are stopped. The full production smoke is also run by web CI.
+
+Private routes use a fixed loopback Host and exact Origin on writes,
+HttpOnly SameSite cookies, server-side workspace checks, and no-store
+responses. The host limits concurrent requests and sign-in attempts. Browser
+renderers use text nodes for agent names and content. Nginx sets a
+same-origin CSP and no-referrer policy. Provider keys and signing keys remain
+in the OS keychain. Model output remains a proposal for the existing
+deterministic realm action validator.

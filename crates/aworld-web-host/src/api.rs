@@ -1,3 +1,10 @@
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use tokio::sync::{Mutex, Semaphore};
+
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Request, State},
@@ -17,14 +24,34 @@ struct Origin {
     host: HeaderValue,
     value: HeaderValue,
     secure: bool,
+    requests: Arc<Semaphore>,
+    logins: Arc<Mutex<LoginWindow>>,
 }
 
-pub(crate) fn router(
-    store: Store,
-    agents: crate::agents::AgentStores,
-    model_keys: crate::providers::ModelKeys,
-    origin: &str,
-) -> anyhow::Result<Router> {
+struct LoginWindow {
+    since: Instant,
+    attempts: u8,
+}
+
+impl LoginWindow {
+    fn permit(&mut self) -> bool {
+        if self.since.elapsed() >= Duration::from_secs(30) {
+            self.since = Instant::now();
+            self.attempts = 0;
+        }
+        if self.attempts >= 10 {
+            return false;
+        }
+        self.attempts += 1;
+        true
+    }
+}
+
+pub(crate) fn validate_origin(origin: &str) -> anyhow::Result<()> {
+    parse_origin(origin).map(|_| ())
+}
+
+fn parse_origin(origin: &str) -> anyhow::Result<Origin> {
     let uri: Uri = origin.parse()?;
     let scheme = uri.scheme_str().unwrap_or_default();
     let authority = uri
@@ -37,14 +64,28 @@ pub(crate) fn router(
         "AWORLD_WEB_ORIGIN must be a bare HTTP(S) origin"
     );
     anyhow::ensure!(
-        scheme == "https" || matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
-        "plain HTTP is allowed only for loopback origins"
+        matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]"),
+        "the device-local web API requires a loopback origin"
     );
-    let origin = Origin {
+    Ok(Origin {
         host: authority.as_str().parse()?,
         value: origin.parse()?,
         secure: scheme == "https",
-    };
+        requests: Arc::new(Semaphore::new(32)),
+        logins: Arc::new(Mutex::new(LoginWindow {
+            since: Instant::now(),
+            attempts: 0,
+        })),
+    })
+}
+
+pub(crate) fn router(
+    store: Store,
+    agents: crate::agents::AgentStores,
+    model_keys: crate::providers::ModelKeys,
+    origin: &str,
+) -> anyhow::Result<Router> {
+    let origin = parse_origin(origin)?;
     Ok(Router::new()
         .route("/api/session", get(session).post(login).delete(logout))
         .route("/api/workspaces", get(list).post(create))
@@ -68,10 +109,17 @@ async fn guard(State(origin): State<Origin>, request: Request, next: Next) -> Re
     let allowed = headers.get(header::HOST) == Some(&origin.host)
         && (matches!(*request.method(), Method::GET | Method::HEAD)
             || headers.get(header::ORIGIN) == Some(&origin.value));
-    let mut response = if allowed {
+    let mut response = if !allowed {
+        StatusCode::FORBIDDEN.into_response()
+    } else if request.method() == Method::POST
+        && request.uri().path() == "/api/session"
+        && !origin.logins.lock().await.permit()
+    {
+        (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "30")]).into_response()
+    } else if let Ok(_permit) = origin.requests.try_acquire() {
         next.run(request).await
     } else {
-        StatusCode::FORBIDDEN.into_response()
+        StatusCode::TOO_MANY_REQUESTS.into_response()
     };
     response
         .headers_mut()
@@ -244,6 +292,50 @@ mod tests {
         assert_eq!(app.clone().oneshot(foreign_host).await?.status(), 403);
         assert_eq!(app.clone().oneshot(anonymous).await?.status(), 401);
         assert_eq!(app.oneshot(foreign_origin).await?.status(), 403);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn foreign_workspace_and_login_bursts_are_rejected() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(Path::new(":memory:")).await?;
+        let now = crate::store::now();
+        let first_key = store.add_account("First").await?;
+        let second_key = store.add_account("Second").await?;
+        let first = store.login(&first_key, now).await?.expect("first session");
+        let second = store
+            .login(&second_key, now)
+            .await?
+            .expect("second session");
+        let workspace = store
+            .create(&second, "Private", now)
+            .await?
+            .expect("workspace");
+        let app = router(
+            store,
+            crate::agents::AgentStores::new(directory.path().to_owned()),
+            crate::providers::ModelKeys::for_database(directory.path())?,
+            "http://127.0.0.1:5173",
+        )?;
+        for suffix in ["agents", "world"] {
+            let foreign = Request::get(format!("/api/workspaces/{}/{suffix}", workspace.id))
+                .header("host", "127.0.0.1:5173")
+                .header("cookie", format!("aworld_session={first}"))
+                .body(Body::empty())?;
+            let returned = app.clone().oneshot(foreign).await?;
+            assert_eq!(returned.status(), 404);
+            assert_eq!(returned.headers()["cache-control"], "no-store");
+        }
+        for attempt in 0..11 {
+            let login = Request::post("/api/session")
+                .header("host", "127.0.0.1:5173")
+                .header("origin", "http://127.0.0.1:5173")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"key":"invalid"}"#))?;
+            let returned = app.clone().oneshot(login).await?;
+            assert_eq!(returned.status(), if attempt < 10 { 401 } else { 429 });
+        }
+        assert!(super::validate_origin("https://example.com").is_err());
         Ok(())
     }
 }

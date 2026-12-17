@@ -62,11 +62,23 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
             println!("Chat and embedding requests succeeded.");
         }
+        (Some("config-check"), None, None) => {
+            let origin =
+                std::env::var("AWORLD_WEB_ORIGIN").context("set the loopback deployment origin")?;
+            api::validate_origin(&origin)?;
+            anyhow::ensure!(db_path.is_file(), "provision the local database first");
+            shared::SharedRealm::configured()
+                .map_err(|_| anyhow::anyhow!("invalid AWORLD_WEB_REALM_ORIGIN"))?;
+            if std::env::var_os("AWORLD_WEB_MODEL_URL").is_some() {
+                providers::ModelKeys::for_database(&db_path)?.build()?;
+            }
+            println!("Browser host configuration is valid.");
+        }
         (Some("backup"), Some(destination), None) => {
             recovery::backup(&db_path, std::path::Path::new(&destination)).await?;
         }
         _ => bail!(
-            "usage: aworld-web-host [serve | account NAME | provider-key chat|embedding | provider-check | backup DIRECTORY]"
+            "usage: aworld-web-host [serve | account NAME | provider-key chat|embedding | provider-check | config-check | backup DIRECTORY]"
         ),
     }
     Ok(())

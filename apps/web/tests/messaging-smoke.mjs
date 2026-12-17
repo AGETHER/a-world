@@ -1,4 +1,4 @@
-﻿import assert from "node:assert/strict";
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { mkdtemp } from "node:fs/promises";
@@ -72,6 +72,7 @@ async function start() {
   server = spawn(bin("aworld-server"), { env, stdio: "inherit", windowsHide: true });
   server.on("error", (error) => console.error(error.message));
   await waitHttp(realm + "/health", 200);
+  await waitHttp(base + "/health", 200);
   host = spawn(bin("aworld-web-host"), { env, stdio: "inherit", windowsHide: true });
   host.on("error", (error) => console.error(error.message));
   await waitHttp(base + "/api/session", 401);
@@ -86,6 +87,7 @@ async function stop(child) {
 
 try {
   const key = execFileSync(bin("aworld-web-host"), ["account", "Message smoke"], { env, encoding: "utf8" }).trim();
+  execFileSync(bin("aworld-web-host"), ["config-check"], { env, stdio: "inherit" });
   await start();
   browser = await chromium.launch(process.env.AWORLD_BROWSER_CHANNEL ? { channel: process.env.AWORLD_BROWSER_CHANNEL } : {});
   const page = await browser.newPage();
