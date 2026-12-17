@@ -60,6 +60,9 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     if (pending) return;
     pending = true;
     picker.disabled = true;
+    name.disabled = true;
+    bio.disabled = true;
+    goal.disabled = true;
     submit.disabled = true;
     file.disabled = true;
     status.textContent = "";
@@ -72,6 +75,9 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     } finally {
       pending = false;
       picker.disabled = false;
+      name.disabled = false;
+      bio.disabled = false;
+      goal.disabled = Boolean(current);
       submit.disabled = false;
       file.disabled = false;
       if (workspace && workspace !== id) {

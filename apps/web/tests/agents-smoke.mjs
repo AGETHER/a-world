@@ -17,7 +17,11 @@ try {
   await page.getByLabel("Agent name").fill("Mira");
   await page.getByLabel("Bio", { exact: true }).fill("Gardener");
   await page.getByLabel("Initial goal").fill("Tend the garden");
+  const birth = page.waitForResponse((response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/agents"));
   await page.getByRole("button", { name: "Create agent" }).click();
+  const born = await birth;
+  assert.equal(born.status(), 201, await born.text());
   await page.getByText("Agent created.", { exact: true }).waitFor();
   await page.getByLabel("Bio", { exact: true }).fill("Botanist");
   await page.getByRole("button", { name: "Save profile" }).click();
