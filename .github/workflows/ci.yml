@@ -142,6 +142,27 @@ jobs:
             exit 1
           fi
 
+      - name: Install the browser smoke keychain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gnome-keyring dbus-x11
+      - name: Verify browser messaging and restart
+        env:
+          AWORLD_SERVER_TICK_INTERVAL_MS: 500
+          AWORLD_TEST_DATABASE_URL: postgres://aworld:aworld_dev@127.0.0.1:5432/aworld
+        run: |
+          if ! curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then
+            pnpm -C apps/web preview > messaging-web.log 2>&1 &
+            preview_pid=$!
+            trap 'kill "$preview_pid" 2>/dev/null || true' EXIT
+            curl --fail --silent --show-error --retry 15 --retry-connrefused http://127.0.0.1:4173/ > /dev/null
+          fi
+          dbus-run-session -- bash -e -c '
+            export XDG_DATA_HOME="$RUNNER_TEMP/aworld-smoke-keychain"
+            mkdir -p "$XDG_DATA_HOME"
+            printf "%s" "browser-smoke-keyring" | gnome-keyring-daemon --unlock --components=secrets
+            pnpm -C apps/web test:messaging
+          '
   audit:
     name: audit
     runs-on: ubuntu-latest

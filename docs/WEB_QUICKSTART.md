@@ -148,3 +148,11 @@ The Messages section shows local message history. A received direct message
 can be **stored** while awaiting a committed step or **consumed** after that
 step. A sent message is shown as **sent** when recorded by the runtime.
 Recipient state is visible from the recipient's own history.
+
+With the web preview running, build both Rust binaries using
+`cargo build --locked -p aworld-server -p aworld-web-host`. Point
+`AWORLD_TEST_DATABASE_URL` to a disposable PostgreSQL + pgvector database,
+ensure both local Rust ports are available, and run
+`pnpm -C apps/web test:messaging`. The test starts the two Rust processes
+and a local mock model, then restarts the processes to verify delivery.
+An unlocked OS keychain is needed for the test agents.
