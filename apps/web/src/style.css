@@ -71,7 +71,7 @@ button[aria-disabled="true"] { cursor: wait; }
 
 .workspaces h2 { margin: 0 0 20px; }
 .workspaces label { display: block; margin-bottom: 8px; }
-.workspaces input, .workspaces select {
+.workspaces input, .workspaces select, .workspaces textarea {
   box-sizing: border-box;
   width: min(100%, 360px);
   appearance: auto;
@@ -86,3 +86,9 @@ button[aria-disabled="true"] { cursor: wait; }
 .form-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 #workspace-feedback:empty { display: none; }
 #workspace-feedback { margin-top: 16px; color: #f0a79c; }
+
+#agent-form label, #agent-form .form-row { margin-top: 12px; }
+#agent-form textarea { resize: vertical; }
+#agent-export { color: #abdc9d; }
+#agent-import { margin-top: 4px; }
+#agent-feedback:empty { display: none; }

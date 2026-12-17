@@ -395,12 +395,15 @@ name = "aworld-web-host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aworld-core",
+ "aworld-runtime",
  "axum",
  "base64 0.23.1",
  "getrandom 0.4.3",
  "serde",
  "sha2",
  "sqlx",
+ "tempfile",
  "time",
  "tokio",
  "tower",

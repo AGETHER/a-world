@@ -1,4 +1,6 @@
-﻿interface Session {
+import { connectAgents } from "./agents";
+
+interface Session {
   account: string;
   workspace_id: string | null;
 }
@@ -28,6 +30,8 @@ function loadWorkspaces(panel: HTMLElement) {
     throw new Error("Missing workspace controls.");
   }
 
+  const agents = document.querySelector<HTMLElement>("#agent-panel");
+  const showAgents = agents ? connectAgents(agents) : () => {};
   let session: Session | null = null;
   let busy = false;
 
@@ -35,6 +39,7 @@ function loadWorkspaces(panel: HTMLElement) {
     const result = await fetch("/api/session", { cache: "no-store" });
     if (result.status === 401) {
       session = null;
+      showAgents(null);
       signIn.hidden = false;
       signedIn.hidden = true;
       return;
@@ -53,6 +58,7 @@ function loadWorkspaces(panel: HTMLElement) {
     list.replaceChildren(placeholder, ...spaces.map((space) => new Option(space.name, space.id)));
     list.value = current.workspace_id ?? "";
     session = current;
+    showAgents(current.workspace_id);
     account.textContent = current.account;
     signIn.hidden = true;
     signedIn.hidden = false;

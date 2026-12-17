@@ -143,6 +143,13 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn owns(&self, token: &str, id: &str, now: i64) -> sqlx::Result<bool> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workspaces w JOIN sessions s ON w.account_id = s.account_id
+             WHERE w.id = ? AND s.token_hash = ? AND s.expires_at > ?)",
+        ).bind(id).bind(hash(token)).bind(now).fetch_one(&self.0).await
+    }
+
     pub(crate) async fn select(&self, token: &str, id: &str, now: i64) -> sqlx::Result<bool> {
         let result = sqlx::query(
             "UPDATE sessions SET workspace_id = ?

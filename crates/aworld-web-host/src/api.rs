@@ -19,7 +19,11 @@ struct Origin {
     secure: bool,
 }
 
-pub(crate) fn router(store: Store, origin: &str) -> anyhow::Result<Router> {
+pub(crate) fn router(
+    store: Store,
+    agents: crate::agents::AgentStores,
+    origin: &str,
+) -> anyhow::Result<Router> {
     let uri: Uri = origin.parse()?;
     let scheme = uri.scheme_str().unwrap_or_default();
     let authority = uri
@@ -44,9 +48,11 @@ pub(crate) fn router(store: Store, origin: &str) -> anyhow::Result<Router> {
         .route("/api/session", get(session).post(login).delete(logout))
         .route("/api/workspaces", get(list).post(create))
         .route("/api/workspaces/{id}/select", post(select))
+        .merge(crate::agents::routes())
         .with_state(store)
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::Extension(origin.secure))
+        .layer(axum::Extension(agents))
         .layer(middleware::from_fn_with_state(origin, guard)))
 }
 
@@ -66,7 +72,7 @@ async fn guard(State(origin): State<Origin>, request: Request, next: Next) -> Re
     response
 }
 
-fn token(headers: &HeaderMap) -> Result<&str, StatusCode> {
+pub(crate) fn token(headers: &HeaderMap) -> Result<&str, StatusCode> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -85,7 +91,7 @@ fn cookie(value: &str, secure: bool, expired: bool) -> Result<HeaderValue, Statu
         .map_err(internal)
 }
 
-fn internal<E>(_: E) -> StatusCode {
+pub(crate) fn internal<E>(_: E) -> StatusCode {
     StatusCode::INTERNAL_SERVER_ERROR
 }
 
@@ -214,6 +220,7 @@ mod tests {
     async fn api_requires_configured_host_origin_and_session() -> anyhow::Result<()> {
         let app = router(
             Store::open(Path::new(":memory:")).await?,
+            crate::agents::AgentStores::new(std::env::temp_dir()),
             "http://127.0.0.1:5173",
         )?;
         let foreign_host = Request::get("/api/session")

@@ -1,0 +1,39 @@
+import assert from "node:assert/strict";
+import { chromium } from "playwright";
+
+const base = process.env.AWORLD_WEB_URL ?? "http://127.0.0.1:4173";
+const key = process.env.AWORLD_TEST_ACCOUNT_KEY;
+assert.ok(key, "Set AWORLD_TEST_ACCOUNT_KEY to a disposable test account key.");
+const browser = await chromium.launch(
+  process.env.AWORLD_BROWSER_CHANNEL ? { channel: process.env.AWORLD_BROWSER_CHANNEL } : {},
+);
+try {
+  const page = await browser.newPage();
+  await page.goto(base);
+  await page.getByLabel("Account access key").fill(key);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByLabel("New workspace name").fill("Identity smoke");
+  await page.getByRole("button", { name: "Create workspace" }).click();
+  await page.getByLabel("Agent name").fill("Mira");
+  await page.getByLabel("Bio", { exact: true }).fill("Gardener");
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByText("Agent created.", { exact: true }).waitFor();
+  await page.getByLabel("Bio", { exact: true }).fill("Botanist");
+  await page.getByRole("button", { name: "Save profile" }).click();
+  await page.getByText("Profile saved.", { exact: true }).waitFor();
+  const exportLink = page.getByRole("link", { name: "Export A-SOUL" });
+  const href = await exportLink.getAttribute("href");
+  assert.ok(href);
+  const exported = await page.request.get(new URL(href, base).href);
+  assert.equal(exported.status(), 200);
+  const data = await exported.json();
+  assert.equal(data.schema, "soul.v1");
+  assert.equal(data.identity.bio, "Botanist");
+
+  await page.reload();
+  await page.getByLabel("Agent profile").selectOption({ label: "Mira" });
+  assert.equal(await page.getByLabel("Bio", { exact: true }).inputValue(), "Botanist");
+  console.log("Browser created, edited, exported, and reloaded an actual A-SOUL profile.");
+} finally {
+  await browser.close();
+}

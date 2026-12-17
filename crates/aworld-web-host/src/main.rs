@@ -1,5 +1,6 @@
 //! Device-local HTTP host for the A-WORLD browser product.
 
+mod agents;
 mod api;
 mod store;
 
@@ -19,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
         (Some("account"), Some(name), None) => {
             let name = name.trim();
             if !store::valid_name(name) {
-                bail!("account name must contain 1–80 printable characters");
+                bail!("account name must contain 1Ã¢â‚¬â€œ80 printable characters");
             }
             let token = Store::open(&db_path).await?.add_account(name).await?;
             println!("{token}");
@@ -29,7 +30,10 @@ async fn main() -> anyhow::Result<()> {
             let port: u16 = port.parse().context("invalid AWORLD_WEB_HOST_PORT")?;
             let origin = std::env::var("AWORLD_WEB_ORIGIN")
                 .unwrap_or_else(|_| "http://127.0.0.1:5173".into());
-            let app = api::router(Store::open(&db_path).await?, &origin)?;
+            let mut data_root = db_path.as_os_str().to_owned();
+            data_root.push(".agents");
+            let agents = agents::AgentStores::new(data_root.into());
+            let app = api::router(Store::open(&db_path).await?, agents, &origin)?;
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
             eprintln!("A-WORLD web host listening on {}", listener.local_addr()?);
             axum::serve(listener, app)

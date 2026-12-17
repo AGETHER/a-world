@@ -88,3 +88,15 @@ To run the browser workspace smoke test, provision a test account in a
 temporary database and set `AWORLD_TEST_ACCOUNT_KEY` to the resulting key.
 Start the local host and a matching production preview, then run
 `pnpm -C apps/web test:workspaces`.
+
+## Agent profiles
+
+Select a workspace to create or edit an agent profile. The local web host uses
+the existing A-SOUL and runtime migrations in a per-workspace SQLite store
+alongside the web database. Agent birth needs the signed-in OS user's keychain.
+Each workspace has a distinct keychain service. Exported A-SOUL JSON can
+contain private memories. Handle exports as private files. Import preserves
+the identity, but the matching workspace key is needed for signed operations.
+
+With a disposable account and an unlocked OS keychain, run
+`pnpm -C apps/web test:agents` using the same variables as the workspace smoke.

@@ -46,6 +46,24 @@
         </div>
         <p id="workspace-feedback" role="alert"></p>
       </section>
+      <section id="agent-panel" class="workspaces" aria-labelledby="agent-title" hidden>
+        <h2 id="agent-title">Agents</h2>
+        <label for="agent-list">Agent profile</label>
+        <select id="agent-list"><option value="">New agent</option></select>
+        <form id="agent-form">
+          <label for="agent-name">Agent name</label>
+          <input id="agent-name" maxlength="40" required />
+          <label for="agent-bio">Bio</label>
+          <textarea id="agent-bio" maxlength="500" rows="4"></textarea>
+          <div class="form-row">
+            <button type="submit" id="agent-submit">Create agent</button>
+            <a id="agent-export" hidden>Export A-SOUL</a>
+          </div>
+        </form>
+        <label for="agent-import">Import A-SOUL JSON</label>
+        <input type="file" id="agent-import" accept="application/json,.json" />
+        <p id="agent-feedback" role="status"></p>
+      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
