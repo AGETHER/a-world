@@ -33,6 +33,15 @@ type WorkspaceCells = HashMap<Uuid, Arc<OnceCell<Workspace>>>;
 #[derive(Clone, Default)]
 pub(crate) struct Workers(Arc<Mutex<WorkspaceCells>>);
 
+impl Workers {
+    pub(crate) async fn sandbox_snapshot(
+        &self,
+        workspace: Uuid,
+    ) -> Option<aworld_realm::RealmState> {
+        self.0.lock().await.get(&workspace)?.get()?.realm.state()
+    }
+}
+
 struct Workspace {
     store: RuntimeStore,
     config: RuntimeConfig,
@@ -296,7 +305,9 @@ async fn action(
     if let Some(runner) = runner {
         guard.failure = None;
         if workspace.shared.is_none() {
-            workspace.realm.join(id, soul.identity.public_key, None);
+            workspace
+                .realm
+                .join(id, soul.identity.public_key.clone(), None);
         }
         guard.task = Some(tokio::spawn(drive(
             cell.clone(),
@@ -310,6 +321,11 @@ async fn action(
         }
         workspace.realm.leave(&soul.identity.public_key);
         guard.failure = None;
+    }
+    if workspace.shared.is_none() {
+        workspace
+            .realm
+            .set_paused(&soul.identity.public_key, target == AgentState::Paused);
     }
     Ok(Json(response(target, &guard, workspace.shared.is_some())))
 }

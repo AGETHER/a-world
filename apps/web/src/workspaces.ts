@@ -1,3 +1,4 @@
+import { connectWorld } from "./world";
 import { connectAgents } from "./agents";
 
 interface Session {
@@ -32,6 +33,8 @@ function loadWorkspaces(panel: HTMLElement) {
 
   const agents = document.querySelector<HTMLElement>("#agent-panel");
   const showAgents = agents ? connectAgents(agents) : () => {};
+  const world = document.querySelector<HTMLElement>("#world-panel");
+  const showWorld = world ? connectWorld(world) : () => {};
   let session: Session | null = null;
   let busy = false;
 
@@ -40,6 +43,7 @@ function loadWorkspaces(panel: HTMLElement) {
     if (result.status === 401) {
       session = null;
       showAgents(null);
+      showWorld(null);
       signIn.hidden = false;
       signedIn.hidden = true;
       return;
@@ -59,6 +63,7 @@ function loadWorkspaces(panel: HTMLElement) {
     list.value = current.workspace_id ?? "";
     session = current;
     showAgents(current.workspace_id);
+    showWorld(current.workspace_id);
     account.textContent = current.account;
     signIn.hidden = true;
     signedIn.hidden = false;

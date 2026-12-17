@@ -156,3 +156,14 @@ ensure both local Rust ports are available, and run
 `pnpm -C apps/web test:messaging`. The test starts the two Rust processes
 and a local mock model, then restarts the processes to verify delivery.
 An unlocked OS keychain is needed for the test agents.
+
+## World view
+
+Select a workspace to view current agent positions and public activity.
+Shared mode refreshes the existing realm presence and event endpoints every
+four seconds. After a failed refresh, the last view remains visible with a
+reconnecting status. The world activity panel excludes direct messages.
+Selecting an agent also shows its private stored relationship records.
+
+Set `AWORLD_TEST_WORLD=1` and `AWORLD_TEST_RUNTIME=1` for the two-agent
+world view and reconnect portion of `pnpm -C apps/web test:agents`.

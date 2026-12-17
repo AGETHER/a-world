@@ -74,6 +74,29 @@ try {
       await runtime.getByText(state, { exact: true }).waitFor();
     }
     console.log("Browser started, paused, resumed, and stopped the real local runtime.");
+
+    if (process.env.AWORLD_TEST_WORLD === "1") {
+      await runtime.getByRole("button", { name: "Start" }).click();
+      await runtime.getByText("Awake", { exact: true }).waitFor();
+      await page.getByLabel("Agent profile").selectOption("");
+      await page.getByLabel("Agent name").fill("Fern");
+      await page.getByLabel("Initial goal").fill("Explore the plaza");
+      await page.getByRole("button", { name: "Create agent" }).click();
+      await page.getByText("Agent created.", { exact: true }).waitFor();
+      await runtime.getByRole("button", { name: "Start" }).click();
+      await runtime.getByText("Awake", { exact: true }).waitFor();
+
+      const world = page.getByRole("region", { name: "World" });
+      await world.getByText("Mira · awake", { exact: true }).waitFor();
+      await world.getByText("Fern · awake", { exact: true }).waitFor();
+      const worldEndpoint = /\/world\?after=/;
+      await page.route(worldEndpoint, (route) => route.abort());
+      await world.getByText("Reconnecting. The last realm view may be stale.", { exact: true }).waitFor();
+      await world.getByText("Fern · awake", { exact: true }).waitFor();
+      await page.unroute(worldEndpoint);
+      await world.getByText("Device-local sandbox · live", { exact: true }).waitFor();
+      console.log("Browser showed two real agents and recovered the live world view after a failed refresh.");
+    }
   }
 } finally {
   await browser.close();

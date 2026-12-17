@@ -68,6 +68,13 @@ impl SandboxRealm {
         }
     }
 
+    /// Sets local presence for a paused or resumed agent.
+    pub fn set_paused(&self, key: &PublicKey, paused: bool) {
+        if let Ok(mut sandbox) = self.inner.lock() {
+            sandbox.state.set_paused(key, paused);
+        }
+    }
+
     /// A snapshot of the realm state.
     pub fn state(&self) -> Option<RealmState> {
         self.inner.lock().ok().map(|sandbox| sandbox.state.clone())

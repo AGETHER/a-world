@@ -7,6 +7,7 @@ mod messages;
 mod shared;
 mod store;
 mod workers;
+mod world;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -24,9 +25,7 @@ async fn main() -> anyhow::Result<()> {
         (Some("account"), Some(name), None) => {
             let name = name.trim();
             if !store::valid_name(name) {
-                bail!(
-                    "account name must contain 1ÃƒÆ’Ã†â€™Ãƒâ€šÃ‚Â¢ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â€šÂ¬Ã…Â¡Ãƒâ€šÃ‚Â¬ÃƒÆ’Ã‚Â¢ÃƒÂ¢Ã¢â‚¬Å¡Ã‚Â¬Ãƒâ€¦Ã¢â‚¬Å“80 printable characters"
-                );
+                bail!("account name must contain 1 to 80 printable characters");
             }
             let token = Store::open(&db_path).await?.add_account(name).await?;
             println!("{token}");

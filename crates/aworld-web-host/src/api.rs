@@ -52,6 +52,7 @@ pub(crate) fn router(
         .merge(crate::memory::routes())
         .merge(crate::messages::routes())
         .merge(crate::workers::routes())
+        .merge(crate::world::routes())
         .with_state(store)
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::Extension(origin.secure))

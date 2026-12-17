@@ -80,6 +80,39 @@ impl SharedRealm {
         ))
     }
 
+    pub(crate) async fn public_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+    ) -> Result<T, StatusCode> {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(4))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let target = self
+            .0
+            .join(path)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        let mut response = client
+            .get(target)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|_| StatusCode::BAD_GATEWAY)?;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|_| StatusCode::BAD_GATEWAY)?
+        {
+            if bytes.len() + chunk.len() > 1024 * 1024 {
+                return Err(StatusCode::BAD_GATEWAY);
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| StatusCode::BAD_GATEWAY)
+    }
+
     async fn register(
         &self,
         secret: &AgentSecretKey,

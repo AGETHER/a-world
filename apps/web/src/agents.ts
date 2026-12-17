@@ -1,3 +1,4 @@
+import { connectRelationships } from "./world";
 import { connectMessages } from "./messages";
 import { connectRecords } from "./records";
 import { connectRuntime } from "./runtime";
@@ -30,6 +31,8 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
   const showRecords = records ? connectRecords(records) : () => {};
   const messages = root.querySelector<HTMLElement>("#agent-messages");
   const showMessages = messages ? connectMessages(messages) : () => {};
+  const relationships = root.querySelector<HTMLElement>("#agent-relationships");
+  const showRelationships = relationships ? connectRelationships(relationships) : () => {};
   let workspace: string | null = null;
   let current: AgentProfile | undefined;
   let profiles: AgentProfile[] = [];
@@ -49,6 +52,7 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     goal.value = "";
     submit.textContent = profile ? "Save profile" : "Create agent";
     download.hidden = !profile;
+    showRelationships(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showMessages(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showRecords(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showRuntime(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/runtime` : null);

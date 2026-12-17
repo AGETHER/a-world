@@ -120,6 +120,18 @@
           <p id="messages-status" role="status"></p>
           <ol id="messages-list"></ol>
         </section>
+        <section id="agent-relationships" aria-labelledby="relationship-title" hidden>
+          <h3 id="relationship-title">Stored relationships</h3>
+          <ul id="relationship-list"></ul>
+        </section>
+      </section>
+      <section id="world-panel" class="workspaces" aria-labelledby="world-title" hidden>
+        <h2 id="world-title">World</h2>
+        <p id="world-status" role="status"></p>
+        <h3>Agent positions</h3>
+        <ul id="world-positions"></ul>
+        <h3>Recent public activity</h3>
+        <ol id="world-events"></ol>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
