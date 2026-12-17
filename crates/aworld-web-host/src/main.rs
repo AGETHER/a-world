@@ -3,6 +3,7 @@
 mod agents;
 mod api;
 mod store;
+mod workers;
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ async fn main() -> anyhow::Result<()> {
         (Some("account"), Some(name), None) => {
             let name = name.trim();
             if !store::valid_name(name) {
-                bail!("account name must contain 1Ã¢â‚¬â€œ80 printable characters");
+                bail!("account name must contain 1ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Å“80 printable characters");
             }
             let token = Store::open(&db_path).await?.add_account(name).await?;
             println!("{token}");
@@ -30,6 +31,17 @@ async fn main() -> anyhow::Result<()> {
             let port: u16 = port.parse().context("invalid AWORLD_WEB_HOST_PORT")?;
             let origin = std::env::var("AWORLD_WEB_ORIGIN")
                 .unwrap_or_else(|_| "http://127.0.0.1:5173".into());
+            let mut lock_path = db_path.as_os_str().to_owned();
+            lock_path.push(".host-lock");
+            let host_lock = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock_path)?;
+            host_lock
+                .try_lock()
+                .context("another web host is using this database")?;
             let mut data_root = db_path.as_os_str().to_owned();
             data_root.push(".agents");
             let agents = agents::AgentStores::new(data_root.into());

@@ -67,6 +67,17 @@
         <label for="agent-import">Import A-SOUL JSON</label>
         <input type="file" id="agent-import" accept="application/json,.json" />
         <p id="agent-feedback" role="status"></p>
+        <section id="agent-runtime" aria-label="Local runtime" hidden>
+          <h3>Local runtime</h3>
+          <p id="runtime-state" role="status">Loading</p>
+          <div class="form-row">
+            <button type="button" data-command="start" disabled>Start</button>
+            <button type="button" data-command="pause" disabled>Pause</button>
+            <button type="button" data-command="resume" disabled>Resume</button>
+            <button type="button" data-command="stop" disabled>Stop</button>
+          </div>
+          <p id="runtime-error" role="alert"></p>
+        </section>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

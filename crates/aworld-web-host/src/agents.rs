@@ -34,7 +34,10 @@ impl AgentStores {
         Self { root }
     }
 
-    async fn open(&self, workspace: Uuid) -> Result<(RuntimeStore, RuntimeConfig), StatusCode> {
+    pub(crate) async fn open(
+        &self,
+        workspace: Uuid,
+    ) -> Result<(RuntimeStore, RuntimeConfig), StatusCode> {
         let config = RuntimeConfig {
             data_dir: self.root.join(workspace.to_string()),
             ..RuntimeConfig::default()
@@ -69,6 +72,19 @@ async fn workspace_store(
     headers: &HeaderMap,
     workspace: Uuid,
 ) -> Result<(RuntimeStore, RuntimeConfig), StatusCode> {
+    authorize(accounts, headers, workspace).await?;
+    agents.open(workspace).await
+}
+
+pub(crate) fn keychain(workspace: Uuid) -> OsKeychain {
+    OsKeychain::with_service(format!("{KEYCHAIN_SERVICE}.web.{workspace}"))
+}
+
+pub(crate) async fn authorize(
+    accounts: &Store,
+    headers: &HeaderMap,
+    workspace: Uuid,
+) -> Result<(), StatusCode> {
     let token = api::token(headers)?;
     let now = store::now();
     accounts
@@ -83,7 +99,7 @@ async fn workspace_store(
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    agents.open(workspace).await
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -210,7 +226,7 @@ async fn birth(
 ) -> Result<impl IntoResponse, StatusCode> {
     use aworld_runtime::lifecycle::LifecycleError;
     let (store, config) = workspace_store(&accounts, &agents, &headers, workspace).await?;
-    let keychain = OsKeychain::with_service(format!("{KEYCHAIN_SERVICE}.web.{workspace}"));
+    let keychain = keychain(workspace);
     let soul = store
         .birth_agent(None, profile.initial()?, &keychain, &config)
         .await
@@ -221,7 +237,7 @@ async fn birth(
     Ok((StatusCode::CREATED, Json(Agent::from(soul))))
 }
 
-async fn load(store: &RuntimeStore, id: AgentId) -> Result<Soul, StatusCode> {
+pub(crate) async fn load(store: &RuntimeStore, id: AgentId) -> Result<Soul, StatusCode> {
     store
         .get_soul(id)
         .await

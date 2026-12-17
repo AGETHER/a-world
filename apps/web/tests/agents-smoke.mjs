@@ -39,6 +39,21 @@ try {
   await page.getByLabel("Agent profile").selectOption({ label: "Mira" });
   assert.equal(await page.getByLabel("Bio", { exact: true }).inputValue(), "Botanist");
   console.log("Browser created, edited, exported, and reloaded an actual A-SOUL profile.");
+
+  if (process.env.AWORLD_TEST_RUNTIME === "1") {
+    const runtime = page.getByRole("region", { name: "Local runtime" });
+    await runtime.getByText("Born", { exact: true }).waitFor();
+    for (const [button, state] of [
+      ["Start", "Awake"], ["Pause", "Paused"], ["Resume", "Awake"], ["Stop", "Asleep"],
+    ]) {
+      const update = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/runtime"));
+      await runtime.getByRole("button", { name: button }).click();
+      assert.equal((await update).status(), 200);
+      await runtime.getByText(state, { exact: true }).waitFor();
+    }
+    console.log("Browser started, paused, resumed, and stopped the real local runtime.");
+  }
 } finally {
   await browser.close();
 }

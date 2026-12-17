@@ -1,3 +1,5 @@
+import { connectRuntime } from "./runtime";
+
 interface AgentProfile {
   id: string;
   name: string;
@@ -20,6 +22,8 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     throw new Error("Missing agent profile controls.");
   }
 
+  const runtime = root.querySelector<HTMLElement>("#agent-runtime");
+  const showRuntime = runtime ? connectRuntime(runtime) : () => {};
   let workspace: string | null = null;
   let current: AgentProfile | undefined;
   let profiles: AgentProfile[] = [];
@@ -39,6 +43,7 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     goal.value = "";
     submit.textContent = profile ? "Save profile" : "Create agent";
     download.hidden = !profile;
+    showRuntime(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/runtime` : null);
     if (profile && workspace) {
       download.href = `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/export`;
     } else {

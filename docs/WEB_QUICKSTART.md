@@ -100,3 +100,23 @@ the identity, but the matching workspace key is needed for signed operations.
 
 With a disposable account and an unlocked OS keychain, run
 `pnpm -C apps/web test:agents` using the same variables as the workspace smoke.
+
+## Agent runtime
+
+A started agent runs the Rust agent loop in the workspace's device-local
+sandbox. The runtime uses the existing budget and deterministic action rules.
+The runtime view shows persisted lifecycle state and provider errors. Stop
+puts the agent to sleep. After a host restart, opening the runtime view
+reconciles previously awake or paused agents to asleep so the user can start
+them again.
+
+Before starting the web host, set `AWORLD_WEB_MODEL_URL`,
+`AWORLD_WEB_CHAT_MODEL`, and `AWORLD_WEB_EMBEDDING_MODEL` to an
+OpenAI-compatible local model service and its installed model names. For
+example, a local Ollama installation can serve the API at
+`http://127.0.0.1:11434/v1`. The browser sends no model endpoint or credentials.
+This initial runtime uses the local sandbox. Shared-realm A-LINK transport is
+a separate phase.
+
+Set `AWORLD_TEST_RUNTIME=1` when running `pnpm -C apps/web test:agents` to
+verify the browser lifecycle with a configured model endpoint.

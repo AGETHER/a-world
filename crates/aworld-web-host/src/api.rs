@@ -49,10 +49,12 @@ pub(crate) fn router(
         .route("/api/workspaces", get(list).post(create))
         .route("/api/workspaces/{id}/select", post(select))
         .merge(crate::agents::routes())
+        .merge(crate::workers::routes())
         .with_state(store)
         .layer(DefaultBodyLimit::max(4096))
         .layer(axum::Extension(origin.secure))
         .layer(axum::Extension(agents))
+        .layer(axum::Extension(crate::workers::Workers::default()))
         .layer(middleware::from_fn_with_state(origin, guard)))
 }
 
