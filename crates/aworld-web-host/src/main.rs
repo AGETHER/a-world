@@ -5,6 +5,7 @@ mod api;
 mod memory;
 mod messages;
 mod providers;
+mod recovery;
 mod shared;
 mod store;
 mod workers;
@@ -28,6 +29,7 @@ async fn main() -> anyhow::Result<()> {
             if !store::valid_name(name) {
                 bail!("account name must contain 1 to 80 printable characters");
             }
+            let _lock = recovery::exclusive(&db_path)?;
             let token = Store::open(&db_path).await?.add_account(name).await?;
             println!("{token}");
         }
@@ -36,21 +38,10 @@ async fn main() -> anyhow::Result<()> {
             let port: u16 = port.parse().context("invalid AWORLD_WEB_HOST_PORT")?;
             let origin = std::env::var("AWORLD_WEB_ORIGIN")
                 .unwrap_or_else(|_| "http://127.0.0.1:5173".into());
-            let mut lock_path = db_path.as_os_str().to_owned();
-            lock_path.push(".host-lock");
-            let host_lock = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(lock_path)?;
-            host_lock
-                .try_lock()
-                .context("another web host is using this database")?;
-            let mut data_root = db_path.as_os_str().to_owned();
-            data_root.push(".agents");
-            let agents = agents::AgentStores::new(data_root.into());
+            let _lock = recovery::exclusive(&db_path)?;
+            let agents = agents::AgentStores::new(recovery::with_suffix(&db_path, ".agents"));
             let store = Store::open(&db_path).await?;
+            recovery::recover(&store, &agents).await?;
             let keys = providers::ModelKeys::for_database(&db_path)?;
             let app = api::router(store, agents, keys, &origin)?;
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
@@ -62,19 +53,20 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
         }
         (Some("provider-key"), Some(slot), None) => {
-            let _store = Store::open(&db_path).await?;
             providers::ModelKeys::for_database(&db_path)?.save(&slot)?;
             println!("Provider key saved in the OS keychain.");
         }
         (Some("provider-check"), None, None) => {
-            let _store = Store::open(&db_path).await?;
             providers::ModelKeys::for_database(&db_path)?
                 .smoke()
                 .await?;
             println!("Chat and embedding requests succeeded.");
         }
+        (Some("backup"), Some(destination), None) => {
+            recovery::backup(&db_path, std::path::Path::new(&destination)).await?;
+        }
         _ => bail!(
-            "usage: aworld-web-host [serve | account NAME | provider-key chat|embedding | provider-check]"
+            "usage: aworld-web-host [serve | account NAME | provider-key chat|embedding | provider-check | backup DIRECTORY]"
         ),
     }
     Ok(())

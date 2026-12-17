@@ -191,3 +191,33 @@ reads keys from the OS keychain and exposes no credential read API.
 Run `aworld-web-host provider-check` to send a fixed test input to both
 configured providers. It prints the outcome without model content or keys.
 Existing agents preserve their selected provider kind and model names.
+
+## Recovery, backup, and upgrade
+
+The local web host checks the workspace catalog and reopens initialized
+runtime stores before accepting requests. Existing runtime migrations and
+recovery apply. Previously awake or paused agents are put to sleep and
+remain available to start again. A-LINK messages in the durable inbox remain
+pending until a committed runtime step consumes them.
+
+To back up browser accounts and local agent data, stop the web host and run
+`aworld-web-host backup /private/backups/aworld-YYYY-MM-DD` with
+`AWORLD_WEB_DB` still set. Use a private parent directory. The command
+rejects an existing destination and holds the same lock as the host. It
+produces consistent standalone SQLite copies of the account catalog and
+each initialized workspace. A directory ending in `.partial` is an
+incomplete attempt.
+
+For restore, stop the host and open the copied catalog using `AWORLD_WEB_DB`.
+Keep its sibling `.agents` directory alongside it. Keep the prior installation
+and backup until login, an agent profile and a stored message have been checked.
+Agent signing credentials stay in the OS keychain. Restore them using the
+OS account's supported keychain recovery, and reprovision model keys if the
+catalog's absolute path changed. The keychain is outside the SQLite backup.
+
+Back up the shared realm separately using PostgreSQL's `pg_dump -Fc` with the
+realm database connection supplied through your normal PostgreSQL credential
+mechanism. Restore into a fresh database with pgvector available. With a tested
+backup in hand, upgrade the Rust binaries and web build together, then run the
+health and browser checks. For rollback, stop the upgraded processes and resume
+the previous binaries with their pre-upgrade database copies.

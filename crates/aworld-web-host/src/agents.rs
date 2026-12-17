@@ -34,6 +34,45 @@ impl AgentStores {
         Self { root }
     }
 
+    pub(crate) fn db_path(&self, workspace: Uuid) -> PathBuf {
+        self.root
+            .join(workspace.to_string())
+            .join(aworld_runtime::store::DB_FILE)
+    }
+
+    pub(crate) async fn recover(&self, workspace: Uuid) -> anyhow::Result<usize> {
+        use aworld_runtime::lifecycle::{AgentState, TransitionReason};
+
+        let config = RuntimeConfig {
+            data_dir: self.root.join(workspace.to_string()),
+            resume_awake_on_startup: false,
+            ..RuntimeConfig::default()
+        };
+        let keychain = keychain(workspace);
+        let (store, report) = RuntimeStore::open_for_startup(&config, &keychain).await?;
+        for agent in &report.agents {
+            if matches!(agent.state, Some(AgentState::Awake | AgentState::Paused)) {
+                store
+                    .transition_agent(
+                        agent.id,
+                        AgentState::Asleep,
+                        TransitionReason::AppClosed,
+                        &keychain,
+                    )
+                    .await?;
+            }
+        }
+        let blocked = report
+            .agents
+            .iter()
+            .filter(|agent| agent.blocked.is_some())
+            .count()
+            + report.orphaned_birth_keys.len()
+            + report.birth_key_check_errors.len();
+        store.close().await;
+        Ok(blocked)
+    }
+
     pub(crate) async fn open(
         &self,
         workspace: Uuid,

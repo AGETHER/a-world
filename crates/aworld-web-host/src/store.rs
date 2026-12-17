@@ -61,6 +61,23 @@ impl Store {
         Ok(Self(pool))
     }
 
+    pub(crate) async fn workspace_ids(&self) -> anyhow::Result<Vec<Uuid>> {
+        let check: String = sqlx::query_scalar("PRAGMA quick_check(1)")
+            .fetch_one(&self.0)
+            .await?;
+        anyhow::ensure!(check == "ok", "workspace catalog integrity check failed");
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM workspaces ORDER BY id")
+            .fetch_all(&self.0)
+            .await?;
+        ids.iter()
+            .map(|id| Uuid::parse_str(id).map_err(Into::into))
+            .collect()
+    }
+
+    pub(crate) async fn close(self) {
+        self.0.close().await;
+    }
+
     pub(crate) async fn add_account(&self, name: &str) -> anyhow::Result<String> {
         let token = new_token()?;
         sqlx::query("INSERT INTO accounts (id, name, login_hash) VALUES (?, ?, ?)")

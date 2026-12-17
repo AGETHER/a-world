@@ -78,27 +78,6 @@ async fn workspace(
     cell.get_or_try_init(|| async {
         let (store, config) = agents.open(id).await?;
         let keychain = agents::keychain(id);
-        store
-            .recover_startup(&config, &keychain)
-            .await
-            .map_err(api::internal)?;
-        for soul in store.list_souls().await.map_err(api::internal)? {
-            let id = soul.identity.agent_id;
-            if matches!(
-                store.agent_state(id).await.map_err(api::internal)?,
-                Some(AgentState::Awake | AgentState::Paused)
-            ) {
-                store
-                    .transition_agent(
-                        id,
-                        AgentState::Asleep,
-                        TransitionReason::AppClosed,
-                        &keychain,
-                    )
-                    .await
-                    .map_err(api::internal)?;
-            }
-        }
         Ok::<_, StatusCode>(Workspace {
             store,
             config,
