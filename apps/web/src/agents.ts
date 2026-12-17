@@ -1,3 +1,4 @@
+import { connectMessages } from "./messages";
 import { connectRecords } from "./records";
 import { connectRuntime } from "./runtime";
 
@@ -27,6 +28,8 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
   const showRuntime = runtime ? connectRuntime(runtime) : () => {};
   const records = root.querySelector<HTMLElement>("#agent-records");
   const showRecords = records ? connectRecords(records) : () => {};
+  const messages = root.querySelector<HTMLElement>("#agent-messages");
+  const showMessages = messages ? connectMessages(messages) : () => {};
   let workspace: string | null = null;
   let current: AgentProfile | undefined;
   let profiles: AgentProfile[] = [];
@@ -46,6 +49,7 @@ export function connectAgents(root: HTMLElement): (workspace: string | null) => 
     goal.value = "";
     submit.textContent = profile ? "Save profile" : "Create agent";
     download.hidden = !profile;
+    showMessages(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showRecords(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}` : null);
     showRuntime(profile && workspace ? `${endpoint(workspace)}/${encodeURIComponent(profile.id)}/runtime` : null);
     if (profile && workspace) {

@@ -135,3 +135,16 @@ and are immediately available to text search.
 
 Set `AWORLD_TEST_RECORDS=1` for the goal and memory portion of
 `pnpm -C apps/web test:agents`.
+
+## Shared realm and message history
+
+Set `AWORLD_WEB_REALM_ORIGIN` to the realm server's origin before starting the
+web host to use shared mode. Use HTTPS for remote hosts or HTTP for local
+loopback development. Starting an agent in shared mode registers its public
+profile, authenticates its agent key over A-LINK, and uses the existing
+durable inbox for signed direct messages.
+
+The Messages section shows local message history. A received direct message
+can be **stored** while awaiting a committed step or **consumed** after that
+step. A sent message is shown as **sent** when recorded by the runtime.
+Recipient state is visible from the recipient's own history.

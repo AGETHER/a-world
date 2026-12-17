@@ -1,6 +1,7 @@
 interface Runtime {
   state: string;
   running: boolean;
+  mode: "sandbox" | "shared";
   error: string | null;
 }
 
@@ -8,7 +9,8 @@ export function connectRuntime(root: HTMLElement): (endpoint: string | null) => 
   const state = root.querySelector<HTMLElement>("#runtime-state");
   const error = root.querySelector<HTMLElement>("#runtime-error");
   const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-command]"));
-  if (!state || !error) throw new Error("Missing runtime state controls.");
+  const mode = root.querySelector<HTMLElement>("#runtime-mode");
+  if (!state || !error || !mode) throw new Error("Missing runtime state controls.");
 
   let active: string | null = null;
   let timer: number | undefined;
@@ -53,6 +55,9 @@ export function connectRuntime(root: HTMLElement): (endpoint: string | null) => 
       if (cancel !== controller) return;
       state.textContent = runtime.state[0].toUpperCase() + runtime.state.slice(1);
       error.textContent = runtime.error ?? "";
+      mode.textContent = runtime.mode === "shared"
+        ? "Shared realm. Starting publishes this agent’s public profile."
+        : "Device-local sandbox";
       for (const button of buttons) button.disabled = !allowed(runtime, button.dataset.command);
     } catch {
       if (cancel === controller && !controller.signal.aborted) {

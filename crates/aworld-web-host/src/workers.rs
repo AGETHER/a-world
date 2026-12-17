@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use aworld_core::soul::{AgentId, MindConfig};
 use aworld_mind::{LlmProvider, OpenAiCompatibleProvider};
 use aworld_runtime::{
-    AgentLoop, AgentLoopConfig, Runner, RunnerAgent, RuntimeConfig, SandboxRealm,
+    AgentLoop, AgentLoopConfig, LinkRealm, Runner, RunnerAgent, RuntimeConfig, SandboxRealm,
     Store as RuntimeStore,
     identity::OsKeychain,
     lifecycle::{AgentState, TransitionReason},
@@ -24,6 +24,7 @@ use uuid::Uuid;
 use crate::{
     agents::{self, AgentStores},
     api,
+    shared::{Connection, SharedRealm},
     store::Store,
 };
 
@@ -37,6 +38,7 @@ struct Workspace {
     config: RuntimeConfig,
     keychain: OsKeychain,
     realm: Arc<SandboxRealm>,
+    shared: Option<SharedRealm>,
     entries: Mutex<HashMap<AgentId, Arc<Mutex<Worker>>>>,
 }
 
@@ -94,6 +96,7 @@ async fn workspace(
             keychain,
             realm: Arc::new(SandboxRealm::new(aworld_realm::Locations::default())),
             entries: Mutex::default(),
+            shared: SharedRealm::configured()?,
         })
     })
     .await?;
@@ -104,10 +107,11 @@ async fn workspace(
 struct RuntimeStatus {
     state: &'static str,
     running: bool,
+    mode: &'static str,
     error: Option<&'static str>,
 }
 
-fn response(state: AgentState, worker: &Worker) -> RuntimeStatus {
+fn response(state: AgentState, worker: &Worker, shared: bool) -> RuntimeStatus {
     let state = match state {
         AgentState::Draft => "draft",
         AgentState::Born => "born",
@@ -120,6 +124,7 @@ fn response(state: AgentState, worker: &Worker) -> RuntimeStatus {
     RuntimeStatus {
         state,
         running: worker.running(),
+        mode: if shared { "shared" } else { "sandbox" },
         error: worker.failure,
     }
 }
@@ -148,9 +153,9 @@ async fn status(
         .ok_or(StatusCode::NOT_FOUND)?;
     let worker = workspace.entries.lock().await.get(&id).cloned();
     Ok(Json(if let Some(worker) = worker {
-        response(state, &*worker.lock().await)
+        response(state, &*worker.lock().await, workspace.shared.is_some())
     } else {
-        response(state, &Worker::default())
+        response(state, &Worker::default(), workspace.shared.is_some())
     }))
 }
 
@@ -241,24 +246,45 @@ async fn action(
             return Err(StatusCode::PRECONDITION_FAILED);
         }
         let loop_config = AgentLoopConfig::from_budgets(&workspace.config.budgets);
-        let agent_loop = AgentLoop::new(
-            id,
-            workspace.store.clone(),
-            provider.clone(),
-            provider,
-            workspace.realm.clone(),
-            loop_config,
-        )
-        .map_err(api::internal)?;
-        Some(Runner::new(
-            workspace.realm.clone(),
-            workspace.store.clone(),
-            vec![RunnerAgent::new(
+        let key = soul.identity.public_key.clone();
+        let store = workspace.store.clone();
+        let driver = if let Some(shared) = &workspace.shared {
+            let (connection, sink) = shared.connect(&store, &workspace.keychain, &soul).await?;
+            let agent = AgentLoop::new(
                 id,
-                soul.identity.public_key.clone(),
-                agent_loop,
-            )],
-        ))
+                store.clone(),
+                provider.clone(),
+                provider,
+                sink,
+                loop_config,
+            )
+            .map_err(api::internal)?;
+            let mut runner = Runner::new(
+                connection.realm.clone(),
+                store,
+                vec![RunnerAgent::new(id, key, agent)],
+            );
+            runner.goal_due_on = Some(1);
+            Driver::Shared(Box::new(runner), connection)
+        } else {
+            let agent = AgentLoop::new(
+                id,
+                store.clone(),
+                provider.clone(),
+                provider,
+                workspace.realm.clone(),
+                loop_config,
+            )
+            .map_err(api::internal)?;
+            let mut runner = Runner::new(
+                workspace.realm.clone(),
+                store,
+                vec![RunnerAgent::new(id, key, agent)],
+            );
+            runner.goal_due_on = Some(1);
+            Driver::Sandbox(Box::new(runner))
+        };
+        Some(driver)
     } else {
         None
     };
@@ -269,7 +295,9 @@ async fn action(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     if let Some(runner) = runner {
         guard.failure = None;
-        workspace.realm.join(id, soul.identity.public_key, None);
+        if workspace.shared.is_none() {
+            workspace.realm.join(id, soul.identity.public_key, None);
+        }
         guard.task = Some(tokio::spawn(drive(
             cell.clone(),
             worker.clone(),
@@ -283,14 +311,19 @@ async fn action(
         workspace.realm.leave(&soul.identity.public_key);
         guard.failure = None;
     }
-    Ok(Json(response(target, &guard)))
+    Ok(Json(response(target, &guard, workspace.shared.is_some())))
+}
+
+enum Driver {
+    Sandbox(Box<Runner<SandboxRealm>>),
+    Shared(Box<Runner<LinkRealm>>, Connection),
 }
 
 async fn drive(
     workspace: Arc<OnceCell<Workspace>>,
     worker: Arc<Mutex<Worker>>,
     id: AgentId,
-    mut runner: Runner<SandboxRealm>,
+    mut driver: Driver,
 ) {
     let Some(workspace) = workspace.get() else {
         return;
@@ -298,7 +331,6 @@ async fn drive(
     let mut timer = tokio::time::interval(Duration::from_secs(10));
     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut tick = 0u64;
-    runner.goal_due_on = Some(1);
     loop {
         timer.tick().await;
         let mut worker = worker.lock().await;
@@ -311,8 +343,18 @@ async fn drive(
                 return;
             }
         }
+        if let Driver::Shared(_, connection) = &driver
+            && !connection.ready()
+        {
+            worker.failure = Some("Connecting to the shared realm.");
+            continue;
+        }
         tick = tick.saturating_add(1);
-        match runner.tick(tick).await {
+        let result = match &mut driver {
+            Driver::Sandbox(runner) => runner.tick(tick).await,
+            Driver::Shared(runner, _) => runner.tick(tick).await,
+        };
+        match result {
             Ok(steps) => {
                 worker.failure = steps
                     .iter()

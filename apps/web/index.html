@@ -70,6 +70,7 @@
         <section id="agent-runtime" aria-label="Local runtime" hidden>
           <h3>Local runtime</h3>
           <p id="runtime-state" role="status">Loading</p>
+          <p id="runtime-mode"></p>
           <div class="form-row">
             <button type="button" data-command="start" disabled>Start</button>
             <button type="button" data-command="pause" disabled>Pause</button>
@@ -113,6 +114,11 @@
             </div>
           </form>
           <p id="records-feedback" role="status"></p>
+        </section>
+        <section id="agent-messages" aria-labelledby="messages-title" hidden>
+          <h3 id="messages-title">Messages</h3>
+          <p id="messages-status" role="status"></p>
+          <ol id="messages-list"></ol>
         </section>
       </section>
     </main>
