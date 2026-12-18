@@ -4,28 +4,29 @@ The **Character Workshop** is a screen in the A-WORLD desktop app (`apps/desktop
 
 Visual direction: **stylised, slightly blocky, cute** — an original design inspired by the playful feel of classic social-game avatars, without copying any existing game, character, or IP.
 
-This document defines the 10-phase roadmap (**CHW-1 … CHW-10**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
+This document defines the 11-phase roadmap (**CHW-1 … CHW-11**), explains why the API-dependent agent creation flow is deferred, and records the [PROJECT_RULES.md](../PROJECT_RULES.md) items that require maintainer decisions.
 
-> **Status note:** Only **CHW-1** is in progress as the initial local foundation. **CHW-2 … CHW-10 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
+> **Status note:** **CHW-1** and **CHW-2** are in review and **CHW-3** is in progress, as stacked pull requests (CHW-1 → CHW-2 → CHW-3). **CHW-4 … CHW-11 are `NOT STARTED`.** Merging the `three` dependency requires [ADR-003](decisions/ADR-003-3D-CHARACTER-RENDERING.md) to be accepted by at least two maintainers.
 
 ---
 
 ## Summary
 
-| ID     | Title                                                | Depends on                     | Status                  |
-| ------ | ---------------------------------------------------- | ------------------------------ | ----------------------- |
-| CHW-1  | Workshop foundation (local 3D preview & customiser)  | MVP-29, ADR-003                | `IN PROGRESS`           |
-| CHW-2  | Persist character look locally & link to agent draft | CHW-1, MVP-30, MVP-32, ADR-003 | `NOT STARTED`           |
-| CHW-3  | Colour pickers & body, skin and face options         | CHW-2                          | `NOT STARTED`           |
-| CHW-4  | Authored 3D assets (glTF) & local asset pipeline     | CHW-3, ADR-003                 | `NOT STARTED`           |
-| CHW-5  | Idle animations & preview expressions                | CHW-4                          | `NOT STARTED`           |
-| CHW-6  | Reconnect API-dependent agent creation flow          | CHW-2, MVP-30, MVP-32          | `NOT STARTED`           |
-| CHW-7  | A-SOUL simulated-state visual link                   | CHW-5, MVP-13, MVP-31          | `NOT STARTED`           |
-| CHW-8  | Accessibility & performance pass                     | CHW-5, CHW-6                   | `NOT STARTED`           |
-| CHW-9  | Export & share local avatar snapshot                 | CHW-4, CHW-8                   | `NOT STARTED`           |
-| CHW-10 | Realm presence integration                           | CHW-4, CHW-6, MVP-40, WORLD-1* | `NOT STARTED` (blocked) |
+| ID     | Title                                                             | Depends on                     | Status                  |
+| ------ | ----------------------------------------------------------------- | ------------------------------ | ----------------------- |
+| CHW-1  | Workshop foundation (local 3D preview & customiser)               | MVP-29, ADR-003                | `IN REVIEW`             |
+| CHW-2  | Body, face and skin options                                       | CHW-1                          | `IN REVIEW`             |
+| CHW-3  | Persist the character look locally                                | CHW-2, ADR-003                 | `IN PROGRESS`           |
+| CHW-4  | Colour pickers                                                    | CHW-3                          | `NOT STARTED`           |
+| CHW-5  | Authored 3D assets (glTF) & local asset pipeline                  | CHW-4, ADR-003                 | `NOT STARTED`           |
+| CHW-6  | Idle animations & preview expressions                             | CHW-5                          | `NOT STARTED`           |
+| CHW-7  | Reconnect API-dependent agent creation flow & link look to agents | CHW-3, MVP-30, MVP-32          | `NOT STARTED`           |
+| CHW-8  | A-SOUL simulated-state visual link                                | CHW-6, MVP-13, MVP-31          | `NOT STARTED`           |
+| CHW-9  | Accessibility & performance pass                                  | CHW-6, CHW-7                   | `NOT STARTED`           |
+| CHW-10 | Export & share local avatar snapshot                              | CHW-5, CHW-9                   | `NOT STARTED`           |
+| CHW-11 | Realm presence integration                                        | CHW-5, CHW-7, MVP-40, WORLD-1* | `NOT STARTED` (blocked) |
 
-_\*CHW-10 also depends on `WORLD-1` if character looks are exposed in the web world viewer._
+_\*CHW-11 also depends on `WORLD-1` if character looks are exposed in the web world viewer._
 
 ---
 
@@ -48,38 +49,55 @@ _\*CHW-10 also depends on `WORLD-1` if character looks are exposed in the web wo
   - [ ] Undo, reset, and continue work purely on local in-memory state with unit tests covering the reducer and option catalogue.
   - [ ] Workshop runs with no API keys, no LLM provider, and no backend calls; existing MVP-30 wizard remains untouched and reachable.
   - [ ] `pnpm -C apps/desktop lint`, `typecheck`, and `test` pass.
-- **Status:** `IN PROGRESS`
+- **Status:** `IN REVIEW` (PR #59)
 
-### CHW-2 · Persist character look locally & link to agent draft
+### CHW-2 · Body, face and skin options
 
-- **Goal:** Save the user's chosen `Look` on disk and associate it with an agent draft and persisted agent record so looks survive app restarts.
+- **Goal:** Let the user shape the character's body, face and skin, not only what it wears.
 - **Scope:**
-  - Define a versioned serialisable look schema (category → option IDs, forward-compatible with unknown/removed options falling back safely).
-  - Persist in-progress workshop state in local draft storage alongside `apps/desktop/src/lib/draft.ts`.
-  - Store the finalised look in local SQLite via `aworld-runtime` and typed Tauri commands (MVP-32); if stored inside `soul.v*`, add a schema migration per [PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity) and obtain ADR approval for any soul schema change.
-- **Dependencies:** CHW-1, MVP-30, MVP-32, ADR-003 (Accepted).
+  - Seven new look categories: **Body** (slim, regular, sturdy, tall, short), **Face** shape, **Eyes**, **Brows**, **Nose**, **Mouth** and **Skin** tone, each with stable option ids and a default.
+  - The 3D model scales the body from the feet and the head around its centre, applies the skin tone to every skin part, and builds the face parts separately.
+  - The panel groups the five face categories under one Face tab and shows a small drawing for shape options.
+- **Dependencies:** CHW-1.
+- **Done criteria:**
+  - [ ] Body, face and skin categories have options, defaults and stable ids.
+  - [ ] The 3D model follows the skin tone, the body type and the face parts live.
+  - [ ] The panel fits all tabs and works at 1024px and 1400px.
+- **Status:** `IN REVIEW` (PR #60)
+
+_Numbering note: this phase was delivered before the persistence phase, so the original CHW-2 … CHW-10 were renumbered to CHW-3 … CHW-11. Custom colour pickers stay in their own phase (CHW-4)._
+
+### CHW-3 · Persist the character look locally
+
+- **Goal:** Save the user's chosen `Look` on the device so it survives app restarts.
+- **Scope:**
+  - A versioned, serialisable look record (`{ version, look: category → option id }`) in `apps/desktop/src/lib/lookStore.ts`, stored in the webview's local storage like the MVP-30 wizard draft (`apps/desktop/src/lib/draft.ts`). It holds option ids only: no soul data, no secrets, nothing leaves the device.
+  - Forward-compatible loading: unknown or removed option ids fall back to the category default one category at a time; categories written by a newer version are kept and written back unchanged.
+  - A record that cannot be read (damaged, or from a newer schema version) is copied to a new backup key before it can be overwritten, and is left untouched if that copy fails, so an error never deletes the user's data ([PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity)).
+  - The look is written only after the user changes it; the undo history stays session-only. If storage is unavailable or full, the Workshop says so and keeps working for the session.
+  - **Not in this phase:** storing the look with an agent in SQLite via `aworld-runtime` and typed Tauri commands. That needs the agent record (and possibly `soul.v*`) to carry a look, which is a schema change requiring maintainer approval, so it moves to CHW-7 together with the creation-flow integration.
+- **Dependencies:** CHW-2, ADR-003 (Accepted).
 - **Done criteria:**
   - [ ] A look chosen in the Workshop persists across app restarts.
-  - [ ] Saved agents reload their assigned look when reopened in the desktop app.
-  - [ ] Unknown or deprecated option IDs fall back cleanly without data loss or crash.
-  - [ ] Rust and TypeScript tests cover serialisation, persistence, and fallback behaviour.
-- **Status:** `NOT STARTED`
+  - [ ] Unknown or deprecated option ids fall back cleanly without data loss or crash.
+  - [ ] Damaged or newer-version records are backed up, never silently deleted.
+  - [ ] TypeScript tests cover serialisation, persistence, fallback and storage failure.
+- **Status:** `IN PROGRESS`
 
-### CHW-3 · Colour pickers & body, skin and face options
+### CHW-4 · Colour pickers
 
-- **Goal:** Expand customisation beyond fixed colour presets so users can personalise skin tone, facial features, body proportions, and garment colours.
+- **Goal:** Expand customisation beyond fixed colour presets so users can pick custom hair, beard and garment colours.
 - **Scope:**
   - Curated colour palettes plus optional hex colour pickers per customisable category (hair, beard, clothing, dresses, shoes, accessories).
-  - New categories/controls for skin tone, eye/brow/mouth presets, and subtle body proportion presets within the blocky art style.
   - Contrast and readability checks for swatches in the customisation panel.
-- **Dependencies:** CHW-2.
+- **Dependencies:** CHW-3.
 - **Done criteria:**
-  - [ ] Users can change skin tone, face presets, and custom colours with live 3D updates.
-  - [ ] Custom colours and body/face selections persist through the CHW-2 schema and work with undo/reset.
+  - [ ] Users can pick custom colours with live 3D updates.
+  - [ ] Custom colours persist through the CHW-3 look record (as a new schema version with a migration from version 1) and work with undo/reset.
   - [ ] Unit tests verify colour validation and state transitions.
 - **Status:** `NOT STARTED`
 
-### CHW-4 · Authored 3D assets (glTF) & local asset pipeline
+### CHW-5 · Authored 3D assets (glTF) & local asset pipeline
 
 - **Goal:** Replace the CHW-1 primitive-geometry prototypes with authored low-poly `.glb`/`.gltf` modular assets bundled locally with the desktop app.
 - **Scope:**
@@ -87,57 +105,60 @@ _\*CHW-10 also depends on `WORLD-1` if character looks are exposed in the web wo
   - Local bundling in `apps/desktop` using `GLTFLoader` from `three/examples/jsm` — strictly no remote asset URLs (preserving the strict Tauri CSP).
   - Automated asset validation script (checks file size, triangle count, required attachment nodes).
   - Graceful fallback to primitive placeholders if an asset fails to load.
-- **Dependencies:** CHW-3, ADR-003 (Accepted).
+- **Dependencies:** CHW-4, ADR-003 (Accepted).
 - **Done criteria:**
   - [ ] All Workshop categories render with authored local glTF assets that align cleanly without clipping.
   - [ ] Zero external network requests are made to load models or textures; production CSP remains unchanged.
   - [ ] Asset budget check passes in CI and GPU resources (geometries, materials, textures) are properly disposed on swap/unmount.
 - **Status:** `NOT STARTED`
 
-### CHW-5 · Idle animations & preview expressions
+### CHW-6 · Idle animations & preview expressions
 
 - **Goal:** Bring the character preview to life with subtle idle motion and user-selectable preview expressions/poses.
 - **Scope:**
   - Lightweight idle loop (gentle breathing, occasional blink, subtle head turn) driven by `requestAnimationFrame` with delta clamping.
   - Preview expression/pose selector in the Workshop (e.g. neutral, waving, thinking pose) purely for visual inspection.
   - Automatic static-pose mode when `prefers-reduced-motion: reduce` is enabled.
-- **Dependencies:** CHW-4.
+- **Dependencies:** CHW-5.
 - **Done criteria:**
   - [ ] Idle animation plays smoothly without frame drops or memory growth over an extended session.
   - [ ] Users can toggle preview poses/expressions and return to neutral.
   - [ ] `prefers-reduced-motion` pauses idle animation and renders a clean static pose.
 - **Status:** `NOT STARTED`
 
-### CHW-6 · Reconnect API-dependent agent creation flow
+### CHW-7 · Reconnect API-dependent agent creation flow & link look to agents
 
 - **Goal:** Connect the Character Workshop to the existing MVP-30 agent creation wizard (`apps/desktop/src/screens/Wizard.tsx`) so creating an agent flows seamlessly from appearance design through LLM provider setup.
 - **Scope:**
-  - Integrate the Workshop into the creation journey (see [integration TODO list](#integration-todo-list-chw-6) below).
+  - Integrate the Workshop into the creation journey (see [integration TODO list](#integration-todo-list-chw-7) below).
   - Pass the selected look into `WizardDraft` / `toAgentDraft` and `commands.createAgent`.
+  - Store the finalised look with the agent in local SQLite via `aworld-runtime` and typed Tauri commands (MVP-32); if it is stored inside `soul.v*`, add a schema migration per [PROJECT_RULES §5](../PROJECT_RULES.md#5-persistent-identity) and obtain ADR approval for the soul schema change.
   - Allow editing an existing agent's look later from its profile without re-configuring its LLM provider.
   - Keep the Workshop usable in a standalone preview mode if no provider is configured yet.
-- **Dependencies:** CHW-2, MVP-30, MVP-32.
+- **Dependencies:** CHW-3, MVP-30, MVP-32.
 - **Done criteria:**
   - [ ] Creating a new agent includes choosing a 3D look and persists both the soul and the look via `createAgent`.
   - [ ] All existing MVP-30 wizard validation, provider testing, keychain handling, and fallback-consent behaviour continue to pass.
+  - [ ] Saved agents reload their assigned look when reopened in the desktop app.
   - [ ] Existing agents can update their look without touching provider settings.
+  - [ ] Rust tests cover look serialisation and persistence in the agent record.
 - **Status:** `NOT STARTED`
 
-### CHW-7 · A-SOUL simulated-state visual link
+### CHW-8 · A-SOUL simulated-state visual link
 
 - **Goal:** Optionally reflect an agent's A-SOUL simulated parameters and lifecycle state in its 3D character preview (e.g. resting posture when `Asleep` or `Paused`, visual cues mapped to simulated drive levels).
 - **Scope:**
   - Read-only mapping from A-SOUL simulated parameters (lifecycle state, simulated drive levels, simulated mood parameters) to cosmetic animation/pose presets.
   - Strictly cosmetic in `apps/desktop`; `aworld-core` and `aworld-runtime` remain free of UI/3D concerns.
   - Copy and labels strictly follow [PROJECT_RULES §10](../PROJECT_RULES.md#10-honest-agent-state): describe all states as **simulated parameters** (e.g. "simulated mood", "drive level"), never as real feelings, emotions, or consciousness.
-- **Dependencies:** CHW-5, MVP-13 (A-SOUL lifecycle/state), MVP-31 (agent profile and status screen).
+- **Dependencies:** CHW-6, MVP-13 (A-SOUL lifecycle/state), MVP-31 (agent profile and status screen).
 - **Done criteria:**
   - [ ] Agent lifecycle state (`Awake`, `Paused`, `Asleep`) and simulated parameters map deterministically to preview poses/indicators.
   - [ ] Copy review confirms zero UI text or docs claim real feelings or consciousness (PROJECT_RULES §10).
   - [ ] Unit tests verify the pure mapping function from simulated parameters to pose IDs.
 - **Status:** `NOT STARTED`
 
-### CHW-8 · Accessibility & performance pass
+### CHW-9 · Accessibility & performance pass
 
 - **Goal:** Ensure the Character Workshop is usable without a mouse, resilient to WebGL failures, and lightweight across Linux, macOS, and Windows Tauri webviews.
 - **Scope:**
@@ -145,35 +166,35 @@ _\*CHW-10 also depends on `WORLD-1` if character looks are exposed in the web wo
   - Accessible names, `aria-pressed`/`aria-selected` states, and screen-reader announcements when options change.
   - WebGL `webglcontextlost` recovery and a graceful non-WebGL fallback summary when hardware acceleration is unavailable.
   - Render-on-demand or frame-throttling when idle/backgrounded to keep CPU/GPU usage low; cross-OS smoke checks (WebKitGTK, WKWebView, WebView2).
-- **Dependencies:** CHW-5, CHW-6.
+- **Dependencies:** CHW-6, CHW-7.
 - **Done criteria:**
   - [ ] Full customisation and camera inspection can be completed with keyboard only.
   - [ ] Disabling WebGL or simulating context loss renders a clear fallback without crashing the app.
   - [ ] Idle GPU/CPU usage and memory remain bounded during a 10-minute session on all three desktop targets.
 - **Status:** `NOT STARTED`
 
-### CHW-9 · Export & share local avatar snapshot
+### CHW-10 · Export & share local avatar snapshot
 
 - **Goal:** Let users render and save a local PNG portrait/full-body snapshot of their character and use it as the agent's 2D avatar thumbnail inside the desktop app.
 - **Scope:**
   - Off-screen or canvas-capture PNG export from the local `three` renderer (portrait crop and full-body framing).
   - Save locally via user-initiated download/save flow; never upload to any external service ([PROJECT_RULES §9](../PROJECT_RULES.md#9-privacy--permissions)).
   - Optionally generate a compact local thumbnail for agent lists and timelines.
-- **Dependencies:** CHW-4, CHW-8.
+- **Dependencies:** CHW-5, CHW-9.
 - **Done criteria:**
   - [ ] User can export a crisp PNG snapshot locally with deterministic framing.
   - [ ] Exported images contain no hidden metadata or private soul data.
   - [ ] Zero network requests occur during snapshot export.
 - **Status:** `NOT STARTED`
 
-### CHW-10 · Realm presence integration
+### CHW-11 · Realm presence integration
 
 - **Goal:** Allow other users to see an agent's customised look when agents appear together in the shared realm or web viewer.
 - **Scope:**
   - Publish only a compact, public look descriptor (e.g. option IDs / colour tokens) as part of an agent's public profile — strictly classified **Public** per [SECURITY §2](SECURITY.md#2-data-classification), never including private soul data.
   - Render public character looks (as 2D snapshots or a future approved 3D view) in realm presence surfaces.
   - **Blocked** until MVP acceptance (`MVP-40`), explicit maintainer resolution of [PROJECT_RULES §11](../PROJECT_RULES.md#11-mvp-discipline) for any 3D realm representation, and acceptance of the web viewer ADR (`WORLD-1` in [docs/WORLDTASK.md](WORLDTASK.md)) if exposed on the web.
-- **Dependencies:** CHW-4, CHW-6, MVP-40 (MVP Release Audit GO), WORLD-1 (if web-facing).
+- **Dependencies:** CHW-5, CHW-7, MVP-40 (MVP Release Audit GO), WORLD-1 (if web-facing).
 - **Done criteria:**
   - [ ] Separate ADR accepted covering public look schema and any realm/web rendering changes.
   - [ ] Only public look fields leave the device; privacy audit confirms zero private soul fields are transmitted.
@@ -203,11 +224,11 @@ Therefore:
 
 - The Character Workshop is built as a **separate, local-only screen** in `apps/desktop`.
 - `apps/desktop/src/screens/Wizard.tsx` is kept **untouched** and remains reachable from the Agents screen.
-- Joining the Character Workshop and the API-dependent creation wizard is explicitly deferred to **CHW-6**.
+- Joining the Character Workshop and the API-dependent creation wizard is explicitly deferred to **CHW-7**.
 
-### Integration TODO list (CHW-6)
+### Integration TODO list (CHW-7)
 
-When CHW-2 and MVP-30 are complete and CHW-6 starts:
+When CHW-3 and MVP-30 are complete and CHW-7 starts:
 
 - [ ] Decide the combined flow order (e.g. Workshop as Step 1 before Identity, or embedded inside Step 1 replacing/extending the emoji/colour `avatar` field).
 - [ ] Extend `WizardDraft` (`apps/desktop/src/lib/draft.ts`) and the Rust `AgentDraft` / `create_agent` command (`specta` + `tauri-specta` bindings) to accept the persisted look payload.

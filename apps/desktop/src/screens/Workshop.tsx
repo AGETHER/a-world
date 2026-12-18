@@ -6,7 +6,7 @@ import {
   CATEGORIES,
   DEFAULT_LOOK,
   optionFor,
-  type CategoryId,
+  type PanelTabId,
   type WorkshopAction,
   type WorkshopState,
 } from "../lib/workshop";
@@ -14,14 +14,16 @@ import {
 interface WorkshopProps {
   state: WorkshopState;
   dispatch: Dispatch<WorkshopAction>;
+  /** False when the last change could not be written to this device's storage. */
+  saved: boolean;
 }
 
 /**
- * Character Workshop (CHW-1): design the character's look locally. No API, no provider and
- * no persistence yet; the look lives in app state for this session only.
+ * Character Workshop (CHW-1 … CHW-3): design the character's look locally. No API and no
+ * provider; the look is saved on this device (see `lib/lookStore.ts`) and never uploaded.
  */
-export function Workshop({ state, dispatch }: WorkshopProps) {
-  const [category, setCategory] = useState<CategoryId>("hair");
+export function Workshop({ state, dispatch, saved }: WorkshopProps) {
+  const [tab, setTab] = useState<PanelTabId>("body");
   const [kept, setKept] = useState(false);
   const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
 
@@ -35,13 +37,13 @@ export function Workshop({ state, dispatch }: WorkshopProps) {
         <p className="text-muted">Pick a look, then drag the character to see every side.</p>
       </div>
 
-      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_25rem]">
         <CharacterStage look={state.look} />
         <aside className="min-h-0 overflow-y-auto rounded-[2rem] bg-white p-4 shadow-sm ring-1 ring-black/5">
           <CustomizePanel
             look={state.look}
-            category={category}
-            onCategory={setCategory}
+            tab={tab}
+            onTab={setTab}
             onSelect={(c, id) => {
               setKept(false);
               dispatch({ type: "select", category: c, id });
@@ -76,9 +78,11 @@ export function Workshop({ state, dispatch }: WorkshopProps) {
           </button>
         </div>
         <p className="text-sm text-muted" aria-live="polite">
-          {kept
-            ? `Look kept for this session: ${CATEGORIES.map(({ id }) => optionFor(id, state.look[id]).label).join(", ")}.`
-            : "Changes stay on this device and are not saved yet."}
+          {kept && saved
+            ? `Look saved on this device: ${CATEGORIES.map(({ id }) => optionFor(id, state.look[id]).label).join(", ")}.`
+            : saved
+              ? "Changes are saved on this device only."
+              : "Could not save on this device; changes last until the app closes."}
         </p>
         <button
           type="button"

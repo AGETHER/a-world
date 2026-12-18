@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../App";
+import { LOOK_STORAGE_KEY } from "../lib/lookStore";
 import { PART_NAME, buildCharacter, disposeCharacter } from "../lib/characterModel";
 import {
   CATEGORIES,
@@ -131,11 +132,38 @@ describe("workshop reducer", () => {
       expect(new Set(list.map((option) => option.id)).size).toBe(list.length);
       expect(list.some((option) => option.id === DEFAULT_LOOK[id])).toBe(true);
     }
-    expect(CATEGORIES).toHaveLength(6);
+    expect(CATEGORIES).toHaveLength(13);
   });
 
   it("falls back to the first option of the category for an unknown id", () => {
     expect(optionFor("hair", "not-an-option").id).toBe("crop-cocoa");
+  });
+
+  it("selects the body, face and skin options", () => {
+    const sturdy = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "body",
+      id: "body-sturdy",
+    });
+    expect(sturdy.look.body).toBe("body-sturdy");
+
+    const long = workshopReducer(sturdy, {
+      type: "select",
+      category: "face",
+      id: "face-long",
+    });
+    expect(long.look.face).toBe("face-long");
+
+    const darker = workshopReducer(long, {
+      type: "select",
+      category: "skin",
+      id: "skin-espresso",
+    });
+    expect(darker.look.skin).toBe("skin-espresso");
+    expect(darker.past).toHaveLength(3);
+
+    // Undo walks back through the new categories too.
+    expect(workshopReducer(darker, { type: "undo" }).look.skin).toBe("skin-sand");
   });
 });
 
@@ -170,6 +198,55 @@ describe("character model", () => {
     expect(geometry).toHaveBeenCalled();
     expect(material).toHaveBeenCalled();
   });
+
+  it("paints the skin with the chosen tone", () => {
+    const model = buildCharacter(lookWith({ skin: "skin-espresso" }));
+    const head = model.getObjectByName(PART_NAME.face)?.children[0] as THREE.Mesh;
+    const material = head.material as THREE.MeshStandardMaterial;
+    expect(material.color.getHexString()).toBe("4a2b20");
+
+    const neck = model.getObjectByName(PART_NAME.skin)?.children[0] as THREE.Mesh;
+    expect((neck.material as THREE.MeshStandardMaterial).color.getHexString()).not.toBe("4a2b20");
+  });
+
+  it("scales the body with the chosen body type", () => {
+    const widthOf = (look: Look): number => {
+      const bounds = new THREE.Box3().setFromObject(buildCharacter(look));
+      return bounds.max.x - bounds.min.x;
+    };
+    const slim = widthOf(lookWith({ body: "body-slim" }));
+    const regular = widthOf(lookWith({ body: "body-regular" }));
+    const sturdy = widthOf(lookWith({ body: "body-sturdy" }));
+    expect(slim).toBeLessThan(regular);
+    expect(sturdy).toBeGreaterThan(regular);
+  });
+
+  it("builds the face parts of the chosen look", () => {
+    const model = buildCharacter(lookWith({ eyes: "eyes-big", nose: "none", mouth: "mouth-grin" }));
+    expect(model.getObjectByName(PART_NAME.eyes)?.children.length).toBeGreaterThan(0);
+    expect(model.getObjectByName(PART_NAME.nose)?.children).toHaveLength(0);
+    expect(model.getObjectByName(PART_NAME.mouth)?.children.length).toBeGreaterThan(0);
+  });
+
+  it("paints every visible skin surface with the chosen tone", () => {
+    const coloursOf = (look: Look): string[] => {
+      const found: string[] = [];
+      buildCharacter(look).traverse((o) => {
+        if (o instanceof THREE.Mesh) {
+          found.push((o.material as THREE.MeshStandardMaterial).color.getHexString());
+        }
+      });
+      return found;
+    };
+
+    const tee = coloursOf(lookWith({ skin: "skin-umber", clothing: "tee-green" }));
+    expect(tee).toContain("9a6242");
+    expect(tee).not.toContain("f5c9a0");
+
+    const dressed = coloursOf(lookWith({ skin: "skin-umber", dresses: "sun-dress" }));
+    expect(dressed).toContain("9a6242");
+    expect(dressed).not.toContain("f5c9a0");
+  });
 });
 
 describe("workshop screen", () => {
@@ -179,12 +256,15 @@ describe("workshop screen", () => {
     await screen.findByRole("heading", { level: 1, name: "Character Workshop" });
   }
 
-  it("shows the six categories and starts on hair", async () => {
+  it("shows the nine panel tabs and starts on body", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
     const tabs = screen.getAllByRole("tab");
     expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Body",
+      "Face",
+      "Skin",
       "Hair",
       "Beard",
       "Clothing",
@@ -192,7 +272,45 @@ describe("workshop screen", () => {
       "Shoes",
       "Accessories",
     ]);
-    expect(screen.getByRole("tab", { name: "Hair" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Body" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("shows the body, face and skin tabs", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    for (const name of ["Body", "Face", "Skin"]) {
+      expect(screen.getByRole("tab", { name })).toBeTruthy();
+    }
+  });
+
+  it("groups the face parts under the face tab", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("tab", { name: "Face" }));
+    const groups = screen.getAllByRole("radiogroup");
+    expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Face shape options",
+      "Eyes options",
+      "Brows options",
+      "Nose options",
+      "Mouth options",
+    ]);
+  });
+
+  it("keeps the other face parts when one of them is changed", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("tab", { name: "Face" }));
+    const bold = screen.getByRole("radio", { name: "Bold" });
+    await user.click(bold);
+    const big = screen.getByRole("radio", { name: "Big" });
+    await user.click(big);
+
+    expect(big.getAttribute("aria-checked")).toBe("true");
+    expect(bold.getAttribute("aria-checked")).toBe("true");
   });
 
   it("falls back to a message when the device has no WebGL", async () => {
@@ -214,15 +332,29 @@ describe("workshop screen", () => {
     expect(ginger.getAttribute("aria-checked")).toBe("true");
   });
 
+  it("applies a body type and a skin tone", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const sturdy = screen.getByRole("radio", { name: "Sturdy" });
+    await user.click(sturdy);
+    expect(sturdy.getAttribute("aria-checked")).toBe("true");
+
+    await user.click(screen.getByRole("tab", { name: "Skin" }));
+    const espresso = screen.getByRole("radio", { name: "Espresso" });
+    await user.click(espresso);
+    expect(espresso.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("moves to the next category with the arrow keys", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
-    screen.getByRole("tab", { name: "Hair" }).focus();
+    screen.getByRole("tab", { name: "Body" }).focus();
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", { name: "Beard" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Face" }).getAttribute("aria-selected")).toBe("true");
     await user.keyboard("{ArrowLeft}");
-    expect(screen.getByRole("tab", { name: "Hair" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "Body" }).getAttribute("aria-selected")).toBe("true");
   });
 
   it("undoes a change back to the previous option", async () => {
@@ -232,6 +364,7 @@ describe("workshop screen", () => {
     const undo = screen.getByRole("button", { name: /undo/i });
     expect(isDisabled(undo)).toBe(true);
 
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
     await user.click(screen.getByRole("radio", { name: "Coral puff" }));
     expect(isDisabled(undo)).toBe(false);
 
@@ -248,6 +381,7 @@ describe("workshop screen", () => {
     const reset = screen.getByRole("button", { name: /reset/i });
     expect(isDisabled(reset)).toBe(true);
 
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
     await user.click(screen.getByRole("radio", { name: "Coral puff" }));
     expect(isDisabled(reset)).toBe(false);
 
@@ -257,12 +391,12 @@ describe("workshop screen", () => {
     );
   });
 
-  it("keeps the look for the session when the user continues", async () => {
+  it("saves the look on this device when the user continues", async () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
     await user.click(screen.getByRole("button", { name: /continue/i }));
-    const kept = screen.getByText(/Look kept for this session/);
+    const kept = screen.getByText(/Look saved on this device/);
     expect(kept.textContent).toContain("Cocoa crop");
   });
 
@@ -270,12 +404,63 @@ describe("workshop screen", () => {
     const user = userEvent.setup();
     await openWorkshop(user);
 
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
     await user.click(screen.getByRole("radio", { name: "Coral puff" }));
     await user.click(screen.getByRole("button", { name: "Agents" }));
     await user.click(screen.getByRole("button", { name: "Workshop" }));
 
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
     expect(screen.getByRole("radio", { name: "Coral puff" }).getAttribute("aria-checked")).toBe(
       "true",
     );
+  });
+
+  it("restores the saved look after the app restarts", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    cleanup();
+
+    await openWorkshop(user);
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    expect(screen.getByRole("radio", { name: "Coral puff" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    // Undo history is for the session only.
+    expect(isDisabled(screen.getByRole("button", { name: /undo/i }))).toBe(true);
+  });
+
+  it("does not write the look before the user changes it", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBeNull();
+  });
+
+  it("never overwrites an unreadable record that could not be backed up", async () => {
+    localStorage.setItem(LOOK_STORAGE_KEY, "{not json");
+    const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    setItem.mockRestore();
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(localStorage.getItem(LOOK_STORAGE_KEY)).toBe("{not json");
+    expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
+  });
+
+  it("says so when the look cannot be saved", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new Error("QuotaExceededError");
+    });
+    await user.click(screen.getByRole("tab", { name: "Hair" }));
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(screen.getByText(/Could not save on this device/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    expect(screen.queryByText(/Look saved on this device/)).toBeNull();
   });
 });
