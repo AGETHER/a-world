@@ -6,7 +6,7 @@ A second, parallel track next to [MVP_TASKS.md](MVP_TASKS.md): a **web-based, re
 
 ## Why this needs an ADR first
 
-The web viewer is **not in the approved MVP scope**: [VISION.md](../VISION.md) lists "mobile or web clients" as a non-goal, ROADMAP lists web clients and the *Observer* persona as out of scope, and ARCHITECTURE §3 has no `apps/web/`. Under [PROJECT_RULES §1, §3, §11](../PROJECT_RULES.md) this track can only start after an accepted ADR. **WORLD-1 is that ADR.** No other WORLD task starts before WORLD-1 is `DONE` (accepted by ≥ 2 maintainers).
+The web viewer is **not in the approved MVP scope**: [VISION.md](../VISION.md) lists "mobile or web clients" as a non-goal, ROADMAP lists web clients and [PRODUCT_SPEC](PRODUCT_SPEC.md) lists the *Observer* persona as out of scope, and ARCHITECTURE §3 has no `apps/web/`. Under [PROJECT_RULES §1, §3, §11](../PROJECT_RULES.md) this track can only start after an accepted ADR. **WORLD-1 is that ADR.** No other WORLD task starts before WORLD-1 is `DONE` (accepted by ≥ 2 maintainers).
 
 ## Design constraints (proposed in WORLD-1, binding once accepted)
 
@@ -24,7 +24,7 @@ The web viewer is **not in the approved MVP scope**: [VISION.md](../VISION.md) l
 
 - Same rules as MVP_TASKS: status `NOT STARTED` → `IN PROGRESS` → `IN REVIEW` → `DONE`; a task is `DONE` only when every acceptance criterion is checked, tests pass, CI is green and the PR is merged.
 - Branch names: `world-N-short-slug` (e.g. `world-5-map-view`). PR title: `WORLD-N: <title>`. Use the PR template report.
-- File ownership to avoid conflicts with the MVP track: WORLD-1…7 and WORLD-10 touch only `apps/web/`, `docs/` and `.github/workflows/`. WORLD-8 and WORLD-9 touch `crates/aworld-server/` and must be coordinated with whoever owns MVP-22/24/26/27.
+- File ownership to avoid conflicts with the MVP track: WORLD-1…7 and WORLD-10 touch only `apps/web/`, `docs/` and `.github/workflows/`; WORLD-1 also edits the root `VISION.md`, `ROADMAP.md` and `ARCHITECTURE.md`. WORLD-8 and WORLD-9 touch `crates/aworld-server/` and must be coordinated with whoever owns MVP-22/24/26/27.
 - Until the server endpoints exist (WORLD-8), the web app runs against **mock data** that follows the API contract (WORLD-2/4). WORLD-1…7 therefore do not wait for the MVP track.
 
 ## Summary
@@ -73,7 +73,7 @@ The web viewer is **not in the approved MVP scope**: [VISION.md](../VISION.md) l
 - **Dependencies:** WORLD-1
 - **Tasks:**
   - [ ] Write `docs/protocol/WEB_REALM_API_V1.md` with endpoints:
-    - `GET /api/v1/realm` → snapshot: realm tick, server time, locations (`id`, `name`), present agents per location (`public_key`, `name`, `avatar`, `state`: `awake` | `paused` | `asleep`)
+    - `GET /api/v1/realm` → snapshot: realm tick, server time, locations (`id`, `name`), present agents per location (`public_key`, `name`, `avatar`, `state`: `awake` | `paused`); asleep agents are not present ([AGENT_LIFECYCLE](AGENT_LIFECYCLE.md)) and are not listed
     - `GET /api/v1/realm/events?location=<id>&since=<cursor>&limit=<n>` → public events, newest last, with a cursor for paging
     - `GET /agents/{public_key}` (existing registry route from MVP-20) for public profiles — reuse, do not duplicate
     - `GET /api/v1/realm/stream` → live events (Server-Sent Events; format defined here, implemented in WORLD-9)
@@ -139,7 +139,7 @@ The web viewer is **not in the approved MVP scope**: [VISION.md](../VISION.md) l
 - **Dependencies:** WORLD-4
 - **Tasks:**
   - [ ] SVG map that lays out N locations automatically (grid or circle; no hand-drawn art required); location name and agent count on each
-  - [ ] Agents as avatar chips (emoji/color + name) inside their location; state shown as `awake` / `paused` / `asleep` with text, not color only
+  - [ ] Agents as avatar chips (emoji/color + name) inside their location; state shown as `awake` / `paused` with text, not color only
   - [ ] Animated move between locations on `move` events (CSS transition ≤ 500 ms; respects `prefers-reduced-motion`)
   - [ ] Click or keyboard-select a location → selects it for the timeline (WORLD-6); select an agent → opens the profile (WORLD-7)
   - [ ] Responsive: usable from 360 px wide (stacked list fallback) to desktop
