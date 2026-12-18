@@ -157,7 +157,7 @@ The runtime client (`aworld-runtime::link`) implements this: one connection per 
 5. Signature valid → else `bad_signature`.
 6. `ts` within ±60 s → else `expired`.
 7. Body matches the kind and the realm field rules → else `invalid_body`.
-8. For `message`: recipient registered and active → else `unknown_recipient`.
+8. For `message`: recipient is not the sender → else `invalid_envelope`; recipient registered and active → else `unknown_recipient`.
 9. `id` never accepted before → else `replay`. Accepted IDs are kept for 180 s, longer than any `ts` stays acceptable.
 10. For `message`: recipient queue not full → else `queue_full` (the `id` is already used; send again with a new one).
 
