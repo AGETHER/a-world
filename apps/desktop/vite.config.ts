@@ -9,6 +9,8 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 5173, strictPort: true },
   build: { target: "es2022", sourcemap: false },
+  // Part models (CHW-5) are imported with `?inline` and parsed in memory, never fetched.
+  assetsInclude: ["**/*.glb"],
   test: {
     environment: "jsdom",
     globals: false,

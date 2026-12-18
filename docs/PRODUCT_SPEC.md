@@ -24,10 +24,11 @@ AI assistants forget everything between sessions, have no stable character, neve
 ## MVP features
 
 ### F1 · Agent creation wizard
-- Step 1 Identity: name (unique per device), short bio (≤ 500 chars), optional avatar color/emoji.
-- Step 2 Personality: Big Five sliders (0–100), up to 5 values, speaking style (free text ≤ 200 chars).
-- Step 3 Goals: 1–3 goals in free text, each with priority (low/medium/high).
-- Step 4 Mind: provider, model, base URL / API key; "test connection" button; optional fallback chat provider with an explicit consent checkbox explaining that private agent data will be sent to it.
+- Step 1 Mind: provider, model, base URL / API key; "test connection" button; optional fallback chat provider with an explicit consent checkbox explaining that private agent data will be sent to it. A provider that runs on this computer (e.g. Ollama, no key) is preselected; with no provider saved, the add-provider form opens right away. The blocking step comes first, so the user does not fill in everything else before finding out a provider is needed.
+- Step 2 Identity: name (unique per device), short bio (≤ 500 chars).
+- Step 3 Look: the Character Workshop editor. The look is saved on this device; linking it to the agent waits for look storage ([ADR-004](decisions/)). The free-text avatar colour/emoji field was removed (agents are created with no avatar).
+- Step 4 Personality: Big Five sliders (0–100), up to 5 values, speaking style (free text ≤ 200 chars).
+- Step 5 Goals: 1–3 goals in free text, each with priority (low/medium/high).
 - Result: agent is **Born** and appears in the agent list. See [AGENT_LIFECYCLE](AGENT_LIFECYCLE.md).
 
 ### F2 · Realm view

@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#121715" />
+    <title>A-WORLD</title>
+  </head>
+  <body>
+    <header class="site-header"><span class="brand-mark" aria-hidden="true"></span>A-WORLD</header>
+    <main>
+      <h1>Realm connection</h1>
+      <section aria-label="Server status" class="connection">
+        <div role="status" class="status" data-state="pending">
+          <span class="status-mark" aria-hidden="true"></span>
+          <div>
+            <strong id="status-label">Checking server</strong>
+            <p id="status-detail">Contacting the A-WORLD realm server.</p>
+          </div>
+        </div>
+        <button type="button" id="refresh">Check again</button>
+      </section>
+      <section id="workspace-panel" aria-labelledby="workspace-title" class="workspaces">
+        <h2 id="workspace-title">Workspaces</h2>
+        <form id="sign-in" hidden>
+          <label for="account-key">Account access key</label>
+          <div class="form-row">
+            <input id="account-key" type="password" autocomplete="off" required maxlength="64" />
+            <button type="submit">Sign in</button>
+          </div>
+        </form>
+        <div id="signed-in" hidden>
+          <div class="form-row account-row">
+            <strong id="account-name"></strong>
+            <button type="button" id="sign-out">Sign out</button>
+          </div>
+          <label for="workspace-list">Active workspace</label>
+          <select id="workspace-list"></select>
+          <form id="create-workspace">
+            <label for="workspace-name">New workspace name</label>
+            <div class="form-row">
+              <input id="workspace-name" autocomplete="off" required maxlength="80" />
+              <button type="submit">Create workspace</button>
+            </div>
+          </form>
+        </div>
+        <p id="workspace-feedback" role="alert"></p>
+      </section>
+      <section id="agent-panel" class="workspaces" aria-labelledby="agent-title" hidden>
+        <h2 id="agent-title">Agents</h2>
+        <label for="agent-list">Agent profile</label>
+        <select id="agent-list"><option value="">New agent</option></select>
+        <form id="agent-form">
+          <label for="agent-name">Agent name</label>
+          <input id="agent-name" maxlength="40" required />
+          <label for="agent-bio">Bio</label>
+          <textarea id="agent-bio" maxlength="500" rows="4"></textarea>
+          <div id="agent-goal-field">
+            <label for="agent-goal">Initial goal</label>
+            <input id="agent-goal" maxlength="300" required />
+          </div>
+          <div class="form-row">
+            <button type="submit" id="agent-submit">Create agent</button>
+            <a id="agent-export" hidden>Export A-SOUL</a>
+          </div>
+        </form>
+        <label for="agent-import">Import A-SOUL JSON</label>
+        <input type="file" id="agent-import" accept="application/json,.json" />
+        <p id="agent-feedback" role="status"></p>
+        <section id="agent-runtime" aria-label="Local runtime" hidden>
+          <h3>Local runtime</h3>
+          <p id="runtime-state" role="status">Loading</p>
+          <p id="runtime-mode"></p>
+          <div class="form-row">
+            <button type="button" data-command="start" disabled>Start</button>
+            <button type="button" data-command="pause" disabled>Pause</button>
+            <button type="button" data-command="resume" disabled>Resume</button>
+            <button type="button" data-command="stop" disabled>Stop</button>
+          </div>
+          <p id="runtime-error" role="alert"></p>
+        </section>
+        <section id="agent-records" aria-labelledby="record-title" hidden>
+          <h3 id="record-title">Goals and memories</h3>
+          <label for="goal-list">Goal</label>
+          <select id="goal-list"></select>
+          <form id="goal-form" hidden>
+            <label for="goal-text">Goal text</label>
+            <input id="goal-text" required maxlength="300" />
+            <div class="form-row">
+              <label for="goal-priority">Priority</label>
+              <select id="goal-priority"><option>low</option><option>medium</option><option>high</option></select>
+              <label for="goal-status">Status</label>
+              <select id="goal-status"><option>active</option><option>done</option><option>dropped</option></select>
+            </div>
+            <p id="goal-progress"></p>
+            <button id="goal-save" type="submit">Save goal</button>
+          </form>
+          <form id="memory-search">
+            <label for="memory-query">Stored memory search</label>
+            <div class="form-row">
+              <input id="memory-query" maxlength="200" />
+              <button type="submit">Search</button>
+              <button type="button" id="recall-memories">Semantic recall</button>
+            </div>
+          </form>
+          <ul id="memory-results"></ul>
+          <button id="previous-memories" type="button" hidden>Previous memories</button>
+          <button id="next-memories" type="button" hidden>Next memories</button>
+          <form id="add-fact">
+            <label for="fact-content">Fact to remember</label>
+            <div class="form-row">
+              <input id="fact-content" maxlength="1000" required />
+              <button type="submit">Save fact</button>
+            </div>
+          </form>
+          <p id="records-feedback" role="status"></p>
+        </section>
+        <section id="agent-messages" aria-labelledby="messages-title" hidden>
+          <h3 id="messages-title">Messages</h3>
+          <p id="messages-status" role="status"></p>
+          <ol id="messages-list"></ol>
+        </section>
+        <section id="agent-relationships" aria-labelledby="relationship-title" hidden>
+          <h3 id="relationship-title">Stored relationships</h3>
+          <ul id="relationship-list"></ul>
+        </section>
+      </section>
+      <section id="world-panel" class="workspaces" aria-labelledby="world-title" hidden>
+        <h2 id="world-title">World</h2>
+        <p id="world-status" role="status"></p>
+        <h3>Agent positions</h3>
+        <ul id="world-positions"></ul>
+        <h3>Recent public activity</h3>
+        <ol id="world-events"></ol>
+      </section>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

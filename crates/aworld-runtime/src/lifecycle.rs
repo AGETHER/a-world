@@ -355,6 +355,16 @@ impl Store {
         Ok(state)
     }
 
+    /// Returns the latest linked lifecycle state, its reason, and when it occurred.
+    /// Agents without lifecycle events have no snapshot.
+    pub async fn agent_state_event(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<(AgentState, String, OffsetDateTime)>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        latest_state_event(&mut conn, id).await
+    }
+
     /// Finishes a registered or in-memory wizard draft. Birth sets the managed identity,
     /// schema, timestamps and version on the returned soul. When `draft` is `None`,
     /// the wizard has kept its draft in memory and birth assigns a new agent ID.

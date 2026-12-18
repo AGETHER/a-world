@@ -133,6 +133,19 @@ impl MessageInbox {
             .collect()
     }
 
+    /// Reports the durable receipt state for one direct message.
+    /// Returns `None` if it is absent, `Some(false)` if stored, and `Some(true)` if consumed.
+    pub async fn is_consumed(&self, agent: AgentId, id: Uuid) -> Result<Option<bool>, StoreError> {
+        let state = sqlx::query_scalar(
+            "SELECT processed_at_us IS NOT NULL FROM message_inbox WHERE agent_id = ? AND envelope_id = ?",
+        )
+        .bind(agent.to_string())
+        .bind(id.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(state)
+    }
+
     /// Number of `agent`'s received but unprocessed messages.
     pub async fn pending_count(&self, agent: AgentId) -> Result<u64, StoreError> {
         let count: i64 = sqlx::query_scalar(
