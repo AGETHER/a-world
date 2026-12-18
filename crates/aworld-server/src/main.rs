@@ -40,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
     let locations = aworld_realm::Locations::new(config.locations.clone())
         .context("invalid realm locations")?;
     let hub = link::Hub::default();
-    let (world_view, presence) = world::start_host(
+    let (world_view, presence, world_task) = world::start_host(
         registry.clone(),
         locations,
         std::time::Duration::from_secs(config.sleep_grace_secs),
@@ -69,7 +69,7 @@ async fn main() -> anyhow::Result<()> {
         .with_context(|| format!("cannot bind {}", config.bind_addr))?;
     tracing::info!(addr = %listener.local_addr()?, "listening");
 
-    axum::serve(
+    let served = axum::serve(
         listener,
         http::router(registry.clone(), config.request_timeout_ms)
             .merge(events::router(registry))
@@ -81,15 +81,55 @@ async fn main() -> anyhow::Result<()> {
         // Close WebSocket connections so the graceful shutdown can finish.
         let _ = stop.send(true);
     })
-    .await
-    .context("server error")?;
+    .await;
+    stop_realm_host(world_task, config::REALM_STOP_TIMEOUT)
+        .await
+        .context("realm host failed")?;
+    served.context("server error")?;
     tracing::info!("stopped");
     Ok(())
 }
 
+/// Waits for the realm host to drain, but never longer than `limit`.
+///
+/// The host only stops once every gateway connection has released its presence sender, and a
+/// connection can stay blocked (for example on a client that stops reading or a hung database
+/// call). Shutdown must not hang on it, so queued persistence writes are abandoned instead.
+async fn stop_realm_host(
+    task: tokio::task::JoinHandle<()>,
+    limit: std::time::Duration,
+) -> Result<(), tokio::task::JoinError> {
+    match tokio::time::timeout(limit, task).await {
+        Ok(joined) => joined,
+        Err(_) => {
+            tracing::warn!(
+                timeout_ms = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX),
+                "realm host did not stop in time; abandoning queued persistence writes"
+            );
+            Ok(())
+        }
+    }
+}
+
 async fn shutdown_signal() {
+    #[cfg(unix)]
+    match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+        Ok(mut terminate) => {
+            tokio::select! {
+                () = wait_for_ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+        Err(err) => tracing::warn!(error = %err, "cannot listen for SIGTERM"),
+    }
+
+    wait_for_ctrl_c().await;
+}
+
+async fn wait_for_ctrl_c() {
     if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::warn!(error = %err, "cannot listen for shutdown signal");
+        tracing::warn!(error = %err, "cannot listen for Ctrl+C");
     }
 }
 
@@ -125,6 +165,26 @@ mod tests {
         fn make_writer(&'a self) -> Self::Writer {
             self.clone()
         }
+    }
+
+    #[tokio::test]
+    async fn realm_host_stop_is_bounded_when_a_connection_never_releases_it() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            super::stop_realm_host(task, std::time::Duration::from_millis(50)),
+        )
+        .await
+        .expect("a host that never stops must not hang shutdown")
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn realm_host_stop_returns_once_the_host_finishes() {
+        let task = tokio::spawn(async {});
+        super::stop_realm_host(task, crate::config::REALM_STOP_TIMEOUT)
+            .await
+            .unwrap();
     }
 
     #[test]

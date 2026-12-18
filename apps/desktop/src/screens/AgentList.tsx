@@ -2,15 +2,8 @@ import { useEffect, useState } from "react";
 
 import { commands, type AgentSummary } from "../api";
 import { PrimaryButton } from "../components/Field";
+import { stateLabel } from "../lib/agentState";
 import { describe } from "../lib/result";
-
-const STATE_LABELS: Record<string, string> = {
-  born: "Born, not yet awake",
-  awake: "Awake",
-  paused: "Paused",
-  asleep: "Asleep",
-  retired: "Retired",
-};
 
 type Load =
   | { kind: "loading" }
@@ -19,9 +12,11 @@ type Load =
 
 export function AgentList({
   onCreate,
+  onOpen,
   highlight,
 }: {
   onCreate: () => void;
+  onOpen: (id: string) => void;
   highlight?: string | undefined;
 }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
@@ -70,18 +65,34 @@ export function AgentList({
               className="py-5"
               aria-current={agent.id === highlight ? "true" : undefined}
             >
-              <div className="flex items-baseline justify-between gap-4">
-                <h2 className="text-xl">
-                  {agent.avatar && !agent.avatar.startsWith("#") && (
-                    <span className="mr-2">{agent.avatar}</span>
+              <h2>
+                <button
+                  type="button"
+                  onClick={() => onOpen(agent.id)}
+                  className="block w-full text-left"
+                  aria-labelledby={`agent-name-${agent.id}`}
+                >
+                  <span className="flex items-baseline justify-between gap-4">
+                    <span
+                      id={`agent-name-${agent.id}`}
+                      className="text-xl underline decoration-rule underline-offset-4"
+                    >
+                      {agent.avatar && !agent.avatar.startsWith("#") && (
+                        <span aria-hidden="true" className="mr-2">
+                          {agent.avatar}
+                        </span>
+                      )}
+                      {agent.name}
+                    </span>
+                    <span className="shrink-0 font-sans text-sm text-muted">
+                      {stateLabel(agent.state)}
+                    </span>
+                  </span>
+                  {agent.bio && (
+                    <span className="mt-1 block font-sans text-base text-muted">{agent.bio}</span>
                   )}
-                  {agent.name}
-                </h2>
-                <span className="shrink-0 text-sm text-muted">
-                  {STATE_LABELS[agent.state] ?? agent.state}
-                </span>
-              </div>
-              {agent.bio && <p className="mt-1 text-muted">{agent.bio}</p>}
+                </button>
+              </h2>
               {agent.id === highlight && (
                 <p className="mt-2 text-sm text-accent">Created just now.</p>
               )}

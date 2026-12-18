@@ -7,7 +7,7 @@
 use aworld_core::PublicKey;
 use aworld_core::soul::AgentId;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -86,7 +86,7 @@ type Row = (
     i64,
 );
 
-fn micros(t: OffsetDateTime) -> Result<i64, StoreError> {
+pub(crate) fn micros(t: OffsetDateTime) -> Result<i64, StoreError> {
     i64::try_from(t.unix_timestamp_nanos() / 1_000)
         .map_err(|_| StoreError::Corrupt("timestamp out of range"))
 }
@@ -119,16 +119,29 @@ fn from_row(row: Row) -> Result<HistoryEntry, StoreError> {
 }
 
 impl MessageHistory {
-    /// Stores `entry`. Recording the same envelope ID again is a no-op (redelivery).
-    pub async fn record(&self, entry: &HistoryEntry) -> Result<(), StoreError> {
+    /// Stores `entry`. Rows are keyed by (envelope ID, agent, direction), so recording the
+    /// same entry again is a no-op (redelivery), while the sender's outbound row and a local
+    /// recipient's inbound row for one envelope are both kept.
+    ///
+    /// Returns `true` when the entry was stored and `false` when it already existed.
+    pub async fn record(&self, entry: &HistoryEntry) -> Result<bool, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        Self::record_on(&mut conn, entry).await
+    }
+
+    /// [`Self::record`] on an open connection or transaction.
+    pub(crate) async fn record_on(
+        conn: &mut SqliteConnection,
+        entry: &HistoryEntry,
+    ) -> Result<bool, StoreError> {
         if (entry.kind == MessageKind::Message) != entry.recipient.is_some() {
             return Err(StoreError::Corrupt(
                 "message entries need a recipient; say entries must not have one",
             ));
         }
-        sqlx::query(
+        let result = sqlx::query(
             "INSERT INTO message_history (id, agent_id, direction, kind, sender, recipient, location, text, at_us)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id, agent_id, direction) DO NOTHING",
         )
         .bind(entry.id.to_string())
         .bind(entry.agent_id.to_string())
@@ -145,9 +158,21 @@ impl MessageHistory {
         .bind(entry.location.as_deref())
         .bind(&entry.text)
         .bind(micros(entry.at)?)
-        .execute(&self.pool)
+        .execute(&mut *conn)
         .await?;
-        Ok(())
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Whether `agent` already has an inbound entry for envelope `id`.
+    pub async fn has_inbound(&self, agent: AgentId, id: Uuid) -> Result<bool, StoreError> {
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM message_history WHERE id = ? AND agent_id = ? AND direction = 'in'",
+        )
+        .bind(id.to_string())
+        .bind(agent.to_string())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(found.is_some())
     }
 
     /// `agent`'s messages, newest first, at most `limit`, optionally only those older than
@@ -174,32 +199,54 @@ impl MessageHistory {
         rows.into_iter().map(from_row).collect()
     }
 
-    /// Deletes one message of `agent`. Returns whether it existed.
+    /// Deletes one message of `agent`. Returns whether it existed. The message is also
+    /// removed from the agent's inbox, so a deleted message that was not yet perceived never
+    /// reaches the agent.
     pub async fn delete(&self, agent: AgentId, id: Uuid) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM message_inbox WHERE agent_id = ? AND envelope_id = ?")
+            .bind(agent.to_string())
+            .bind(id.to_string())
+            .execute(&mut *tx)
+            .await?;
         let result = sqlx::query("DELETE FROM message_history WHERE agent_id = ? AND id = ?")
             .bind(agent.to_string())
             .bind(id.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
-    /// Deletes all of `agent`'s history. Returns the number of deleted messages.
+    /// Deletes all of `agent`'s history and inbox. Returns the number of deleted messages.
     pub async fn delete_all(&self, agent: AgentId) -> Result<u64, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM message_inbox WHERE agent_id = ?")
+            .bind(agent.to_string())
+            .execute(&mut *tx)
+            .await?;
         let result = sqlx::query("DELETE FROM message_history WHERE agent_id = ?")
             .bind(agent.to_string())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected())
     }
 
-    /// Deletes every message older than `retention_days` before `now`. Returns the count.
+    /// Deletes every message older than `retention_days` before `now`, from the history and
+    /// from the inbox (perceived or not). Returns the number of history rows deleted.
     pub async fn prune(&self, now: OffsetDateTime, retention_days: u32) -> Result<u64, StoreError> {
         let cutoff = micros(now - time::Duration::days(i64::from(retention_days)))?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM message_inbox WHERE received_at_us < ?")
+            .bind(cutoff)
+            .execute(&mut *tx)
+            .await?;
         let result = sqlx::query("DELETE FROM message_history WHERE at_us < ?")
             .bind(cutoff)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(result.rows_affected())
     }
 }

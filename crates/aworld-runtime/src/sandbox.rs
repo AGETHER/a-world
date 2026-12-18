@@ -94,9 +94,11 @@ fn route(sandbox: &mut Sandbox, event: &RealmEvent) {
                 .collect(),
         ),
         RealmEvent::Messaged { agent, to, text } => {
+            // The in-process sandbox hands messages over directly; no A-LINK inbox involved.
             let message = IncomingMessage {
                 from: agent.clone(),
                 text: text.clone(),
+                envelope_id: None,
             };
             sandbox
                 .messages

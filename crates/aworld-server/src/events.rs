@@ -7,6 +7,8 @@
 //! retention period are deleted.
 
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use aworld_core::PublicKey;
 use aworld_realm::RealmEvent;
@@ -17,12 +19,21 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use crate::config::{EVENT_WRITE_CAPACITY, WRITE_WARNING_INTERVAL};
 
 /// Default number of days events are kept.
 pub(crate) const DEFAULT_RETENTION_DAYS: u32 = 30;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 const MAX_LOCATION_CHARS: usize = 40;
+const APPEND_ATTEMPTS: u32 = 3;
+const APPEND_TIMEOUT: Duration = Duration::from_millis(250);
+const APPEND_BACKOFF: Duration = Duration::from_millis(10);
+static NEXT_RECORD_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Kinds of logged events.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -245,15 +256,99 @@ async fn list<L: EventLog>(
     }
 }
 
-/// Appends the public records of `events` at `at`. Failures are logged and skipped.
-pub(crate) async fn record<L: EventLog>(log: &L, events: &[RealmEvent], at: OffsetDateTime) {
-    for event in events {
+/// Bounded FIFO of public records, with one append (including retries) in flight.
+pub(crate) struct Writer {
+    tx: mpsc::Sender<LogEvent>,
+    drops: WriteDrops,
+}
+
+impl Writer {
+    pub(crate) fn spawn<L: EventLog>(
+        log: L,
+        deadline: impl Future<Output = ()> + Send + 'static,
+    ) -> (Self, JoinHandle<()>) {
+        let (tx, mut rx) = mpsc::channel(EVENT_WRITE_CAPACITY);
+        let task = tokio::spawn(async move {
+            let mut failures = 0;
+            let mut in_flight = false;
+            tokio::select! {
+                biased;
+                () = deadline => {
+                    let event_log_shutdown_drops = rx.len() + usize::from(in_flight);
+                    tracing::warn!(event_log_shutdown_drops, "public event writer drain timed out");
+                }
+                () = async {
+                    while let Some(entry) = rx.recv().await {
+                        in_flight = true;
+                        append(&log, &entry, &mut failures).await;
+                        in_flight = false;
+                    }
+                } => {}
+            }
+        });
+        (
+            Self {
+                tx,
+                drops: WriteDrops::default(),
+            },
+            task,
+        )
+    }
+
+    pub(crate) fn record(&mut self, event: &RealmEvent, at: OffsetDateTime) {
         if let Some(entry) = LogEvent::from_realm(event, at)
-            && log.append(&entry).await.is_err()
+            && self.tx.try_send(entry).is_err()
+            && self.drops.increment()
         {
-            tracing::warn!(kind = entry.kind.as_str(), "event log append failed");
+            tracing::warn!(
+                event_log_queue_drops = self.drops.total,
+                "public event writer queue unavailable; dropping records"
+            );
         }
     }
+}
+
+/// Counts every loss while limiting repeated warnings for a given queue or writer.
+#[derive(Default)]
+pub(crate) struct WriteDrops {
+    pub(crate) total: u64,
+    last_warning: Option<Instant>,
+}
+
+impl WriteDrops {
+    pub(crate) fn increment(&mut self) -> bool {
+        self.total += 1;
+        let now = Instant::now();
+        let warn = self
+            .last_warning
+            .is_none_or(|last| now - last >= WRITE_WARNING_INTERVAL);
+        if warn {
+            self.last_warning = Some(now);
+        }
+        warn
+    }
+}
+
+/// Retry this record before moving on to the next one.
+async fn append<L: EventLog>(log: &L, entry: &LogEvent, failures: &mut u64) {
+    // PostgreSQL only returns its public sequence after a successful insert.
+    let record_seq = NEXT_RECORD_SEQ.fetch_add(1, Ordering::Relaxed);
+    for attempt in 0..APPEND_ATTEMPTS {
+        if attempt > 0 {
+            tokio::time::sleep(APPEND_BACKOFF * attempt).await;
+        }
+        if let Ok(Ok(_)) = tokio::time::timeout(APPEND_TIMEOUT, log.append(entry)).await {
+            return;
+        }
+    }
+    *failures += 1;
+    tracing::error!(
+        record_seq,
+        kind = entry.kind.as_str(),
+        attempts = APPEND_ATTEMPTS,
+        event_log_append_failures = *failures,
+        "public event log append exhausted retries"
+    );
 }
 
 /// Deletes expired events now and then every hour.

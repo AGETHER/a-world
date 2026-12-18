@@ -34,6 +34,15 @@ fn default_locations() {
 }
 
 #[test]
+fn legacy_locations_can_restore_positions() {
+    let positions = [(1, "Plaza"), (2, "Library"), (3, "Workshop")];
+    let state = realm(&positions);
+    for (seed, location) in positions {
+        assert_eq!(state.location_of(&key(seed)), Some(location));
+    }
+}
+
+#[test]
 fn location_config_is_validated() {
     let names = |list: &[&str]| list.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
     assert_eq!(Locations::new(vec![]), Err(RealmError::NoLocations));
@@ -281,9 +290,7 @@ fn arb_action() -> impl Strategy<Value = Action> {
         Just("x".repeat(MAX_ACTION_TEXT_CHARS + 1)),
     ];
     let location = prop_oneof![
-        Just("Plaza".to_owned()),
-        Just("Library".to_owned()),
-        Just("Workshop".to_owned()),
+        proptest::sample::select(DEFAULT_LOCATIONS.to_vec()).prop_map(str::to_owned),
         Just("Moon".to_owned()),
         Just(String::new()),
     ];
@@ -303,7 +310,7 @@ fn arb_action() -> impl Strategy<Value = Action> {
 }
 
 fn arb_state() -> impl Strategy<Value = RealmState> {
-    proptest::collection::btree_map(1u8..6, 0usize..3, 0..5).prop_map(|seeds| {
+    proptest::collection::btree_map(1u8..6, 0..DEFAULT_LOCATIONS.len(), 0..5).prop_map(|seeds| {
         let positions = seeds
             .into_iter()
             .map(|(seed, i)| (key(seed), DEFAULT_LOCATIONS[i].to_owned()))
@@ -425,28 +432,115 @@ fn arb_op() -> impl Strategy<Value = PresenceOp> {
 
 proptest! {
     #[test]
-    fn an_agent_is_never_in_two_locations(ops in proptest::collection::vec(arb_op(), 0..60)) {
+    fn membership_index_matches_position_scan(
+        mut state in arb_state(),
+        ops in proptest::collection::vec(arb_op(), 0..60),
+    ) {
         let names = ["Plaza", "Library", "Workshop", "Moon"];
-        let mut state = realm(&[]);
-        for op in ops {
-            match op {
-                PresenceOp::Join(a, l) => { state.join(&key(a), Some(names[l])); }
-                PresenceOp::Leave(a) => { state.leave(&key(a)); }
-                PresenceOp::Pause(a, p) => { state.set_paused(&key(a), p); }
-                PresenceOp::Move(a, l) => {
-                    let action = Action::Move { location: names[l].into() };
-                    state = tick(state, &[(key(a), action)]).0;
+        for op in std::iter::once(None).chain(ops.into_iter().map(Some)) {
+            if let Some(op) = op {
+                match op {
+                    PresenceOp::Join(a, l) => { state.join(&key(a), Some(names[l])); }
+                    PresenceOp::Leave(a) => { state.leave(&key(a)); }
+                    PresenceOp::Pause(a, p) => { state.set_paused(&key(a), p); }
+                    PresenceOp::Move(a, l) => {
+                        let action = Action::Move { location: names[l].into() };
+                        state = tick(state, &[(key(a), action)]).0;
+                    }
                 }
             }
-            for seed in 1u8..5 {
-                let agent = key(seed);
-                let places = DEFAULT_LOCATIONS
-                    .iter()
-                    .filter(|l| state.agents_at(l).any(|a| *a == agent))
-                    .count();
-                let expected = usize::from(state.presence(&agent) != PresenceState::Asleep);
-                prop_assert_eq!(places, expected);
+            let mut seen = BTreeSet::new();
+            // Scan every configured location, not only the ones the ops target, so the
+            // check stays complete when `arb_state` places agents elsewhere.
+            for location in DEFAULT_LOCATIONS.iter().copied().chain(["Moon"]) {
+                let expected: Vec<_> = state.positions().iter()
+                    .filter(|(_, at)| at.as_str() == location)
+                    .map(|(agent, _)| agent)
+                    .collect();
+                let indexed: Vec<_> = state.agents_at(location).collect();
+                prop_assert_eq!(&indexed, &expected);
+                for agent in indexed {
+                    prop_assert!(seen.insert(agent), "agent is indexed at multiple locations");
+                }
             }
+            prop_assert_eq!(seen.len(), state.positions().len());
         }
     }
+}
+
+#[test]
+fn enter_after_say_does_not_receive_the_earlier_say() {
+    let mut state = realm(&[(1, "Plaza"), (2, "Library")]);
+    let events = state.tick_with_recipients(&[
+        (key(1), say("hello")),
+        (
+            key(2),
+            Action::Move {
+                location: "Plaza".into(),
+            },
+        ),
+    ]);
+    assert!(events[0].1.is_empty(), "later entrant heard the say");
+}
+
+#[test]
+fn leave_after_say_receives_the_earlier_say() {
+    let mut state = realm(&[(1, "Plaza"), (2, "Plaza")]);
+    let events = state.tick_with_recipients(&[
+        (key(1), say("hello")),
+        (
+            key(2),
+            Action::Move {
+                location: "Library".into(),
+            },
+        ),
+    ]);
+    assert_eq!(events[0].1, [key(2)], "later leaver missed the say");
+}
+
+#[test]
+fn restored_state_rebuilds_membership_from_legacy_positions() {
+    let input = serde_json::json!({
+        "tick": 4,
+        "locations": ["Plaza", "Workshop"],
+        "positions": { (key(1).0): "Workshop" },
+    });
+    let mut state: RealmState = serde_json::from_value(input.clone()).unwrap();
+    assert_eq!(state.agents_at("Workshop").collect::<Vec<_>>(), [&key(1)]);
+    assert!(state.set_paused(&key(1), true));
+    let serialized = serde_json::to_value(&state).unwrap();
+    let mut expected = input;
+    expected["paused"] = serde_json::json!([key(1)]);
+    assert_eq!(serialized, expected);
+    assert_eq!(
+        serde_json::from_value::<RealmState>(serialized).unwrap(),
+        state
+    );
+}
+
+#[test]
+fn move_reaches_origin_and_destination_members_at_application_time() {
+    let mut state = realm(&[(1, "Plaza"), (2, "Plaza"), (3, "Library"), (4, "Workshop")]);
+    assert!(state.set_paused(&key(3), true));
+    let events = state.tick_with_recipients(&[
+        (
+            key(1),
+            Action::Move {
+                location: "Library".into(),
+            },
+        ),
+        (
+            key(2),
+            Action::Move {
+                location: "Workshop".into(),
+            },
+        ),
+        (
+            key(4),
+            Action::Move {
+                location: "Plaza".into(),
+            },
+        ),
+    ]);
+    assert_eq!(events[0].1, [key(2), key(3)]);
 }

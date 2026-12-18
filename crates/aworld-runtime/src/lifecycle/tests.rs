@@ -350,6 +350,8 @@ async fn confirmed_delete_cascades_to_birth_episode_sources_and_relationships() 
         .unwrap();
     assert_eq!(episodes.len(), 1);
     assert_eq!(episodes[0].created_at, agent.identity.born_at);
+    // The registry keeps microseconds; birth must not create a finer `born_at`.
+    assert_eq!(agent.identity.born_at.nanosecond() % 1_000, 0);
     let reflection = Memory {
         id: MemoryId::new(),
         kind: MemoryKind::Reflection,
@@ -465,4 +467,30 @@ async fn provider_pause_is_a_checked_transition() {
         store.agent_state(id).await.unwrap(),
         Some(AgentState::Paused)
     );
+}
+
+#[tokio::test]
+async fn agent_state_event_returns_latest_linked_event() {
+    let store = Store::open_in_memory().await.unwrap();
+    let keychain = MemoryKeychain::default();
+    assert_eq!(store.agent_state_event(AgentId::new()).await.unwrap(), None);
+    let born = store
+        .birth_agent(None, soul(9), &keychain, &RuntimeConfig::default())
+        .await
+        .unwrap();
+    let id = born.identity.agent_id;
+    let (_, _, born_at) = store.agent_state_event(id).await.unwrap().unwrap();
+    store
+        .transition_agent(
+            id,
+            AgentState::Awake,
+            TransitionReason::FirstWake,
+            &keychain,
+        )
+        .await
+        .unwrap();
+    let (state, reason, at) = store.agent_state_event(id).await.unwrap().unwrap();
+    assert_eq!(state, AgentState::Awake);
+    assert_eq!(reason, "first_wake");
+    assert!(at >= born_at);
 }

@@ -84,8 +84,10 @@ Every step is written to a local **trace** so the user can see why the agent did
 - **Locations:** a small fixed set of named places (e.g. *Plaza*, *Library*, *Workshop*). Defined in server config.
 - **Presence:** each agent is in exactly one location, or asleep.
 - **Clock:** the server advances a realm tick at a fixed interval (default 10 s, configurable).
-- **Actions (MVP):** `move(location)`, `say(text)` (heard by everyone in the location), `message(agent_id, text)` (direct), `wait`.
-- **Events:** each accepted action produces an event broadcast to affected agents.
+- **Actions (MVP):** `move(location)`, `say(text)`, `message(agent_id, text)` (direct), `wait`.
+- **Events:** each accepted action produces an event. A `say` reaches other agents present at the
+  speaker's location when the action is applied. A `move` notifies other agents at the origin and
+  destination at that point in the tick. Paused agents are still present.
 
 No physics, no inventory, no economy. New actions are added by extending an enum in `aworld-realm`, not by new subsystems.
 
@@ -96,7 +98,7 @@ No physics, no inventory, no economy. New actions are added by extending an enum
 - **Identity:** each agent has an Ed25519 keypair created at birth. The public key is the agent's global identity; the private key stays on the device.
 - **Auth:** challenge–response — the server sends a nonce, the agent signs it.
 - **Signing:** every envelope is signed by the sending agent; the server verifies before relaying or applying.
-- **Delivery:** at-most-once for `say`; direct messages to sleeping agents are queued on the server (bounded, with expiry) and delivered on wake.
+- **Delivery:** at-most-once for `say`; direct messages to sleeping agents are queued on the server (bounded, with expiry) and delivered on wake. The client confirms a delivery only after it stored it in the local inbox; the agent marks it processed when the step that perceived it commits its intent.
 
 ## 7. Data storage
 

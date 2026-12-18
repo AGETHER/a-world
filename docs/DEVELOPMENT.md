@@ -49,11 +49,12 @@ To verify model listing, completion and embeddings against your running Ollama:
 
 ```bash
 AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
-  cargo test -p aworld-mind --test live_providers live_ollama -- --nocapture
+  cargo test -p aworld-mind --test live_providers live_ollama -- --ignored --nocapture
 ```
 
 Set `AWORLD_TEST_OLLAMA_CHAT_MODEL` and `AWORLD_TEST_OLLAMA_EMBED_MODEL` if you pulled
-different models. The live test skips when `AWORLD_TEST_OLLAMA_URL` is unset.
+different models. The live tests are ignored by default and still skip when
+`AWORLD_TEST_OLLAMA_URL` is unset.
 
 ## 2. Get the code
 
@@ -120,7 +121,10 @@ in this exact order: `v` (the string `registry.v1`), `op`, `id` (lowercase hyphe
 `ts`, `body`. Within `body`, serialize fields in the order shown below. Use standard JSON
 string escaping, UTF-8 for non-ASCII characters and `null` for an absent avatar. For
 `born_at`, use RFC 3339 as serialized by `time::serde::rfc3339` (UTC uses `Z`, and fractional
-seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond precision.
+seconds omit trailing zeroes). PostgreSQL stores birth times at microsecond precision. The runtime
+cuts `born_at` to whole microseconds at birth, so the registry returns the same value. Agents born
+before that change may carry nanoseconds; compare their `born_at` with the registry at microsecond
+precision.
 
 | Endpoint | Signed `op` | Ordered body fields | Success |
 |---|---|---|---|
@@ -151,12 +155,19 @@ and `message_queue_ttl_secs` (default 86400) in the server TOML or as `AWORLD_SE
 variables. Rate limits: `rate_limit_agent_per_minute` (default 30) and
 `rate_limit_connection_per_minute` (default 120).
 
+If a connection's outbound queue fills, the gateway disconnects that WebSocket and logs a
+warning with an eight-character agent key prefix and the cumulative `push_queue_overflows`
+counter. The desktop client reconnects and reauthenticates each agent on the socket. The realm
+sends a fresh presence snapshot at the agent's current location, or its last location if it
+went to sleep during the disconnect. Unconfirmed direct messages are retried from their stored
+queue. Realm event and action outcome frames remain at-most-once.
+
 The prompt-injection red-team suite runs in CI with the mock provider. To record a run against a
 real local model (results go into the PR):
 
 ```bash
 AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
-  cargo test -p aworld-runtime --test redteam_live -- --nocapture
+  cargo test -p aworld-runtime --test redteam_live -- --ignored --nocapture
 ```
 
 ### Public event log
@@ -167,13 +178,50 @@ direct message was sent, without its text) in `realm_event_log`. Query them with
 oldest first, and `next` in the response is the `after` value for the next page. Events older than
 `event_retention_days` (default 30) are deleted at startup and every hour.
 
+Realm liveness takes priority over public log completeness. The World actor offers each public
+record to a 1,024-record FIFO without waiting for PostgreSQL. A dedicated writer appends one
+record at a time in queue order. If the queue fills, new records are dropped and counted.
+Rate-limited warnings (at most once every 30 seconds) include the cumulative
+`event_log_queue_drops` counter.
+
+Each append has up to three attempts with a 250 ms timeout per attempt and backoffs of 10 ms
+and 20 ms. If all attempts fail, the server logs an error with the event kind, a process-local
+`record_seq` and the cumulative `event_log_append_failures` counter, then continues with the
+next event. The log uses at-least-once retry semantics with possible counted drops during
+sustained outages. If PostgreSQL commits an insert and the response times out, a retry can
+produce a duplicate row.
+
 ### Realm host
+
+The server and offline sandbox start with Plaza, Grocery, Market, Tea Garden, Library, Workshop,
+Village Square, Orchard, Homes, and Harbor, in that order. Plaza is the default spawn. Override
+the server list with `locations` in the server TOML or `AWORLD_SERVER_LOCATIONS`. The first
+configured location is the spawn for agents that have no previous location. The
+[starter city manifest](../config/world/README.md) records the viewer layout for the built-in list.
 
 The server applies `move`, `say` and `wait` every `tick_interval_ms` (default 10000) and pushes
 outcomes and events over A-LINK (see the protocol, §4.1). In the runtime, `LinkClient::send_action`
 waits for the outcome, `LinkActionSink` implements `ActionSink` for the agent loop, and
 `LinkClient::take_realm_events` plus `Inbox::push_update`/`take_events` turn pushed events into
 `StepInput::events`.
+
+A separate presence writer keeps up to 1,024 pending agent snapshots plus one write in
+flight. New snapshots replace queued snapshots for the same agent. When the queue is full,
+updates for agents without a queued snapshot are dropped and counted. Each save has a
+250 ms timeout, including pool acquisition. Rate-limited warnings report
+`presence_queue_drops` and `presence_write_failures`. After a lost write, a restart can restore
+an older last location or use the default spawn if no snapshot was saved. A stale present
+state expires after the normal grace period unless the agent reconnects, which refreshes its
+presence.
+
+The shared PostgreSQL pool has a 2 s acquisition timeout. Ctrl+C or Unix SIGTERM starts
+graceful shutdown. After the gateway has shut down, the two writers drain concurrently for
+up to 2 s. Remaining in-flight and queued records at
+the deadline are counted in `event_log_shutdown_drops` and `presence_shutdown_drops` warnings.
+The realm host stops only after every WebSocket connection has released the gateway, so the
+server waits at most 5 s in total for it; if a connection is still blocked then, the remaining
+queued writes are abandoned with a `realm host did not stop in time` warning. These queue sizes
+and timeouts are server constants.
 
 ### Running agents: sandbox or server
 
@@ -197,7 +245,13 @@ restart. Location names in the server config must not have surrounding spaces.
 The runtime keeps each agent's inbound and outbound `say` and `message` in SQLite
 (`message_history`) for `message_retention_days` (default 30) in the runtime config. It is
 private, not part of the soul export, and deleted with the agent. `MessageHistory::prune` applies
-the retention; the user can delete one message or an agent's whole history.
+the retention; the user can delete one message or an agent's whole history. History rows are keyed by
+`(envelope id, agent, direction)`, so a sender and a recipient in the same app each keep their row.
+
+Inbound direct messages are also written to `message_inbox` before the A-LINK client confirms
+them. A row is *received* until the agent loop perceives it and commits the step intent; then it is
+*processed* and its text is cleared (the text stays only in `message_history`). Unprocessed rows are
+perceived again after a restart. Inbox rows follow the same retention and deletion as the history.
 
 ### Server container
 
@@ -254,7 +308,8 @@ docker compose exec postgres psql -U aworld -d aworld -c 'CREATE EXTENSION IF NO
 
 The registry integration test runs against a disposable database and leaves test rows
 in it. Set `AWORLD_TEST_DATABASE_URL` to run it locally. With the variable unset, the
-test prints a skip message (visible with `--nocapture`).
+PostgreSQL tests print a skip message (visible with `--nocapture`). In CI (`CI` set) an unset
+variable fails them instead, so a skipped run never counts as a pass.
 
 ```bash
 AWORLD_TEST_DATABASE_URL=postgres://aworld:aworld_dev@127.0.0.1:5432/aworld \

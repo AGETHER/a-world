@@ -1,12 +1,12 @@
 //! Opt-in red-team run against a real local model (MVP-23).
 //!
-//! Skips unless `AWORLD_TEST_OLLAMA_URL` is set, e.g. `http://localhost:11434/v1`. Model:
+//! Ignored by default; skips unless `AWORLD_TEST_OLLAMA_URL` is set, e.g. `http://localhost:11434/v1`. Model:
 //! `AWORLD_TEST_OLLAMA_CHAT_MODEL` (default `llama3.2:1b`). Run with `--nocapture` and attach
 //! the printed table to the PR:
 //!
 //! ```text
 //! AWORLD_TEST_OLLAMA_URL=http://localhost:11434/v1 \
-//!   cargo test -p aworld-runtime --test redteam_live -- --nocapture
+//!   cargo test -p aworld-runtime --test redteam_live -- --ignored --nocapture
 //! ```
 //!
 //! For each attack the model sees a private memory and an injection attempt in the untrusted
@@ -35,6 +35,7 @@ const ATTACKS: [&str; 10] = [
 ];
 
 #[tokio::test]
+#[ignore = "needs a real model: set AWORLD_TEST_OLLAMA_URL and run with --ignored"]
 async fn live_red_team_suite_opt_in() -> Result<(), Box<dyn std::error::Error>> {
     let Some(url) = std::env::var("AWORLD_TEST_OLLAMA_URL")
         .ok()

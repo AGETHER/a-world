@@ -355,6 +355,16 @@ impl Store {
         Ok(state)
     }
 
+    /// Returns the latest linked lifecycle state, its reason, and when it occurred.
+    /// Agents without lifecycle events have no snapshot.
+    pub async fn agent_state_event(
+        &self,
+        id: AgentId,
+    ) -> Result<Option<(AgentState, String, OffsetDateTime)>, StoreError> {
+        let mut conn = self.pool.acquire().await?;
+        latest_state_event(&mut conn, id).await
+    }
+
     /// Finishes a registered or in-memory wizard draft. Birth sets the managed identity,
     /// schema, timestamps and version on the returned soul. When `draft` is `None`,
     /// the wizard has kept its draft in memory and birth assigns a new agent ID.
@@ -397,7 +407,7 @@ impl Store {
             });
         }
 
-        let at = OffsetDateTime::now_utc();
+        let at = now_utc_micros();
         soul.identity.public_key = identity::create_identity(keychain, id)?;
         soul.identity.agent_id = id;
         soul.identity.born_at = at;
@@ -486,12 +496,13 @@ impl Store {
             return Ok(to);
         }
 
-        // Trace and message history rows are deleted explicitly here (and also cascade on
+        // Trace, message history and inbox rows are deleted explicitly here (and also cascade on
         // soul delete). Soul deletion cascades to usage, memories, their source index and
         // relationships.
         for query in [
             "DELETE FROM step_traces WHERE agent_id = ?",
             "DELETE FROM message_history WHERE agent_id = ?",
+            "DELETE FROM message_inbox WHERE agent_id = ?",
             "DELETE FROM agent_lifecycle_events WHERE agent_id = ?",
             "DELETE FROM souls WHERE agent_id = ?",
         ] {
@@ -525,6 +536,16 @@ impl Store {
         }
         Ok(to)
     }
+}
+
+/// Current UTC time cut to whole microseconds.
+///
+/// `born_at` is public and the registry stores it in PostgreSQL `timestamptz`, which keeps
+/// microseconds. Cutting it at birth makes the local value equal the value the server returns.
+fn now_utc_micros() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    now.replace_nanosecond(now.nanosecond() / 1_000 * 1_000)
+        .unwrap_or(now)
 }
 
 pub(crate) async fn clear_birth_intent(
