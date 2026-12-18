@@ -300,6 +300,30 @@ async fn soul_export_delete_import_restores_version_goal_and_memory_without_key(
     ));
 }
 
+#[tokio::test]
+async fn retired_soul_is_imported_as_born_and_editable() {
+    let config = RuntimeConfig::default();
+    let keys = MemoryKeychain::default();
+    let store = Store::open_in_memory().await.unwrap();
+    let soul = birth(&store, &keys, &config).await;
+    let id = soul.identity.agent_id;
+    store
+        .transition_agent(id, AgentState::Retired, TransitionReason::UserRetire, &keys)
+        .await
+        .unwrap();
+    let export = store.export_soul(id).await.unwrap();
+    store
+        .transition_agent(id, AgentState::Deleted, TransitionReason::UserDelete, &keys)
+        .await
+        .unwrap();
+
+    // Retirement is local lifecycle state, not part of the soul (A_SOUL_SPEC §4).
+    let mut imported = store.import_soul(&export, &config).await.unwrap();
+    assert_eq!(store.agent_state(id).await.unwrap(), Some(AgentState::Born));
+    imported.identity.bio = "Edited after import".to_owned();
+    store.update_soul(&mut imported).await.unwrap();
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn killed_mid_step_recovers_last_commit() {

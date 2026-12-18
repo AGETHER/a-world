@@ -22,7 +22,7 @@ use crate::provider::{
 use super::{
     ApiKey, ConnectionTestError, ProviderInitError, build_http_client,
     estimate_request_input_tokens, estimate_tokens, local::map_connection_error,
-    map_transport_error, validate_api_key_header,
+    map_transport_error, read_body, validate_api_key_header,
 };
 
 /// HTTP client implementing [`LlmProvider`] against an OpenAI-compatible API.
@@ -132,10 +132,7 @@ impl OpenAiCompatibleProvider {
             .await
             .map_err(|err| map_connection_error(&err))?;
         let status = response.status();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|err| map_transport_error(&err))?;
+        let body = read_body(response).await?;
         if !status.is_success() {
             return Err(match map_http_error(status, &body) {
                 // A missing listing endpoint does not establish that a model is missing.
@@ -232,15 +229,13 @@ impl LlmProvider for OpenAiCompatibleProvider {
             })?;
 
             let status = response.status();
-            let body = response.bytes().await.map_err(|err| {
-                let mapped = map_transport_error(&err);
+            let body = read_body(response).await.inspect_err(|mapped| {
                 warn!(
                     provider = "openai_compatible",
                     operation = "complete",
                     error = %mapped,
                     "failed to read provider response body"
                 );
-                mapped
             })?;
 
             if !status.is_success() {
@@ -316,15 +311,13 @@ impl LlmProvider for OpenAiCompatibleProvider {
             })?;
 
             let status = response.status();
-            let body = response.bytes().await.map_err(|err| {
-                let mapped = map_transport_error(&err);
+            let body = read_body(response).await.inspect_err(|mapped| {
                 warn!(
                     provider = "openai_compatible",
                     operation = "embed",
                     error = %mapped,
                     "failed to read provider response body"
                 );
-                mapped
             })?;
 
             if !status.is_success() {

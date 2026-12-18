@@ -21,7 +21,7 @@ use crate::provider::{
 
 use super::{
     ApiKey, ProviderInitError, build_http_client, estimate_request_input_tokens, estimate_tokens,
-    map_transport_error, validate_api_key_header,
+    map_transport_error, read_body, validate_api_key_header,
 };
 
 /// Default `anthropic-version` header sent to the Messages API.
@@ -208,15 +208,13 @@ impl LlmProvider for AnthropicProvider {
             })?;
 
             let status = response.status();
-            let body = response.bytes().await.map_err(|err| {
-                let mapped = map_transport_error(&err);
+            let body = read_body(response).await.inspect_err(|mapped| {
                 warn!(
                     provider = "anthropic",
                     operation = "complete",
                     error = %mapped,
                     "failed to read provider response body"
                 );
-                mapped
             })?;
 
             if !status.is_success() {
