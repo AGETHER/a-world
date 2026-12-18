@@ -5,8 +5,11 @@
 //! paused by its client, and becomes asleep when it has had no connection for the grace period
 //! (default 60 s). Presence and last locations are persisted so they are correct after a
 //! restart: agents that were present stay present for one grace period after startup and then
-//! sleep unless they reconnect. Persistence uses bounded background writers, so a restart can
-//! restore the last successfully saved snapshot. Arrivals and departures go to the public event log.
+//! sleep unless they reconnect. An agent restored at a location that is no longer configured
+//! is logged as having left it and wakes at the default location on reconnect, so the public
+//! event log still replays to the realm's positions. Arrivals and departures go to the public
+//! event log.
+//! Bounded background writers persist snapshots and events independently.
 
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -229,10 +232,35 @@ pub(crate) async fn start_host<S: PresenceStore + EventLog>(
     let mut last_location = HashMap::new();
     let mut disconnected = HashMap::new();
     let now = Instant::now();
+    let (shutdown, stopped) = watch::channel(());
+    let (mut events, event_task) =
+        events::Writer::spawn(store.clone(), writer_deadline(stopped.clone()));
     match store.load().await {
         Ok(rows) => {
             for row in rows {
+                let removed = row
+                    .location
+                    .as_deref()
+                    .filter(|location| !state.locations().contains(location))
+                    .map(str::to_owned);
                 match row.state {
+                    PresenceState::Awake | PresenceState::Paused if removed.is_some() => {
+                        // Its location was removed from the configuration. Record the
+                        // departure instead of silently relocating the agent.
+                        let event = RealmEvent::Left {
+                            agent: row.agent.clone(),
+                            location: removed.unwrap_or_default(),
+                        };
+                        events.record(&event, OffsetDateTime::now_utc());
+                        let asleep = PresenceRow {
+                            agent: row.agent,
+                            location: None,
+                            state: PresenceState::Asleep,
+                        };
+                        if store.save(&asleep).await.is_err() {
+                            tracing::warn!("cannot persist presence");
+                        }
+                    }
                     PresenceState::Awake | PresenceState::Paused => {
                         // Restore without logging a new arrival; the agent must reconnect
                         // within the grace period to stay present.
@@ -258,9 +286,6 @@ pub(crate) async fn start_host<S: PresenceStore + EventLog>(
         Some(host) => (Some(host.hub), Some(host.tick_interval), Some(host.actions)),
         None => (None, None, None),
     };
-    let (shutdown, stopped) = watch::channel(());
-    let (events, event_task) =
-        events::Writer::spawn(store.clone(), writer_deadline(stopped.clone()));
     let (presence, presence_task) = PresenceWriter::spawn(store, writer_deadline(stopped));
     let world = World {
         state: Arc::clone(&shared),

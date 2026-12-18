@@ -71,7 +71,11 @@ async fn join(addr: SocketAddr, secret: &Arc<AgentSecretKey>, view: &WorldView) 
         outcome_timeout: Duration::from_secs(5),
         ..LinkConfig::default()
     };
-    let (client, _delivered) = LinkClient::start(config, vec![secret.clone()]);
+    let (client, _delivered) = LinkClient::start(
+        config,
+        vec![secret.clone()],
+        std::sync::Arc::new(crate::link::e2e::TestDeliveries::default()),
+    );
     let mut status = client.status();
     tokio::time::timeout(WAIT, status.wait_for(|s| *s == LinkStatus::Connected))
         .await
@@ -421,16 +425,12 @@ mod conversation {
             outcome_timeout: Duration::from_secs(5),
             ..LinkConfig::default()
         };
-        let (client, mut delivered) = LinkClient::start(config, secrets.clone());
+        // Deliveries go to the durable inbox; the runner reads it on every step.
+        let (client, _delivered) =
+            LinkClient::start(config, secrets.clone(), Arc::new(store.message_inbox()));
         let client = Arc::new(client);
         let realm = Arc::new(LinkRealm::default());
         tokio::spawn(LinkRealm::clone(&realm).follow(client.take_realm_events().unwrap()));
-        let inbox_realm = LinkRealm::clone(&realm);
-        tokio::spawn(async move {
-            while let Some(message) = delivered.recv().await {
-                inbox_realm.inbox().push(&message);
-            }
-        });
         tokio::time::timeout(WAIT, async {
             while keys.iter().any(|k| realm.view(k).is_none()) {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -530,5 +530,165 @@ mod conversation {
                         && m.subjects.contains(other))
             );
         }
+    }
+
+    /// Chat provider that never answers, standing in for an app that crashes while thinking.
+    struct Hangs;
+
+    impl LlmProvider for Hangs {
+        fn complete(&self, _: CompletionRequest) -> ProviderFuture<'_, Completion> {
+            Box::pin(std::future::pending())
+        }
+
+        fn embed<'a>(&'a self, texts: &'a [String]) -> ProviderFuture<'a, Vec<Embedding>> {
+            Box::pin(async move { Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect()) })
+        }
+    }
+
+    /// Opens the app: its store, one link client for `secrets`, and a runner over `bob`.
+    async fn open_app(
+        dir: &std::path::Path,
+        addr: SocketAddr,
+        secrets: &[Arc<AgentSecretKey>],
+        bob: (AgentId, PublicKey),
+        chat: Arc<dyn LlmProvider>,
+    ) -> (Store, Arc<LinkClient>, Runner<LinkRealm>) {
+        let store = Store::open(dir).await.unwrap();
+        let config = LinkConfig {
+            url: format!("ws://{addr}/link"),
+            outcome_timeout: Duration::from_secs(5),
+            ..LinkConfig::default()
+        };
+        let (client, _announced) =
+            LinkClient::start(config, secrets.to_vec(), Arc::new(store.message_inbox()));
+        let mut status = client.status();
+        tokio::time::timeout(WAIT, status.wait_for(|s| *s == LinkStatus::Connected))
+            .await
+            .unwrap()
+            .unwrap();
+        let client = Arc::new(client);
+        let realm = Arc::new(LinkRealm::default());
+        tokio::spawn(LinkRealm::clone(&realm).follow(client.take_realm_events().unwrap()));
+        tokio::time::timeout(WAIT, async {
+            while realm.view(&bob.1).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("Bob is present");
+        let sink = Arc::new(LinkActionSink::new(client.clone(), [bob.clone()]));
+        let agent_loop = AgentLoop::new(
+            bob.0,
+            store.clone(),
+            chat,
+            Arc::new(ConstEmbedder),
+            sink,
+            AgentLoopConfig {
+                auto_reflect: false,
+                goal_due_interval_ticks: None,
+                ..AgentLoopConfig::default()
+            },
+        )
+        .unwrap();
+        let runner = Runner::new(
+            realm,
+            store.clone(),
+            vec![RunnerAgent::new(bob.0, bob.1, agent_loop)],
+        );
+        (store, client, runner)
+    }
+
+    #[tokio::test]
+    async fn a_direct_message_is_perceived_once_across_an_app_crash_and_restart() {
+        let dir = std::env::temp_dir().join(format!("aworld-delivery-{}", Uuid::now_v7()));
+        let store = Store::open(&dir).await.unwrap();
+        let keychain = MemoryKeychain::default();
+        let mut agents = Vec::new();
+        for n in 1..=2 {
+            let id = store
+                .birth_agent(None, template(n), &keychain, &RuntimeConfig::default())
+                .await
+                .unwrap()
+                .identity
+                .agent_id;
+            store
+                .transition_agent(
+                    id,
+                    AgentState::Awake,
+                    TransitionReason::FirstWake,
+                    &keychain,
+                )
+                .await
+                .unwrap();
+            let secret = Arc::new(load_secret_key(&keychain, id).unwrap());
+            agents.push((id, secret));
+        }
+        store.close().await;
+        let secrets: Vec<Arc<AgentSecretKey>> = agents.iter().map(|(_, s)| s.clone()).collect();
+        let (ada, bob) = (&agents[0], (agents[1].0, agents[1].1.public_key()));
+        let refs: Vec<&Arc<AgentSecretKey>> = secrets.iter().collect();
+        let (addr, _view) = start_realm(&refs, Duration::from_millis(40)).await;
+
+        // App, first run: Ada messages Bob; the delivery lands in the durable inbox.
+        let (store, client, mut runner) =
+            open_app(&dir, addr, &secrets, bob.clone(), Arc::new(Hangs)).await;
+        let sent = client
+            .send_action(
+                &ada.1.public_key(),
+                &Action::Message {
+                    to: bob.1.clone(),
+                    text: "Bring the star chart tonight.".into(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent, ActionResult::Accepted);
+        let inbox = store.message_inbox();
+        tokio::time::timeout(WAIT, async {
+            while inbox.pending_count(bob.0).await.unwrap() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("delivery persisted");
+        // Bob starts thinking about it and the app crashes mid-step.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), runner.tick(1))
+                .await
+                .is_err()
+        );
+        drop((runner, client));
+        assert_eq!(inbox.pending_count(bob.0).await.unwrap(), 1);
+        store.close().await;
+
+        // App, second run: Bob gets the message once more, acts, and never sees it again.
+        let (store, _client, mut runner) = open_app(
+            &dir,
+            addr,
+            &secrets,
+            bob.clone(),
+            Arc::new(MockProvider::with_completions([say("I will bring it.")])),
+        )
+        .await;
+        let first = runner.tick(2).await.unwrap();
+        assert_eq!(first[0].input.messages.len(), 1);
+        assert_eq!(
+            first[0].input.messages[0].text,
+            "Bring the star chart tonight."
+        );
+        assert_eq!(
+            first[0].outcome.action,
+            Action::Say {
+                text: "I will bring it.".into()
+            }
+        );
+        let second = runner.tick(3).await.unwrap();
+        assert!(second[0].input.messages.is_empty());
+        assert!(second[0].outcome.skipped);
+        assert_eq!(store.message_inbox().pending_count(bob.0).await.unwrap(), 0);
+        let history = store.message_history().list(bob.0, None, 10).await.unwrap();
+        assert_eq!(history.len(), 1, "one inbound row, no duplicate");
+        store.close().await;
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 }

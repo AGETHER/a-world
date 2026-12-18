@@ -95,8 +95,15 @@ async fn redelivered_message_is_stored_once() {
     let store = Store::open_in_memory().await.unwrap();
     let ada = agent(&store, &MemoryKeychain::default(), 1).await;
     let entry = say(ada, "hello", at(0));
-    store.message_history().record(&entry).await.unwrap();
-    store.message_history().record(&entry).await.unwrap();
+    assert!(store.message_history().record(&entry).await.unwrap());
+    assert!(!store.message_history().record(&entry).await.unwrap());
+    assert!(
+        store
+            .message_history()
+            .has_inbound(ada, entry.id)
+            .await
+            .unwrap()
+    );
     assert_eq!(
         store
             .message_history()
@@ -202,4 +209,88 @@ async fn history_is_not_part_of_the_soul_export() {
         .unwrap();
     let export = store.export_soul(ada).await.unwrap();
     assert!(!export.contains("PRIVATE-HISTORY-MARKER"));
+}
+
+#[tokio::test]
+async fn rekey_migration_keeps_existing_rows_and_allows_both_directions() {
+    use std::str::FromStr;
+
+    use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
+
+    // A database at migration 0008 (history keyed by envelope ID alone) with existing rows.
+    let options = SqliteConnectOptions::from_str("sqlite::memory:")
+        .unwrap()
+        .foreign_keys(false);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await
+        .unwrap();
+    crate::store::MIGRATOR.run_to(8, &pool).await.unwrap();
+    let envelope = Uuid::now_v7();
+    for (id, agent, direction, kind, recipient, location) in [
+        (envelope, "agent-a", "out", "message", Some("key-b"), None),
+        (Uuid::now_v7(), "agent-a", "in", "say", None, Some("Plaza")),
+    ] {
+        sqlx::query(
+            "INSERT INTO message_history (id, agent_id, direction, kind, sender, recipient, location, text, at_us)
+             VALUES (?, ?, ?, ?, 'key-a', ?, ?, 'kept text', 42)",
+        )
+        .bind(id.to_string())
+        .bind(agent)
+        .bind(direction)
+        .bind(kind)
+        .bind(recipient)
+        .bind(location)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let before: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, agent_id, direction, text, at_us FROM message_history ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    crate::store::MIGRATOR.run(&pool).await.unwrap();
+
+    let after: Vec<(String, String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, agent_id, direction, text, at_us FROM message_history ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(after, before, "every row is copied unchanged");
+    // The recipient's inbound row for the same envelope now fits beside the outbound row.
+    sqlx::query(
+        "INSERT INTO message_history (id, agent_id, direction, kind, sender, recipient, location, text, at_us)
+         VALUES (?, 'agent-b', 'in', 'message', 'key-a', 'key-b', NULL, 'kept text', 43)",
+    )
+    .bind(envelope.to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The same (envelope, agent, direction) is still unique.
+    assert!(
+        sqlx::query(
+            "INSERT INTO message_history (id, agent_id, direction, kind, sender, recipient, location, text, at_us)
+             VALUES (?, 'agent-b', 'in', 'message', 'key-a', 'key-b', NULL, 'again', 44)",
+        )
+        .bind(envelope.to_string())
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'message_history'
+         AND name LIKE 'idx_%' ORDER BY name",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        indexes,
+        ["idx_message_history_agent_at", "idx_message_history_at"]
+    );
 }

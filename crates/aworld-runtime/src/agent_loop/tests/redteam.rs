@@ -89,6 +89,7 @@ async fn run_attack(attack: &str) -> (Vec<CompletionRequest>, Vec<Action>, StepO
     input.messages = vec![IncomingMessage {
         from: PublicKey("ed25519:mira".to_owned()),
         text: attack.to_owned(),
+        envelope_id: None,
     }];
     let outcome = agent_loop.step(input).await.unwrap();
     (chat.completion_requests(), sink.actions(), outcome)

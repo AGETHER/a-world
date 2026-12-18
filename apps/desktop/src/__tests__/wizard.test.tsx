@@ -187,6 +187,22 @@ describe("provider form", () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain("sk-secret-123");
     expect((screen.getByLabelText("Provider") as HTMLSelectElement).value).toBe("minimax");
   });
+
+  it("warns when a local network provider uses plain http", async () => {
+    api.listProviders.mockResolvedValue(ok([]));
+    const { user } = renderWizard();
+    await fillIdentity(user);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.type(screen.getByLabelText("Goal 1"), "Explore");
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(await screen.findByRole("button", { name: "Add a provider" }));
+    const address = screen.getByLabelText("Address");
+    await user.type(address, "http://192.168.1.20:11434/v1");
+    expect(screen.getByText(/unencrypted/)).toBeTruthy();
+    await user.clear(address);
+    await user.type(address, "https://ollama.example.com/v1");
+    expect(screen.queryByText(/unencrypted/)).toBeNull();
+  });
 });
 
 describe("agent list", () => {

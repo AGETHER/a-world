@@ -629,7 +629,7 @@ Note on order: MVP-29 (Tauri shell) only depends on MVP-03 and may run in parall
 - **Tasks:**
   - [x] Offline sandbox: in-process realm host using `aworld-realm`, implementing the same `ActionSink`
   - [x] Runtime switch between sandbox and server mode (config)
-  - [x] Conversation end detection (no exchange for 3 ticks) triggers relationship update
+  - [x] Conversation end detection (no exchange for 3 ticks) triggers relationship update — template summary; LLM summary and sentiment deferred past the MVP (#28 m2)
   - [x] Scenario: 2 agents in sandbox converse ≥ 5 turns with MockProvider
   - [x] Scenario: 3 agents via server, two converse while the third in another location hears nothing
 - **Acceptance criteria:**

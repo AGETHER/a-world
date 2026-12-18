@@ -87,7 +87,8 @@ Architectural changes follow the ADR [approval process](PROJECT_RULES.md#approva
 ## 5. Tests, verification, docs
 
 - Every behavior change has tests. Tests use the mock LLM provider; never call real LLMs or the network by default.
-- Before reporting done, run and pass:
+- Run a few high-value tests locally: the tests for the changed behavior and its important failure path, plus `cargo fmt --all -- --check` and clippy for the affected crates. Run the whole workspace locally when the change touches shared infrastructure, persistence, protocols or lifecycle. Never add tests only to raise the count, and never weaken or delete a test to make CI pass.
+- CI runs the full set below; it must be green before merge:
   ```bash
   cargo fmt --all -- --check
   cargo clippy --workspace --all-targets -- -D warnings
@@ -118,5 +119,7 @@ Questions / decisions needed: <anything requiring a human>
 
 - Branch: `mvp-XX-short-slug` from `main`. Never push to `main` directly.
 - Conventional Commits with a scope (`feat(runtime): …`).
-- One task per PR. Do not merge your own PR.
+- One task per branch and one small PR per task.
+- Merge only under the [merge policy](PROJECT_RULES.md#merge-policy): a PR of the project owner, when the owner asked you to and every condition holds. Never merge another contributor's PR without an approving review, and never approve a PR yourself.
+- Merge dependent PRs in order: rebase each on the updated `main` and rerun its tests before merging it.
 - Never commit secrets, keys, `.env` files, or local databases.

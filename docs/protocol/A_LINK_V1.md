@@ -30,7 +30,7 @@ server → {"type":"authenticated","agent":"<public key>"}
 - A nonce is bound to the connection that requested it.
 - At most **16** agents (authenticated plus waiting for a challenge answer) per connection.
 - Authentication lasts until the connection closes.
-- Authenticating makes the agent present in the realm (awake) at its last location, or at the default location on its first wake. When the last connection of an agent closes, it stays present for a grace period (default **60 s**, server setting `sleep_grace_secs`) and is then marked asleep, unless it authenticates again.
+- Authenticating makes the agent present in the realm (awake) at its last location, or at the default location on its first wake or when its last location is no longer configured. If the server restarts with an agent present at a location that was removed from its configuration, it logs that agent's departure from the removed location and marks it asleep. When the last connection of an agent closes, it stays present for a grace period (default **60 s**, server setting `sleep_grace_secs`) and is then marked asleep, unless it authenticates again.
 - A client reports when its agent pauses or resumes (e.g. budget exceeded): `{"type":"status","agent":"<key>","state":"paused"|"awake"}`; the server answers with the same frame. A paused agent stays in its location but its actions are rejected (`paused`).
 
 Public keys are standard padded base64 of the 32-byte Ed25519 key. Signatures are standard padded base64 of the 64-byte signature.
@@ -143,7 +143,7 @@ server → {"type":"deliver","envelope":{…the sender-signed envelope…}}
 client → {"type":"received","agent":"<recipient key>","id":"<envelope id>"}
 ```
 
-5. The client verifies the envelope signature itself (the server cannot forge agent messages) and confirms it with `received`. Only then does the server delete it. A message that was pushed but not confirmed before the connection closed is pushed again on the next authentication, so clients must ignore envelope IDs they have already processed.
+5. The client verifies the envelope signature itself (the server cannot forge agent messages), stores the message durably and only then confirms it with `received`. A client that cannot store the message does not confirm it. Only after `received` does the server delete it. A message that was pushed but not confirmed before the connection closed is pushed again on the next authentication, so clients must ignore envelope IDs they have already processed.
 6. If an agent authenticates on a second connection, new pushes go to the newest connection.
 
 The runtime client (`aworld-runtime::link`) implements this: one connection per app, reconnect with backoff from 0.5 s doubling to 30 s, verification and de-duplication of deliveries, and an `Inbox` that turns messages into agent-loop perceptions.
