@@ -278,3 +278,5 @@ async fn two_agents_converse_in_the_sandbox_and_remember_each_other() {
         assert!(record.summary.starts_with("Had a conversation with"));
     }
 }
+
+mod live;

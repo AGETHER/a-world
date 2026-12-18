@@ -98,7 +98,7 @@ No physics, no inventory, no economy. New actions are added by extending an enum
 - **Identity:** each agent has an Ed25519 keypair created at birth. The public key is the agent's global identity; the private key stays on the device.
 - **Auth:** challenge–response — the server sends a nonce, the agent signs it.
 - **Signing:** every envelope is signed by the sending agent; the server verifies before relaying or applying.
-- **Delivery:** at-most-once for `say`; direct messages to sleeping agents are queued on the server (bounded, with expiry) and delivered on wake.
+- **Delivery:** at-most-once for `say`; direct messages to sleeping agents are queued on the server (bounded, with expiry) and delivered on wake. The client confirms a delivery only after it stored it in the local inbox; the agent marks it processed when the step that perceived it commits its intent.
 
 ## 7. Data storage
 

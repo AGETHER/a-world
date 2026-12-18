@@ -24,8 +24,9 @@ use crate::agent_loop::{
     ActionOutcome, AgentLoop, IncomingMessage, LoopError, StepInput, StepOutcome,
 };
 use crate::config::RuntimeConfig;
+use crate::inbox::PENDING_LIMIT;
 use crate::link::{Inbox, RealmUpdate};
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 
 /// Ticks without an exchange after which a conversation counts as ended.
 pub const CONVERSATION_END_TICKS: u64 = 3;
@@ -306,13 +307,20 @@ impl<P: RealmPort> Runner<P> {
     }
 
     /// Steps every present agent once, in order, then stores the conversations that ended.
+    ///
+    /// Direct messages come from the realm port and from the agent's durable inbox
+    /// ([`crate::inbox`]): every received message the agent has not yet processed, oldest
+    /// first, up to [`PENDING_LIMIT`]. A message stays there until a step commits its intent
+    /// with it, so it is given again after a crash, an aborted step or a restart.
     pub async fn tick(&mut self, tick: u64) -> Result<Vec<AgentTick>, RunnerError> {
         let mut report = Vec::new();
+        let inbox = self.store.message_inbox();
         for agent in &mut self.agents {
             let Some(view) = self.port.view(&agent.key) else {
                 continue;
             };
-            let (events, messages) = self.port.take_input(&agent.key);
+            let (events, mut messages) = self.port.take_input(&agent.key);
+            messages.extend(inbox.pending(agent.agent_id, PENDING_LIMIT).await?);
             let input = StepInput {
                 tick,
                 allowed_locations: view
@@ -364,6 +372,9 @@ pub enum RunnerError {
     /// A memory or relationship could not be stored.
     #[error(transparent)]
     Memory(#[from] crate::memory_store::MemoryStoreError),
+    /// The inbox could not be read.
+    #[error(transparent)]
+    Store(#[from] StoreError),
 }
 
 /// Stores a relationship memory and refreshes the relationship record for an ended

@@ -9,6 +9,7 @@ pub mod budget;
 pub mod config;
 pub mod context;
 pub mod identity;
+pub mod inbox;
 pub mod leak;
 pub mod lifecycle;
 pub mod link;
@@ -40,9 +41,10 @@ pub use context::{
     AgentContext, ContextBudget, ContextError, DEFAULT_MAX_CONTEXT_TOKENS, build_context,
     build_context_with_cache, build_context_with_persona, estimate_tokens,
 };
+pub use inbox::{MessageInbox, PENDING_LIMIT, Persisted};
 pub use link::{
-    ActionResult, Delivered, Inbox, LinkActionSink, LinkClient, LinkConfig, LinkError, LinkStatus,
-    RealmUpdate, check_outgoing,
+    ActionResult, Delivered, DeliveryStore, Inbox, LinkActionSink, LinkClient, LinkConfig,
+    LinkError, LinkStatus, RealmUpdate, check_outgoing,
 };
 pub use memory_store::{MemoryStore, MemoryStoreError};
 pub use message_history::{

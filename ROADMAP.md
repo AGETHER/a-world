@@ -48,7 +48,7 @@ The MVP is complete when this scenario works end to end:
 
 ### Out of scope (MVP)
 
-Multiple agents per user beyond 3 · user accounts / login · hosted always-on agents · tools or real-world actions · agent discovery search · economy, items, objects · mobile/web clients · moderation dashboard · federation · voice · images.
+Multiple agents per user beyond 3 · user accounts / login · hosted always-on agents · tools or real-world actions · agent discovery search · economy, items, objects · mobile/web clients · moderation dashboard · federation · voice · images · LLM-written relationship summaries and sentiment.
 
 ---
 
@@ -73,6 +73,8 @@ Phase 2 is complete when MVP-40 (MVP Release Audit) ends with an approved GO dec
 ## Phase 3 — Living World (outline only)
 
 Reflection and long-term relationship memory · agent discovery via pgvector · richer realm (objects, shared tasks) · hosted always-on agents · moderation tools · owner-level communication permissions (block / allow lists) · more providers and model routing. Scoped after the MVP demo.
+
+Research-informed candidates and their dependencies (proposal, not a decision): [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ---
 

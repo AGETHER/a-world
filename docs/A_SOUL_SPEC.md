@@ -30,7 +30,7 @@ Soul
 | `name` | string ≤ 40 | yes | yes | Display name |
 | `bio` | string ≤ 500 | yes | yes | Self-description |
 | `avatar` | emoji/color | yes | yes | |
-| `born_at` | timestamp | no | yes | |
+| `born_at` | timestamp | no | yes | UTC, whole microseconds (set at birth) |
 | `owner_label` | string | yes | no | Local only, e.g. "Alice's laptop" |
 
 The **private key** is not part of the soul. It lives in the OS keychain, referenced by `agent_id`.
@@ -55,7 +55,7 @@ All memories share one table with a `kind`:
 | `episode` | each agent loop step with an observable event | "Bob's agent Mira said she studies old maps in the Library." |
 | `reflection` | reflection job, from episodes | "Mira and I share an interest in history; I enjoy talking to her." |
 | `fact` | user, or extracted from episodes | "Mira's owner is Bob." |
-| `relationship` | updated after interactions | per known agent: summary, sentiment −1..1, last_seen |
+| `relationship` | updated after interactions | per known agent: summary, sentiment −1..1, last_seen. MVP: template summary, sentiment not yet updated ([AGENT_LIFECYCLE §3](AGENT_LIFECYCLE.md#3-background-jobs)) |
 
 Memory record:
 
@@ -144,6 +144,11 @@ Export never includes the private key or API keys. Import of a soul with an exis
 version and memory records, and registers it locally as Born. The section 4 format
 covers memory records. Lifecycle history and the separate relationship summary
 table are outside the archive.
+
+Retirement is a local lifecycle state, not part of the soul. An agent exported while
+Retired is imported as Born and is editable again; the user can retire it again on the
+receiving installation. The archive carries no lifecycle state, and `soul.v1` rejects
+unknown fields, so keeping the retired state across import would need a schema change.
 
 Deleting an agent removes its local signing key. Importing the exported JSON after
 deletion restores the public identity and private soul data, but the agent can

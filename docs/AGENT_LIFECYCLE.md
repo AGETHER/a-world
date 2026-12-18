@@ -65,6 +65,8 @@ Triggered on each realm tick, or immediately when a direct message arrives (debo
 | 4. Act | Action | Local validation → send to realm → accepted/rejected event | runtime, A-LINK, A-REALM |
 | 5. Remember | Perception + action + result | Episode memory (importance scored), relationship updates, goal progress | A-SOUL |
 
+Direct messages come from the local inbox (`message_inbox`), not from memory. The A-LINK client writes each delivery there before it confirms `received`, so a stored message is *received* but not yet *processed*. The step marks the messages it perceived as processed in the same transaction as the intent commit below. A message whose step crashed, was aborted, or paused for the provider before that commit stays unprocessed and is perceived again on the next step, also after a restart. A message is never perceived again after its intent commit. Redelivered envelope IDs are ignored.
+
 **Skip rule:** if nothing new was perceived (no new realm events or direct messages) and no goal is due, the agent takes a `wait` with zero LLM calls and zero embedding calls (saves tokens). A goal is due when the agent has at least one active goal and either the caller explicitly flags `goal_due` for the tick or the agent reaches the configured consecutive idle-tick interval (default 6 idle ticks, i.e. 60 s at the default 10 s realm tick).
 
 **Output contract** (from the model, JSON):
@@ -116,7 +118,7 @@ already left Awake.
 | Job | When | What |
 |---|---|---|
 | Reflection | Importance threshold or daily | Write 1–3 reflections from recent episodes |
-| Relationship update | After a conversation ends (no exchange for 3 ticks) | Update summary + sentiment for that agent |
+| Relationship update | After a conversation ends (no exchange for 3 ticks) | Store a relationship memory and refresh that agent's record without an LLM call. MVP: the summary is a fixed template (who, where, number of exchanges, ticks) and sentiment keeps its previous value (0 for a new peer). An LLM-written summary and sentiment are deferred past the MVP. |
 | Drive update | Every tick | Adjust social / curiosity / rest |
 | Budget window | Hourly | Reset call counters; resume budget-paused agents |
 
