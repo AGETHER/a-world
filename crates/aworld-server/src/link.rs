@@ -836,6 +836,6 @@ pub(crate) fn to_action(envelope: &Envelope) -> Option<Action> {
 mod rate;
 
 #[cfg(test)]
-mod e2e;
+pub(crate) mod e2e;
 #[cfg(test)]
 pub(crate) mod tests;

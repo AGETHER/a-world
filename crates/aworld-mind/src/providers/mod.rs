@@ -164,6 +164,35 @@ pub(crate) fn estimate_request_input_tokens(messages: &[Message]) -> u32 {
     u32::try_from(total_chars.div_ceil(4)).unwrap_or(u32::MAX)
 }
 
+/// Largest provider response body read into memory (16 MiB). A batch of large embeddings stays
+/// far below it; a larger body is refused instead of being buffered.
+pub(crate) const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reads a response body of at most [`MAX_RESPONSE_BYTES`]. A larger body, announced by
+/// `Content-Length` or found while streaming, is refused as [`ProviderError::InvalidResponse`]
+/// without reading the rest.
+pub(crate) async fn read_body(mut response: reqwest::Response) -> Result<Vec<u8>, ProviderError> {
+    let limit = MAX_RESPONSE_BYTES;
+    if response
+        .content_length()
+        .is_some_and(|len| len > limit as u64)
+    {
+        return Err(ProviderError::InvalidResponse);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| map_transport_error(&err))?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(ProviderError::InvalidResponse);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 pub(crate) fn map_transport_error(err: &reqwest::Error) -> ProviderError {
     if err.is_timeout() {
         ProviderError::Timeout

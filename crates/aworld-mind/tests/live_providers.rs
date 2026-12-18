@@ -1,7 +1,8 @@
 //! Opt-in live API integration tests for OpenAI-compatible, Anthropic, and Ollama endpoints.
 //!
-//! These tests skip immediately without making any network calls unless the corresponding
-//! variable is set: `AWORLD_TEST_OPENAI_KEY`, `AWORLD_TEST_ANTHROPIC_KEY`, or `AWORLD_TEST_OLLAMA_URL`.
+//! These tests are `#[ignore]`d, so a normal `cargo test` never reports them as passed. Run them
+//! with `-- --ignored`; each still skips without network calls unless its variable is set:
+//! `AWORLD_TEST_OPENAI_KEY`, `AWORLD_TEST_ANTHROPIC_KEY`, or `AWORLD_TEST_OLLAMA_URL`.
 
 use std::env;
 
@@ -20,6 +21,7 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 #[tokio::test]
+#[ignore = "calls a live provider: set its AWORLD_TEST_* variables and run with --ignored"]
 async fn live_openai_compatible_complete_and_embed_opt_in() -> TestResult {
     let Some(api_key) = non_empty_env("AWORLD_TEST_OPENAI_KEY") else {
         return Ok(());
@@ -63,6 +65,7 @@ async fn live_openai_compatible_complete_and_embed_opt_in() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "calls a live provider: set its AWORLD_TEST_* variables and run with --ignored"]
 async fn live_anthropic_complete_opt_in() -> TestResult {
     let Some(api_key) = non_empty_env("AWORLD_TEST_ANTHROPIC_KEY") else {
         return Ok(());
@@ -92,6 +95,7 @@ async fn live_anthropic_complete_opt_in() -> TestResult {
 }
 
 #[tokio::test]
+#[ignore = "calls a live provider: set its AWORLD_TEST_* variables and run with --ignored"]
 async fn live_ollama_lists_models_and_runs_chat_and_embeddings_opt_in() -> TestResult {
     let Some(base_url) = non_empty_env("AWORLD_TEST_OLLAMA_URL") else {
         return Ok(());

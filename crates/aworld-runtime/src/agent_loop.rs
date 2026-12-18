@@ -74,6 +74,7 @@ use crate::config::Budgets;
 use crate::context::{
     AgentContext, ContextBudget, ContextError, build_context_with_persona, estimate_tokens,
 };
+use crate::inbox::MessageInbox;
 use crate::lifecycle::{
     AgentState, LifecycleError, current_state, record_budget_pause_on, record_provider_pause_on,
 };
@@ -121,6 +122,10 @@ pub struct IncomingMessage {
     pub from: PublicKey,
     /// Message text (always placed inside the `<UNTRUSTED>` prompt block).
     pub text: String,
+    /// Envelope ID for messages from the durable inbox ([`crate::inbox`]). The step that
+    /// perceives the message marks it processed with its intent commit. Not shown to the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub envelope_id: Option<Uuid>,
 }
 
 /// Inputs supplied by the scheduler/realm for one call to [`AgentLoop::step`].
@@ -926,6 +931,8 @@ impl<C: Clock + Clone> AgentLoop<C> {
             let now = self.clock.now();
 
             // 1. PERCEIVE
+            let inbox_ids: Vec<Uuid> =
+                input.messages.iter().filter_map(|m| m.envelope_id).collect();
             let other_present: Vec<PublicKey> = input
                 .present_agents
                 .iter()
@@ -971,7 +978,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                     created_at: now,
                 };
 
-                if !self.commit_dispatch_intent(&mut trace, 0).await? {
+                if !self.commit_dispatch_intent(&mut trace, 0, &[]).await? {
                     return Ok(StepOutcome {
                         skipped: true,
                         ..aborted_outcome(trace, 0, 0)
@@ -1233,7 +1240,7 @@ impl<C: Clock + Clone> AgentLoop<C> {
                 }
             };
             trace.action = chosen_action.clone();
-            if !self.commit_dispatch_intent(&mut trace, chat.calls).await? {
+            if !self.commit_dispatch_intent(&mut trace, chat.calls, &inbox_ids).await? {
                 self.fallback_session = chat.session;
                 return Ok(StepOutcome {
                     thought,
@@ -1673,10 +1680,13 @@ impl<C: Clock + Clone> AgentLoop<C> {
 
     /// Re-reads the lifecycle state and commits the trace before anything reaches the sink.
     /// Returns `false`, after recording [`StepResult::Aborted`], if dispatch is not allowed.
+    /// When dispatch is allowed, the inbox messages `processed` are marked processed in the
+    /// same transaction; otherwise they stay unprocessed and are perceived again later.
     async fn commit_dispatch_intent(
         &self,
         trace: &mut StepTrace,
         llm_calls: u32,
+        processed: &[Uuid],
     ) -> Result<bool, LoopError> {
         let mut tx = self.begin_write().await?;
         let state = self.state_on(&mut tx).await?;
@@ -1687,6 +1697,10 @@ impl<C: Clock + Clone> AgentLoop<C> {
             aborted_result(state)
         };
         self.persist_step_trace(&mut tx, trace, llm_calls).await?;
+        if allowed {
+            MessageInbox::mark_processed_on(&mut tx, self.agent_id, processed, trace.created_at)
+                .await?;
+        }
         tx.commit().await.map_err(StoreError::from)?;
         Ok(allowed)
     }
@@ -1698,7 +1712,11 @@ impl<C: Clock + Clone> AgentLoop<C> {
         embed_calls: u32,
         failure: ProviderFailure,
     ) -> Result<StepOutcome, LoopError> {
-        if !self.commit_dispatch_intent(&mut trace, llm_calls).await? {
+        // The agent could not think about its messages; they stay unprocessed for its next step.
+        if !self
+            .commit_dispatch_intent(&mut trace, llm_calls, &[])
+            .await?
+        {
             return Ok(StepOutcome {
                 provider_error: Some(failure.error),
                 ..aborted_outcome(trace, llm_calls, embed_calls)

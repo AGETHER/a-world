@@ -1183,3 +1183,147 @@ fn listing_provider_still_validates_the_url() {
         OpenAiCompatibleProvider::for_listing("ftp://nope", None, Duration::from_secs(1)).is_err()
     );
 }
+
+// --- Response size limit ---
+
+/// Provider response bodies larger than this are refused (`providers::MAX_RESPONSE_BYTES`).
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// `json` padded with trailing spaces (still valid JSON) to exactly `len` bytes.
+fn padded_json(json: &serde_json::Value, len: usize) -> Vec<u8> {
+    let mut body = json.to_string().into_bytes();
+    assert!(body.len() <= len);
+    body.resize(len, b' ');
+    body
+}
+
+#[tokio::test]
+async fn oversized_response_bodies_are_refused_at_the_limit() -> TestResult {
+    let chat = json!({"choices": [{"message": {"content": "Hello"}}]});
+    let embed = json!({"data": [{"index": 0, "embedding": [0.1, 0.2]}]});
+    let models = json!({"data": [{"id": "chat:test"}, {"id": "embed:test"}]});
+
+    // Exactly at the limit still works.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(padded_json(&chat, MAX_RESPONSE_BYTES), "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let provider = local_provider(format!("{}/v1/", server.uri()))?;
+    assert_eq!(
+        provider.complete(sample_chat_request(false)).await?.text,
+        "Hello"
+    );
+
+    // One byte over the limit is refused on every OpenAI-compatible endpoint.
+    let over = MAX_RESPONSE_BYTES + 1;
+    let server = MockServer::start().await;
+    for (verb, endpoint, response) in [
+        ("POST", "/v1/chat/completions", &chat),
+        ("POST", "/v1/embeddings", &embed),
+        ("GET", "/v1/models", &models),
+    ] {
+        Mock::given(method(verb))
+            .and(path(endpoint))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(padded_json(response, over), "application/json"),
+            )
+            .mount(&server)
+            .await;
+    }
+    let provider = local_provider(format!("{}/v1/", server.uri()))?;
+    assert_eq!(
+        provider.complete(sample_chat_request(false)).await,
+        Err(ProviderError::InvalidResponse)
+    );
+    assert_eq!(
+        provider.embed(&["hello".to_owned()]).await,
+        Err(ProviderError::InvalidResponse)
+    );
+    assert!(matches!(
+        provider.test_connection().await,
+        Err(ConnectionTestError::Provider(
+            ProviderError::InvalidResponse
+        ))
+    ));
+
+    // The same limit applies to Anthropic.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            padded_json(
+                &json!({"content": [{"type": "text", "text": "Hello"}]}),
+                over,
+            ),
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    let provider = AnthropicProvider::new(
+        server.uri(),
+        "claude-sonnet-4-5",
+        ApiKey::new("test-anthropic-key".to_owned()),
+        Duration::from_secs(5),
+    )?;
+    assert_eq!(
+        provider.complete(sample_chat_request(false)).await,
+        Err(ProviderError::InvalidResponse)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_unbounded_chunked_response_is_refused_without_reading_it_all() -> TestResult {
+    use std::io::{Read, Write};
+
+    // A server that sends no Content-Length and streams far more than the limit.
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let base_url = format!("http://{}/v1/", listener.local_addr()?);
+    let server = std::thread::spawn(move || -> std::io::Result<usize> {
+        let (mut stream, _) = listener.accept()?;
+        // Never block the test forever if the client stops reading without closing.
+        stream.set_write_timeout(Some(Duration::from_secs(10)))?;
+        let mut request = [0_u8; 8192];
+        let _ = stream.read(&mut request)?;
+        stream.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n",
+        )?;
+        let chunk = vec![b' '; 1024 * 1024];
+        let mut sent = 0;
+        for _ in 0..64 {
+            if stream
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .and_then(|()| stream.write_all(&chunk))
+                .and_then(|()| stream.write_all(b"\r\n"))
+                .is_err()
+            {
+                break;
+            }
+            sent += chunk.len();
+        }
+        let _ = stream.write_all(b"0\r\n\r\n");
+        Ok(sent)
+    });
+
+    let provider = local_provider(base_url)?;
+    assert_eq!(
+        provider.complete(sample_chat_request(false)).await,
+        Err(ProviderError::InvalidResponse)
+    );
+    drop(provider);
+    // Join off the runtime thread so the client can close its side of the connection.
+    let sent = tokio::task::spawn_blocking(move || server.join())
+        .await?
+        .map_err(|_| "server thread panicked")??;
+    assert!(
+        sent < 64 * 1024 * 1024,
+        "the client kept reading after the limit ({sent} bytes sent)"
+    );
+    Ok(())
+}
