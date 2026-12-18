@@ -1,0 +1,93 @@
+import { useState, type Dispatch } from "react";
+
+import { CharacterStage } from "../components/CharacterStage";
+import { CustomizePanel } from "../components/CustomizePanel";
+import {
+  CATEGORIES,
+  DEFAULT_LOOK,
+  optionFor,
+  type CategoryId,
+  type WorkshopAction,
+  type WorkshopState,
+} from "../lib/workshop";
+
+interface WorkshopProps {
+  state: WorkshopState;
+  dispatch: Dispatch<WorkshopAction>;
+}
+
+/**
+ * Character Workshop (CHW-1): design the character's look locally. No API, no provider and
+ * no persistence yet; the look lives in app state for this session only.
+ */
+export function Workshop({ state, dispatch }: WorkshopProps) {
+  const [category, setCategory] = useState<CategoryId>("hair");
+  const [kept, setKept] = useState(false);
+  const atDefault = CATEGORIES.every(({ id }) => state.look[id] === DEFAULT_LOOK[id]);
+
+  const control =
+    "inline-flex items-center gap-2 rounded-full px-5 py-2.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-45";
+
+  return (
+    <article className="mx-auto flex max-w-[80rem] flex-col gap-5 px-6 py-6 lg:h-[calc(100vh-4.5rem)]">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h1 className="text-3xl">Character Workshop</h1>
+        <p className="text-muted">Pick a look, then drag the character to see every side.</p>
+      </div>
+
+      <div className="grid min-h-0 flex-1 gap-5 lg:grid-cols-[minmax(0,1fr)_22rem]">
+        <CharacterStage look={state.look} />
+        <aside className="min-h-0 overflow-y-auto rounded-[2rem] bg-white p-4 shadow-sm ring-1 ring-black/5">
+          <CustomizePanel
+            look={state.look}
+            category={category}
+            onCategory={setCategory}
+            onSelect={(c, id) => {
+              setKept(false);
+              dispatch({ type: "select", category: c, id });
+            }}
+          />
+        </aside>
+      </div>
+
+      <footer className="flex flex-wrap items-center justify-between gap-3 rounded-[2rem] bg-[#fdf4e3] px-5 py-3">
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className={`${control} bg-white text-ink ring-1 ring-black/10 hover:bg-[#fffaf0]`}
+            disabled={state.past.length === 0}
+            onClick={() => {
+              setKept(false);
+              dispatch({ type: "undo" });
+            }}
+          >
+            <span aria-hidden="true">↶</span> Undo
+          </button>
+          <button
+            type="button"
+            className={`${control} bg-white text-ink ring-1 ring-black/10 hover:bg-[#fffaf0]`}
+            disabled={atDefault}
+            onClick={() => {
+              setKept(false);
+              dispatch({ type: "reset" });
+            }}
+          >
+            <span aria-hidden="true">⟲</span> Reset
+          </button>
+        </div>
+        <p className="text-sm text-muted" aria-live="polite">
+          {kept
+            ? `Look kept for this session: ${CATEGORIES.map(({ id }) => optionFor(id, state.look[id]).label).join(", ")}.`
+            : "Changes stay on this device and are not saved yet."}
+        </p>
+        <button
+          type="button"
+          className={`${control} bg-[#2f7d47] text-white shadow-sm hover:bg-[#276b3c]`}
+          onClick={() => setKept(true)}
+        >
+          Continue <span aria-hidden="true">→</span>
+        </button>
+      </footer>
+    </article>
+  );
+}

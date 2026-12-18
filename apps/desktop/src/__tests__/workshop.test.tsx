@@ -1,0 +1,281 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import * as THREE from "three";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { App } from "../App";
+import { PART_NAME, buildCharacter, disposeCharacter } from "../lib/characterModel";
+import {
+  CATEGORIES,
+  DEFAULT_LOOK,
+  HISTORY_LIMIT,
+  NONE,
+  OPTIONS,
+  initialWorkshop,
+  optionFor,
+  workshopReducer,
+  type Look,
+} from "../lib/workshop";
+import { resetApi } from "./mockApi";
+
+vi.mock("../api", async () => ({ commands: (await import("./mockApi")).api }));
+
+beforeEach(() => {
+  localStorage.clear();
+  resetApi();
+  // jsdom has no WebGL: pin the answer so the fallback path is deterministic and quiet.
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function lookWith(patch: Partial<Look>): Look {
+  return { ...DEFAULT_LOOK, ...patch };
+}
+
+function isDisabled(element: HTMLElement): boolean {
+  return element.getAttribute("disabled") !== null;
+}
+
+describe("workshop reducer", () => {
+  it("applies the option and keeps the previous look in the history", () => {
+    const next = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: "puff-coral",
+    });
+    expect(next.look.hair).toBe("puff-coral");
+    expect(next.past).toEqual([DEFAULT_LOOK]);
+    // The previous state is never mutated in place.
+    expect(initialWorkshop.look.hair).toBe(DEFAULT_LOOK.hair);
+    expect(initialWorkshop.past).toHaveLength(0);
+  });
+
+  it("ignores selecting the option that is already active", () => {
+    const same = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: DEFAULT_LOOK.hair,
+    });
+    expect(same).toBe(initialWorkshop);
+  });
+
+  it("ignores an unknown option id", () => {
+    const same = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: "not-an-option",
+    });
+    expect(same).toBe(initialWorkshop);
+  });
+
+  it("takes a dress off when clothing is picked, and keeps the clothing under a dress", () => {
+    const dressed = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "dresses",
+      id: "sun-dress",
+    });
+    expect(dressed.look.dresses).toBe("sun-dress");
+    expect(dressed.look.clothing).toBe(DEFAULT_LOOK.clothing);
+
+    const reclothed = workshopReducer(dressed, {
+      type: "select",
+      category: "clothing",
+      id: "hoodie-sky",
+    });
+    expect(reclothed.look.clothing).toBe("hoodie-sky");
+    expect(reclothed.look.dresses).toBe(NONE);
+  });
+
+  it("undoes to the previous look and does nothing when the history is empty", () => {
+    const changed = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: "puff-coral",
+    });
+    const undone = workshopReducer(changed, { type: "undo" });
+    expect(undone.look).toEqual(DEFAULT_LOOK);
+    expect(undone.past).toHaveLength(0);
+    expect(workshopReducer(initialWorkshop, { type: "undo" })).toBe(initialWorkshop);
+  });
+
+  it("resets to the default look and the reset itself can be undone", () => {
+    const changed = workshopReducer(initialWorkshop, {
+      type: "select",
+      category: "hair",
+      id: "puff-coral",
+    });
+    const reset = workshopReducer(changed, { type: "reset" });
+    expect(reset.look).toEqual(DEFAULT_LOOK);
+    expect(workshopReducer(reset, { type: "undo" }).look.hair).toBe("puff-coral");
+  });
+
+  it("caps the history", () => {
+    let state = initialWorkshop;
+    for (let i = 0; i < HISTORY_LIMIT + 10; i++) {
+      state = workshopReducer(state, {
+        type: "select",
+        category: "hair",
+        id: i % 2 === 0 ? "puff-coral" : "bob-mint",
+      });
+    }
+    expect(state.past).toHaveLength(HISTORY_LIMIT);
+  });
+
+  it("offers options for every category, with unique ids and a valid default", () => {
+    for (const { id } of CATEGORIES) {
+      const list = OPTIONS[id];
+      expect(list.length).toBeGreaterThan(0);
+      expect(new Set(list.map((option) => option.id)).size).toBe(list.length);
+      expect(list.some((option) => option.id === DEFAULT_LOOK[id])).toBe(true);
+    }
+    expect(CATEGORIES).toHaveLength(6);
+  });
+
+  it("falls back to the first option of the category for an unknown id", () => {
+    expect(optionFor("hair", "not-an-option").id).toBe("crop-cocoa");
+  });
+});
+
+describe("character model", () => {
+  it("builds one part per category and records the chosen option on it", () => {
+    const model = buildCharacter(DEFAULT_LOOK);
+    expect(model.name).toBe("character");
+    for (const { id } of CATEGORIES) {
+      const part = model.getObjectByName(PART_NAME[id]);
+      expect(part).toBeTruthy();
+      expect(part?.userData.option).toBe(DEFAULT_LOOK[id]);
+    }
+  });
+
+  it("hides the clothing under a dress", () => {
+    const model = buildCharacter(lookWith({ dresses: "sun-dress" }));
+    expect(model.getObjectByName(PART_NAME.clothing)?.children).toHaveLength(0);
+    expect(model.getObjectByName(PART_NAME.dresses)?.children.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("leaves the beard empty when clean shaven", () => {
+    const clean = buildCharacter(lookWith({ beard: NONE }));
+    expect(clean.getObjectByName(PART_NAME.beard)?.children).toHaveLength(0);
+    const bearded = buildCharacter(lookWith({ beard: "full-ginger" }));
+    expect(bearded.getObjectByName(PART_NAME.beard)?.children.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("releases the GPU resources of the model", () => {
+    const geometry = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
+    const material = vi.spyOn(THREE.Material.prototype, "dispose");
+    disposeCharacter(buildCharacter(DEFAULT_LOOK));
+    expect(geometry).toHaveBeenCalled();
+    expect(material).toHaveBeenCalled();
+  });
+});
+
+describe("workshop screen", () => {
+  async function openWorkshop(user: ReturnType<typeof userEvent.setup>) {
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "Workshop" }));
+    await screen.findByRole("heading", { level: 1, name: "Character Workshop" });
+  }
+
+  it("shows the six categories and starts on hair", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "Hair",
+      "Beard",
+      "Clothing",
+      "Dresses",
+      "Shoes",
+      "Accessories",
+    ]);
+    expect(screen.getByRole("tab", { name: "Hair" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("falls back to a message when the device has no WebGL", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+    expect(screen.getByRole("alert").textContent).toContain("3D preview needs WebGL");
+  });
+
+  it("switches category and applies the picked option", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("tab", { name: "Beard" }));
+    expect(screen.getByRole("radiogroup", { name: "Beard options" })).toBeTruthy();
+
+    const ginger = screen.getByRole("radio", { name: "Ginger beard" });
+    expect(ginger.getAttribute("aria-checked")).toBe("false");
+    await user.click(ginger);
+    expect(ginger.getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("moves to the next category with the arrow keys", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    screen.getByRole("tab", { name: "Hair" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Beard" }).getAttribute("aria-selected")).toBe("true");
+    await user.keyboard("{ArrowLeft}");
+    expect(screen.getByRole("tab", { name: "Hair" }).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("undoes a change back to the previous option", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const undo = screen.getByRole("button", { name: /undo/i });
+    expect(isDisabled(undo)).toBe(true);
+
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(isDisabled(undo)).toBe(false);
+
+    await user.click(undo);
+    expect(screen.getByRole("radio", { name: "Cocoa crop" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
+  it("resets back to the default look", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    const reset = screen.getByRole("button", { name: /reset/i });
+    expect(isDisabled(reset)).toBe(true);
+
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    expect(isDisabled(reset)).toBe(false);
+
+    await user.click(reset);
+    expect(screen.getByRole("radio", { name: "Cocoa crop" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+
+  it("keeps the look for the session when the user continues", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("button", { name: /continue/i }));
+    const kept = screen.getByText(/Look kept for this session/);
+    expect(kept.textContent).toContain("Cocoa crop");
+  });
+
+  it("keeps the look when the user leaves the workshop and comes back", async () => {
+    const user = userEvent.setup();
+    await openWorkshop(user);
+
+    await user.click(screen.getByRole("radio", { name: "Coral puff" }));
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    await user.click(screen.getByRole("button", { name: "Workshop" }));
+
+    expect(screen.getByRole("radio", { name: "Coral puff" }).getAttribute("aria-checked")).toBe(
+      "true",
+    );
+  });
+});
