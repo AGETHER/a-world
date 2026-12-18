@@ -327,3 +327,7 @@ Stop with `docker compose down`. Add `-v` to also delete the data volume.
 ## 7. Next steps
 
 Pick a task from [docs/MVP_TASKS.md](MVP_TASKS.md) whose dependencies are `DONE`, open or claim its issue, and branch as `mvp-XX-short-slug`.
+
+## Browser entry point
+
+See [the browser quickstart](WEB_QUICKSTART.md) for the web development, smoke-test and deployment commands.
