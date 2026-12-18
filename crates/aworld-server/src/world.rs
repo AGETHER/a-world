@@ -9,8 +9,9 @@
 //! is logged as having left it and wakes at the default location on reconnect, so the public
 //! event log still replays to the realm's positions. Arrivals and departures go to the public
 //! event log.
+//! Bounded background writers persist snapshots and events independently.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -24,9 +25,11 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::config::{PRESENCE_WRITE_CAPACITY, PRESENCE_WRITE_TIMEOUT, WRITER_DRAIN_TIMEOUT};
 use crate::events::{self, EventLog};
 use crate::link::{Accepted, Hub, ServerFrame};
 use aworld_realm::Action;
@@ -53,6 +56,109 @@ pub(crate) trait PresenceStore: Clone + Send + Sync + 'static {
     fn load(&self) -> impl Future<Output = Result<Vec<PresenceRow>, ()>> + Send;
     /// Inserts or replaces `row`.
     fn save(&self, row: &PresenceRow) -> impl Future<Output = Result<(), ()>> + Send;
+}
+
+/// One queued snapshot per agent, with the oldest pending agent serviced first.
+#[derive(Default)]
+struct PendingPresence {
+    rows: HashMap<PublicKey, PresenceRow>,
+    order: VecDeque<PublicKey>,
+}
+
+impl PendingPresence {
+    fn insert(&mut self, row: PresenceRow) -> bool {
+        if self.rows.len() == PRESENCE_WRITE_CAPACITY && !self.rows.contains_key(&row.agent) {
+            return false;
+        }
+        let agent = row.agent.clone();
+        if self.rows.insert(agent.clone(), row).is_none() {
+            self.order.push_back(agent);
+        }
+        true
+    }
+
+    fn pop(&mut self) -> Option<PresenceRow> {
+        self.order
+            .pop_front()
+            .and_then(|agent| self.rows.remove(&agent))
+    }
+}
+
+struct PresenceWriter {
+    pending: Arc<Mutex<PendingPresence>>,
+    wake: mpsc::Sender<()>,
+    drops: events::WriteDrops,
+}
+
+impl PresenceWriter {
+    fn spawn<S: PresenceStore>(
+        store: S,
+        deadline: impl Future<Output = ()> + Send + 'static,
+    ) -> (Self, JoinHandle<()>) {
+        let pending = Arc::new(Mutex::new(PendingPresence::default()));
+        let rows = Arc::clone(&pending);
+        let (wake, mut ready) = mpsc::channel(1);
+        let task = tokio::spawn(async move {
+            let mut failures = events::WriteDrops::default();
+            let mut in_flight = false;
+            tokio::select! {
+                biased;
+                () = deadline => {
+                    let queued = rows.lock().map_or(0, |pending| pending.rows.len());
+                    let presence_shutdown_drops = queued + usize::from(in_flight);
+                    tracing::warn!(presence_shutdown_drops, "presence writer drain timed out");
+                }
+                () = async {
+                    while ready.recv().await.is_some() {
+                        loop {
+                            let row = rows.lock().ok().and_then(|mut pending| pending.pop());
+                            let Some(row) = row else { break };
+                            in_flight = true;
+                            let saved = tokio::time::timeout(PRESENCE_WRITE_TIMEOUT, store.save(&row)).await;
+                            in_flight = false;
+                            if !matches!(saved, Ok(Ok(()))) && failures.increment() {
+                                tracing::warn!(
+                                    presence_write_failures = failures.total,
+                                    "cannot persist presence"
+                                );
+                            }
+                        }
+                    }
+                } => {}
+            }
+        });
+        (
+            Self {
+                pending,
+                wake,
+                drops: events::WriteDrops::default(),
+            },
+            task,
+        )
+    }
+
+    fn save(&mut self, row: PresenceRow) {
+        let queued = !self.wake.is_closed()
+            && self
+                .pending
+                .lock()
+                .is_ok_and(|mut pending| pending.insert(row));
+        if queued {
+            // A full wake channel already has a notification for the pending map.
+            let _ = self.wake.try_send(());
+        } else if self.drops.increment() {
+            tracing::warn!(
+                presence_queue_drops = self.drops.total,
+                "presence writer queue unavailable; dropping snapshot"
+            );
+        }
+    }
+}
+
+async fn writer_deadline(mut shutdown: watch::Receiver<()>) {
+    // The actor drops the sender after it has stopped producing writes.
+    let _ = shutdown.changed().await;
+    tokio::time::sleep(WRITER_DRAIN_TIMEOUT).await;
 }
 
 /// Changes reported by the A-LINK gateway.
@@ -88,7 +194,7 @@ pub(crate) struct Host {
     pub actions: mpsc::Receiver<Accepted>,
 }
 
-struct World<S> {
+struct World {
     state: Arc<Mutex<RealmState>>,
     hub: Option<Hub>,
     /// `move`, `say` and `wait` actions waiting for the next tick, in arrival order.
@@ -97,7 +203,8 @@ struct World<S> {
     last_location: HashMap<PublicKey, String>,
     /// Present agents without a connection, and since when.
     disconnected: HashMap<PublicKey, Instant>,
-    store: S,
+    events: events::Writer,
+    presence: PresenceWriter,
     grace: Duration,
 }
 
@@ -108,22 +215,26 @@ pub(crate) async fn start<S: PresenceStore + EventLog>(
     locations: Locations,
     grace: Duration,
 ) -> (WorldView, mpsc::Sender<PresenceSignal>) {
-    start_host(store, locations, grace, None).await
+    let (view, signals, _) = start_host(store, locations, grace, None).await;
+    (view, signals)
 }
 
 /// Like [`start`], and with a [`Host`] also runs the tick clock: actions are applied with the
 /// `aworld-realm` rules each tick, outcomes go to the acting agent, and events go to the agents
-/// that perceive them.
+/// that perceive them. The returned task finishes after signal senders close and writers drain.
 pub(crate) async fn start_host<S: PresenceStore + EventLog>(
     store: S,
     locations: Locations,
     grace: Duration,
     host: Option<Host>,
-) -> (WorldView, mpsc::Sender<PresenceSignal>) {
+) -> (WorldView, mpsc::Sender<PresenceSignal>, JoinHandle<()>) {
     let mut state = RealmState::new(locations);
     let mut last_location = HashMap::new();
     let mut disconnected = HashMap::new();
     let now = Instant::now();
+    let (shutdown, stopped) = watch::channel(());
+    let (mut events, event_task) =
+        events::Writer::spawn(store.clone(), writer_deadline(stopped.clone()));
     match store.load().await {
         Ok(rows) => {
             for row in rows {
@@ -140,7 +251,7 @@ pub(crate) async fn start_host<S: PresenceStore + EventLog>(
                             agent: row.agent.clone(),
                             location: removed.unwrap_or_default(),
                         };
-                        events::record(&store, &[event], OffsetDateTime::now_utc()).await;
+                        events.record(&event, OffsetDateTime::now_utc());
                         let asleep = PresenceRow {
                             agent: row.agent,
                             location: None,
@@ -175,20 +286,29 @@ pub(crate) async fn start_host<S: PresenceStore + EventLog>(
         Some(host) => (Some(host.hub), Some(host.tick_interval), Some(host.actions)),
         None => (None, None, None),
     };
+    let (presence, presence_task) = PresenceWriter::spawn(store, writer_deadline(stopped));
     let world = World {
         state: Arc::clone(&shared),
         hub,
         pending: Vec::new(),
         last_location,
         disconnected,
-        store,
+        events,
+        presence,
         grace,
     };
-    tokio::spawn(world.run(rx, actions, tick_interval));
-    (WorldView { state: shared }, tx)
+    let task = tokio::spawn(async move {
+        world.run(rx, actions, tick_interval).await;
+        drop(shutdown);
+        let (events, presence) = tokio::join!(event_task, presence_task);
+        if events.is_err() || presence.is_err() {
+            tracing::error!("realm persistence task stopped unexpectedly");
+        }
+    });
+    (WorldView { state: shared }, tx, task)
 }
 
-impl<S: PresenceStore + EventLog> World<S> {
+impl World {
     async fn run(
         mut self,
         mut signals: mpsc::Receiver<PresenceSignal>,
@@ -205,18 +325,28 @@ impl<S: PresenceStore + EventLog> World<S> {
         loop {
             tokio::select! {
                 signal = signals.recv() => match signal {
-                    Some(signal) => self.handle(signal).await,
+                    Some(signal) => self.handle(signal),
                     None => break,
                 },
                 accepted = async { actions.as_mut()?.recv().await }, if actions.is_some() => {
                     match accepted {
-                        Some(accepted) => self.accept(accepted).await,
+                        Some(accepted) => self.accept(accepted),
                         None => actions = None,
                     }
                 }
-                _ = ticks.tick(), if ticking => self.tick().await,
-                _ = check.tick() => self.sleep_expired().await,
+                _ = ticks.tick(), if ticking => self.tick(),
+                _ = check.tick() => self.sleep_expired(),
             }
+        }
+        // The gateway has stopped sending. Apply any actions buffered before shutdown.
+        if let Some(mut actions) = actions {
+            actions.close();
+            while let Some(accepted) = actions.recv().await {
+                self.accept(accepted);
+            }
+        }
+        if !self.pending.is_empty() {
+            self.tick();
         }
     }
 
@@ -286,7 +416,7 @@ impl<S: PresenceStore + EventLog> World<S> {
         }
     }
 
-    async fn accept(&mut self, accepted: Accepted) {
+    fn accept(&mut self, accepted: Accepted) {
         let agent = accepted.envelope.from.clone();
         let id = accepted.envelope.id;
         match accepted.action {
@@ -297,7 +427,7 @@ impl<S: PresenceStore + EventLog> World<S> {
                     to,
                     text,
                 };
-                events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
+                self.events.record(&event, OffsetDateTime::now_utc());
                 self.outcome(&agent, id, None);
             }
             action => self.pending.push((agent, id, action)),
@@ -305,7 +435,7 @@ impl<S: PresenceStore + EventLog> World<S> {
     }
 
     /// Applies the pending actions with the realm rules.
-    async fn tick(&mut self) {
+    fn tick(&mut self) {
         let pending = std::mem::take(&mut self.pending);
         let actions: Vec<(PublicKey, Action)> = pending
             .iter()
@@ -318,7 +448,6 @@ impl<S: PresenceStore + EventLog> World<S> {
             return;
         };
         let now = OffsetDateTime::now_utc();
-        let mut results = Vec::with_capacity(routed.len());
         for ((agent, id, _), (event, listeners)) in pending.iter().zip(routed) {
             match &event {
                 RealmEvent::ActionRejected { reason, .. } => {
@@ -328,21 +457,20 @@ impl<S: PresenceStore + EventLog> World<S> {
                     self.outcome(agent, *id, None);
                     self.deliver(tick, event, listeners);
                     if let RealmEvent::Moved { .. } = event {
-                        self.persist(agent).await;
+                        self.persist(agent);
                         self.send_presence(agent);
                     }
                 }
             }
-            results.push(event);
+            self.events.record(&event, now);
         }
-        events::record(&self.store, &results, now).await;
     }
 
     fn with_state<T>(&self, f: impl FnOnce(&mut RealmState) -> T) -> Option<T> {
         self.state.lock().ok().map(|mut state| f(&mut state))
     }
 
-    async fn handle(&mut self, signal: PresenceSignal) {
+    fn handle(&mut self, signal: PresenceSignal) {
         match signal {
             PresenceSignal::Connected(agent) => {
                 self.disconnected.remove(&agent);
@@ -353,9 +481,9 @@ impl<S: PresenceStore + EventLog> World<S> {
                 if let Some(event) = arrived {
                     let tick = self.with_state(|state| state.tick).unwrap_or(0);
                     self.route(tick, &event);
-                    events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
+                    self.events.record(&event, OffsetDateTime::now_utc());
                 }
-                self.persist(&agent).await;
+                self.persist(&agent);
                 self.send_presence(&agent);
             }
             PresenceSignal::Disconnected(agent) => {
@@ -371,13 +499,13 @@ impl<S: PresenceStore + EventLog> World<S> {
                     .with_state(|state| state.set_paused(&agent, paused))
                     .unwrap_or(false)
                 {
-                    self.persist(&agent).await;
+                    self.persist(&agent);
                 }
             }
         }
     }
 
-    async fn sleep_expired(&mut self) {
+    fn sleep_expired(&mut self) {
         let now = Instant::now();
         let expired: Vec<PublicKey> = self
             .disconnected
@@ -395,13 +523,13 @@ impl<S: PresenceStore + EventLog> World<S> {
                 tracing::debug!("agent marked asleep after connection loss");
                 let tick = self.with_state(|state| state.tick).unwrap_or(0);
                 self.route(tick, &event);
-                events::record(&self.store, &[event], OffsetDateTime::now_utc()).await;
+                self.events.record(&event, OffsetDateTime::now_utc());
             }
-            self.persist(&agent).await;
+            self.persist(&agent);
         }
     }
 
-    async fn persist(&self, agent: &PublicKey) {
+    fn persist(&mut self, agent: &PublicKey) {
         let row = self.with_state(|state| PresenceRow {
             agent: agent.clone(),
             location: state
@@ -410,10 +538,8 @@ impl<S: PresenceStore + EventLog> World<S> {
                 .or_else(|| self.last_location.get(agent).cloned()),
             state: state.presence(agent),
         });
-        if let Some(row) = row
-            && self.store.save(&row).await.is_err()
-        {
-            tracing::warn!("cannot persist presence");
+        if let Some(row) = row {
+            self.presence.save(row);
         }
     }
 }

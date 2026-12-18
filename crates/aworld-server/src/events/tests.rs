@@ -16,7 +16,14 @@ async fn record_retries_a_transient_append_failure() {
         location: "Plaza".into(),
     };
 
-    record(&log, &[event], t(0)).await;
+    let mut failures = 0;
+    append(
+        &log,
+        &LogEvent::from_realm(&event, t(0)).unwrap(),
+        &mut failures,
+    )
+    .await;
+    assert_eq!(failures, 0);
 
     assert_eq!(log.events.lock().unwrap().len(), 1);
 }
@@ -27,7 +34,7 @@ async fn record_counts_an_exhausted_append_and_continues_after_timeouts() {
     log.append_failures
         .store(u64::from(APPEND_ATTEMPTS), Ordering::Relaxed);
     log.hang_on_failure = true;
-    let before = EVENT_LOG_APPEND_FAILURES.load(Ordering::Relaxed);
+    let mut failures = 0;
     let events = [
         RealmEvent::Arrived {
             agent: key("ada"),
@@ -39,14 +46,20 @@ async fn record_counts_an_exhausted_append_and_continues_after_timeouts() {
         },
     ];
 
-    tokio::time::timeout(Duration::from_secs(3), record(&log, &events, t(0)))
-        .await
-        .expect("stalled appends must time out");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for event in events {
+            append(
+                &log,
+                &LogEvent::from_realm(&event, t(0)).unwrap(),
+                &mut failures,
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("stalled appends must time out");
 
-    assert_eq!(
-        EVENT_LOG_APPEND_FAILURES.load(Ordering::Relaxed),
-        before + 1
-    );
+    assert_eq!(failures, 1);
     let recorded = log.events.lock().unwrap();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].agent, key("mira"));
@@ -178,9 +191,12 @@ async fn seeded() -> MemoryLog {
             text: "Anyone?".into(),
         },
     ];
+    let (mut writer, task) = Writer::spawn(log.clone(), std::future::pending());
     for (i, event) in events.iter().enumerate() {
-        record(&log, std::slice::from_ref(event), t(i as i64)).await;
+        writer.record(event, t(i as i64));
     }
+    drop(writer);
+    task.await.unwrap();
     log
 }
 
@@ -278,4 +294,34 @@ async fn retention_deletes_old_events() {
     let deleted = log.prune(time::Duration::days(30)).await.unwrap();
     assert_eq!(deleted, 3);
     assert_eq!(log.events.lock().unwrap().first().unwrap().seq, 4);
+}
+
+#[tokio::test]
+async fn writer_counts_full_queue_drops_and_preserves_fifo() {
+    let log = MemoryLog::default();
+    let (mut writer, task) = Writer::spawn(log.clone(), std::future::pending());
+    for i in 0..EVENT_WRITE_CAPACITY + 2 {
+        writer.record(
+            &RealmEvent::Arrived {
+                agent: key(&i.to_string()),
+                location: "Plaza".into(),
+            },
+            t(i as i64),
+        );
+    }
+    assert_eq!(writer.drops.total, 2);
+    drop(writer);
+    tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let recorded = log.events.lock().unwrap();
+    assert_eq!(recorded.len(), EVENT_WRITE_CAPACITY);
+    assert!(
+        recorded
+            .iter()
+            .enumerate()
+            .all(|(i, event)| event.at == t(i as i64))
+    );
 }

@@ -85,7 +85,7 @@ async fn rejoining_sends_a_fresh_presence_snapshot_at_the_last_location() {
             .unwrap();
     }
     let (_actions, inbox) = mpsc::channel(1);
-    let (_view, signals) = start_host(
+    let (_view, signals, _task) = start_host(
         store,
         Locations::default(),
         Duration::from_secs(60),
@@ -987,4 +987,128 @@ async fn retired_or_banned_sender_is_cut_off_without_reconnecting() {
     let reply = send(&mut client, frame(&say(&ada, "and now?", now()))).await;
     assert_eq!(code(&reply), Some(ErrorCode::UnknownAgent));
     assert!(h.accepted.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn realm_keeps_delivering_during_event_log_outage() {
+    realm_during_write_outage(true).await;
+}
+
+#[tokio::test]
+async fn realm_keeps_delivering_during_presence_write_outage() {
+    realm_during_write_outage(false).await;
+}
+
+async fn realm_during_write_outage(events_hang: bool) {
+    use aworld_realm::{Locations, PresenceState, RealmEvent};
+
+    use crate::world::tests::MemoryWorldStore;
+    use crate::world::{Host, PresenceRow, PresenceStore, start_host};
+
+    let ada = key(1);
+    let bob = key(2);
+    let mut store = MemoryWorldStore::default();
+    for (agent, location) in [(&ada, "Plaza"), (&bob, "Library")] {
+        store
+            .save(&PresenceRow {
+                agent: agent.public_key(),
+                location: Some(location.into()),
+                state: PresenceState::Awake,
+            })
+            .await
+            .unwrap();
+    }
+    store.hang_appends = events_hang;
+    store.hang_saves = !events_hang;
+    let hub = Hub::default();
+    let (notify, mut pushed) = mpsc::channel(16);
+    let (overflow, _disconnect) = watch::channel(false);
+    let route = PushRoute {
+        connection: hub.connection_id(),
+        notify,
+        overflow,
+    };
+    hub.register(&ada.public_key().0, &route);
+    hub.register(&bob.public_key().0, &route);
+    let (actions, inbox) = mpsc::channel(4);
+    let (view, _signals, _task) = start_host(
+        store,
+        Locations::default(),
+        Duration::from_secs(60),
+        Some(Host {
+            tick_interval: Duration::from_millis(15),
+            hub,
+            actions: inbox,
+        }),
+    )
+    .await;
+
+    let dm = message(&ada, &bob, "hello");
+    let dm_id = dm.id;
+    for accepted in [
+        Accepted {
+            envelope: dm,
+            action: Action::Message {
+                to: bob.public_key(),
+                text: "hello".into(),
+            },
+        },
+        Accepted {
+            envelope: UnsignedEnvelope {
+                id: Uuid::now_v7(),
+                from: ada.public_key(),
+                to: None,
+                kind: Kind::Move,
+                body: json!({"location": "Library"}).as_object().unwrap().clone(),
+                ts: now(),
+            }
+            .sign(&ada)
+            .unwrap(),
+            action: Action::Move {
+                location: "Library".into(),
+            },
+        },
+        Accepted {
+            envelope: say(&bob, "hello", now()),
+            action: Action::Say {
+                text: "hello".into(),
+            },
+        },
+    ] {
+        actions.try_send(accepted).unwrap();
+    }
+
+    tokio::time::timeout(Duration::from_millis(200), async {
+        let mut message_accepted = false;
+        let mut heard_speech = false;
+        while !message_accepted || !heard_speech {
+            match pushed.recv().await.unwrap() {
+                Push::Frame(
+                    _,
+                    ServerFrame::Outcome {
+                        id, accepted: true, ..
+                    },
+                ) if id == dm_id => {
+                    message_accepted = true;
+                }
+                Push::Frame(
+                    _,
+                    ServerFrame::Event {
+                        agent,
+                        event: RealmEvent::Said { .. },
+                        ..
+                    },
+                ) if agent == ada.public_key() => {
+                    heard_speech = true;
+                }
+                _ => {}
+            }
+        }
+        let tick = view.snapshot().unwrap().tick;
+        while view.snapshot().unwrap().tick == tick {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("message outcome, tick speech and the next tick must continue during the outage");
 }
